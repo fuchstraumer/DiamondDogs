@@ -95,5 +95,6 @@ CheckOptions:
   # --- Include Cleaner & Complexity ---
   misc-include-cleaner.DeduplicateFindings: 'true'
   # Umbrella-internal & template-specialization headers that misc-include-cleaner mis-attributes in LLVM 23.
-  misc-include-cleaner.IgnoreHeaders: 'MathReflect\.hpp$;nlohmann[/\\]json_fwd\.hpp$;nlohmann[/\\]detail[/\\].*;entt[/\\]entity[/\\].*;entt[/\\]core[/\\].*'
+  misc-include-cleaner.IgnoreHeaders: 'MathReflect\.hpp$;\.reflect\.hpp$;nlohmann[/\\]json_fwd\.hpp$;nlohmann[/\\]detail[/\\].*;entt[/\\]entity[/\\].*;entt[/\\]core[/\\].*;gtest[/\\]internal[/\\].*'
+  readability-function-cognitive-complexity.IgnoreMacros: 'true'
   readability-function-cognitive-complexity.Threshold: '25'

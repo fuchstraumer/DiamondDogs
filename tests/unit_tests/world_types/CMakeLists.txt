@@ -11,3 +11,7 @@ add_unit_test_target(world_types_tests
 target_include_directories(world_types_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/modules/World/include"
     "${PROJECT_SOURCE_DIR}/third_party/json/include")
+
+dd_add_schema_lock_check(world_types_tests
+    FILTER "SchemaLock.DumpSchemas"
+    LOCKFILE "${PROJECT_SOURCE_DIR}/modules/World/schemas.lock.json")

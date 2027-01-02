@@ -1,0 +1,47 @@
+{
+  "module": "verity_assets",
+  "schemas": [
+    {
+      "allow_prototype": false,
+      "name": "noise.Graph",
+      "schema_hash": "0x0000000000000000",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": true,
+      "name": "ocean.SeaState",
+      "schema_hash": "0xc0ce4a81be4765f8",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": true,
+      "name": "planet.PlanetDescriptor",
+      "schema_hash": "0x4e083cdb1bced0a9",
+      "schema_version": 3,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": false,
+      "name": "world.Frame",
+      "schema_hash": "0xf0b54e83b828f5ff",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": false,
+      "name": "world.Level",
+      "schema_hash": "0x1b982f62246608fd",
+      "schema_version": 1,
+      "storage": "container"
+    },
+    {
+      "allow_prototype": true,
+      "name": "world.PlacedItem",
+      "schema_hash": "0x8459090f4e374f5e",
+      "schema_version": 1,
+      "storage": "leaf"
+    }
+  ]
+}

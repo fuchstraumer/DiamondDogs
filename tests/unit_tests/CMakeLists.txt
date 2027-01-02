@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 
 # Include Google Test
 include(GoogleTest)
+include("${PROJECT_SOURCE_DIR}/cmake/SchemaLock.cmake")
 
 # Common test settings
 set(UNIT_TEST_COMPILE_OPTIONS)

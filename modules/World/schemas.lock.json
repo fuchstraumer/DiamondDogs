@@ -1,0 +1,45 @@
+{
+  "module": "world_types",
+  "schemas": [
+    {
+      "name": "world.CameraPose",
+      "schema_hash": "0x2ab17b5e627ac326",
+      "schema_version": 1
+    },
+    {
+      "name": "world.Frame",
+      "schema_hash": "0xf0b54e83b828f5ff",
+      "schema_version": 1
+    },
+    {
+      "name": "world.ItemPayload",
+      "schema_hash": "0x91da03a97680b52d",
+      "schema_version": 1
+    },
+    {
+      "name": "world.Level",
+      "schema_hash": "0x1b982f62246608fd",
+      "schema_version": 1
+    },
+    {
+      "name": "world.PlacedItem",
+      "schema_hash": "0x8459090f4e374f5e",
+      "schema_version": 1
+    },
+    {
+      "name": "world.PlaceholderBoxPayload",
+      "schema_hash": "0x95fe6b65bed5693b",
+      "schema_version": 1
+    },
+    {
+      "name": "world.PrimitiveShape",
+      "schema_hash": "0xc1bd8183e2d17b48",
+      "schema_version": 1
+    },
+    {
+      "name": "world.WorldSaveState",
+      "schema_hash": "0x0f2de2068de2a734",
+      "schema_version": 1
+    }
+  ]
+}

@@ -50,3 +50,7 @@ target_compile_definitions(verity_tests PRIVATE
     "VERITY_CRASH_WORKER_PATH=\"$<TARGET_FILE:verity_crash_worker>\""
     "VERITY_BASIS_ENCODER_PATH=\"$<TARGET_FILE:VerityBasisEncoder>\""
     "VERITY_PLANET_WORLDS_DIR=\"${PROJECT_SOURCE_DIR}/applications/PlanetGen/descriptor/worlds\"")
+
+dd_add_schema_lock_check(verity_tests
+    FILTER "SchemaLock.DumpSchemas"
+    LOCKFILE "${PROJECT_SOURCE_DIR}/modules/Verity/assets/schemas.lock.json")

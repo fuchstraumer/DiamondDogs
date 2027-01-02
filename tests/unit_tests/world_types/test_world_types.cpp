@@ -1,6 +1,7 @@
 #include "io/TextFile.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
+#include "reflect/Describe.hpp"
 #include "reflect/MathReflect.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
@@ -10,11 +11,15 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <format>
+#include <iostream>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace
 {
@@ -127,4 +132,53 @@ TEST(MathReflectTests, ReflectedVectorTypesHaveDistinctSchemaHashes)
     EXPECT_NE(double2Hash, double3Hash);
     EXPECT_EQ(foundation::reflect::k_FieldCount<math::Float3>, 3u);
     EXPECT_EQ(foundation::reflect::k_FieldCount<math::Double3>, 3u);
+}
+
+TEST(SchemaLock, DumpSchemas)
+{
+    struct SchemaEntry
+    {
+        const char* Name{ nullptr };
+        uint64_t Hash{ 0u };
+        int32_t Version{ 1 };
+    };
+
+    const std::array<SchemaEntry, 8> entries
+    {
+        SchemaEntry{ "world.CameraPose", foundation::reflect::SchemaHash<world::CameraPose>(), 1 },
+        SchemaEntry{ "world.Frame", foundation::reflect::SchemaHash<world::Frame>(), 1 },
+        SchemaEntry{ "world.ItemPayload", foundation::reflect::SchemaHash<world::ItemPayload>(), 1 },
+        SchemaEntry{ "world.Level", foundation::reflect::SchemaHash<world::Level>(), 1 },
+        SchemaEntry{ "world.PlacedItem", foundation::reflect::SchemaHash<world::PlacedItem>(), 1 },
+        SchemaEntry{ "world.PlaceholderBoxPayload", foundation::reflect::SchemaHash<world::PlaceholderBoxPayload>(), 1 },
+        SchemaEntry{ "world.PrimitiveShape", foundation::reflect::SchemaHash<world::PrimitiveShape>(), 1 },
+        SchemaEntry{ "world.WorldSaveState", foundation::reflect::SchemaHash<world::WorldSaveState>(), 1 },
+    };
+
+    for (const SchemaEntry& entry : entries)
+    {
+        EXPECT_NE(entry.Hash, 0u) << entry.Name;
+    }
+
+    if (::testing::GTEST_FLAG(filter) != "SchemaLock.DumpSchemas")
+    {
+        return;
+    }
+
+    Json schemas = Json::array();
+
+    for (const SchemaEntry& entry : entries)
+    {
+        schemas.push_back(Json
+        {
+            { "name", entry.Name },
+            { "schema_hash", std::format("0x{:016x}", entry.Hash) },
+            { "schema_version", entry.Version },
+        });
+    }
+
+    Json payload;
+    payload["module"] = "world_types";
+    payload["schemas"] = std::move(schemas);
+    std::cout << "DD_SCHEMA_LOCK_BEGIN\n" << payload.dump(2) << "\nDD_SCHEMA_LOCK_END\n";
 }
