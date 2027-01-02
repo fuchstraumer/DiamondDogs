@@ -25,6 +25,9 @@
 #include <utility>
 #include <vector>
 
+static_assert(UFBX_VERSION == 23001u, // NOLINT(readability-math-missing-parentheses)
+              "Update k_UfbxVersionPin in FbxMeshExtractKind.hpp when upgrading ufbx");
+
 namespace
 {
 constexpr uint32_t k_EmptyVertexSlot = std::numeric_limits<uint32_t>::max();

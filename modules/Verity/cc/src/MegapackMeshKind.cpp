@@ -4,9 +4,11 @@
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
+#include "async/WorkerThreads.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +27,15 @@ namespace
 constexpr uint32_t k_PackedMeshMagic = 0x4B50534Du;
 constexpr uint32_t k_PackedMeshVersion = 3u;
 constexpr uint32_t k_PackedMeshNoRefinedGroup = 0xFFFFFFFFu;
+constexpr uint64_t k_MegapackBaseRamBytes = 32ull * 1024ull * 1024ull;
+constexpr uint64_t k_MegapackMaxRamBytes = 2048ull * 1024ull * 1024ull;
+
+struct MegapackWorkerOutcome
+{
+    std::vector<std::byte> Bytes;
+    std::string FieldPath;
+    std::string ErrorMessage;
+};
 
 struct PackedMeshVertex
 {
@@ -224,6 +235,17 @@ std::expected<CanonicalMesh, MegapackMeshError> DecodeMegapackMeshV3(
     return out;
 }
 
+uint64_t MegapackMeshImportKind::RamBytes(const Params&, const cc::Inputs& inputs)
+{
+    if (!inputs.Has(0))
+    {
+        return k_MegapackBaseRamBytes;
+    }
+
+    const uint64_t sourceBytes = static_cast<uint64_t>(inputs.Get(0).ReadBytes().size());
+    return std::min(k_MegapackBaseRamBytes + (sourceBytes * 6ull), k_MegapackMaxRamBytes);
+}
+
 foundation::Task<cc::KindResult> MegapackMeshImportKind::Run(const Params& params,
                                                              cc::Inputs inputs,
                                                              cc::Context& context)
@@ -243,39 +265,55 @@ foundation::Task<cc::KindResult> MegapackMeshImportKind::Run(const Params& param
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    const std::expected<CanonicalMesh, MegapackMeshError> decoded =
-        DecodeMegapackMeshV3(inputs.Get(0).ReadBytes(), params.SourceNodeFilter, params.UnitScaleMeters);
+    const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
+    const auto work = [params, inputBytes]() -> MegapackWorkerOutcome
+    {
+        const std::expected<CanonicalMesh, MegapackMeshError> decoded =
+            DecodeMegapackMeshV3(inputBytes, params.SourceNodeFilter, params.UnitScaleMeters);
 
-    if (!decoded.has_value())
+        if (!decoded.has_value())
+        {
+            return MegapackWorkerOutcome
+            {
+                .Bytes = {},
+                .FieldPath = "Source",
+                .ErrorMessage = "MegapackMeshImportKind failed to decode .mesh v3: " +
+                                std::string{ ToString(decoded.error()) },
+            };
+        }
+
+        std::vector<std::byte> bytes = WriteCanonicalMesh(*decoded);
+
+        if (bytes.empty())
+        {
+            return MegapackWorkerOutcome
+            {
+                .Bytes = {},
+                .FieldPath = {},
+                .ErrorMessage = "MegapackMeshImportKind failed to serialize DDMC output",
+            };
+        }
+
+        return MegapackWorkerOutcome{ .Bytes = std::move(bytes) };
+    };
+
+    MegapackWorkerOutcome outcome =
+        (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
+
+    if (!outcome.ErrorMessage.empty())
     {
         context.Report(cc::Diagnostic
                        {
                            .Level = cc::Severity::Error,
                            .Code = cc::DiagnosticCode::ToolFailed,
                            .Nodes = {},
-                           .FieldPath = "Source",
-                           .Message = "MegapackMeshImportKind failed to decode .mesh v3: " +
-                                      std::string{ ToString(decoded.error()) },
+                           .FieldPath = std::move(outcome.FieldPath),
+                           .Message = std::move(outcome.ErrorMessage),
                        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    std::vector<std::byte> bytes = WriteCanonicalMesh(*decoded);
-
-    if (bytes.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MegapackMeshImportKind failed to serialize DDMC output",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(bytes) });
+    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
     co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
 }
 } // namespace vy::cook

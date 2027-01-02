@@ -5,6 +5,7 @@
 #include "ExecutorTypes.hpp"
 #include "async/Task.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
 #include <array>
 #include <cstddef>
@@ -45,27 +46,6 @@ enum class MegapackMeshError : uint8_t
     std::span<const std::byte> bytes,
     std::string_view node_filter,
     float unit_scale_meters);
-
-/** @brief Decodes a pre-packed megapack .mesh v3 Source artifact into DDMC Mesh/Canonical. */
-struct MegapackMeshImportKind
-{
-    static constexpr std::string_view Name{ "vy.MegapackMeshImport" };
-    static constexpr uint32_t Version{ 1 };
-    using Params = MegapackMeshImportParams;
-    static constexpr std::array Slots
-    {
-        cc::Slot{ "Source", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "Source" },
-    };
-    static constexpr std::array Outputs
-    {
-        cc::Output{ "Mesh", cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
-    };
-
-    /** @brief Decodes Source .mesh v3 bytes and emits a validated DDMC Mesh/Canonical artifact. */
-    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
-                                                              cc::Inputs inputs,
-                                                              cc::Context& context);
-};
 } // namespace vy::cook
 
 namespace foundation::reflect
@@ -85,5 +65,34 @@ struct Describe<vy::cook::MegapackMeshImportParams>
     };
 };
 } // namespace foundation::reflect
+
+namespace vy::cook
+{
+/** @brief Decodes a pre-packed megapack .mesh v3 Source artifact into DDMC Mesh/Canonical. */
+struct MegapackMeshImportKind
+{
+    static constexpr std::string_view Name{ "vy.MegapackMeshImport" };
+    static constexpr uint32_t Version{ 1 };
+    static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+    static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MegapackMeshImportParams>() };
+    using Params = MegapackMeshImportParams;
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Source", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "Source" },
+    };
+    static constexpr std::array Outputs
+    {
+        cc::Output{ "Mesh", cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
+    };
+
+    /** @brief Returns a conservative RAM estimate in bytes for decoding a megapack .mesh v3 payload. */
+    [[nodiscard]] static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+
+    /** @brief Decodes Source .mesh v3 bytes on a worker thread and emits a validated DDMC Mesh/Canonical artifact. */
+    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
+                                                              cc::Inputs inputs,
+                                                              cc::Context& context);
+};
+} // namespace vy::cook
 
 #endif // !DIAMOND_DOGS_VERITY_COOK_MEGAPACK_MESH_KIND_HPP

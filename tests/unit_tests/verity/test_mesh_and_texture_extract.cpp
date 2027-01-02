@@ -21,7 +21,6 @@
 #include "verity/cook/BasisEncodeKind.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
 #include "verity/cook/FbxMeshExtractKind.hpp"
-#include "verity/cook/ImageDecodeKind.hpp"
 #include "verity/cook/Ktx2Transcoder.hpp"
 #include "verity/cook/MegapackMeshKind.hpp"
 #include <gtest/gtest.h>
@@ -244,7 +243,7 @@ TEST(MeshAndTextureExtractTest, CrashingFbxImporterTripsBrokenKindsAndRecoversOn
     const std::optional<cc::KindId> extractKindId = kinds.Find(vy::cook::FbxMeshExtractKind::Name);
     ASSERT_TRUE(extractKindId.has_value());
     const std::vector<cc::KindId> broken = executor.BrokenKinds();
-    ASSERT_NE(std::find(broken.begin(), broken.end(), *extractKindId), broken.end());
+    ASSERT_NE(std::ranges::find(broken, *extractKindId), broken.end());
 
     executor.ResetBrokenKind(*extractKindId);
     EXPECT_TRUE(executor.BrokenKinds().empty());
@@ -277,13 +276,14 @@ TEST(MeshAndTextureExtractTest, PngDecodeToKtx2AndTranscodeMatchesSyntheticOracl
 {
     TempDirGuard temp{ "ktx2_rmse" };
     constexpr int32_t k_Size = 32;
-    std::vector<uint8_t> rgba(static_cast<size_t>(k_Size * k_Size * 4));
+    std::vector<uint8_t> rgba(static_cast<size_t>(k_Size) * static_cast<size_t>(k_Size) * 4u);
 
     for (int32_t y = 0; y < k_Size; ++y)
     {
         for (int32_t x = 0; x < k_Size; ++x)
         {
-            const size_t idx = static_cast<size_t>(((y * k_Size) + x) * 4);
+            const size_t idx =
+                ((static_cast<size_t>(y) * static_cast<size_t>(k_Size)) + static_cast<size_t>(x)) * 4u;
             rgba[idx] = static_cast<uint8_t>((x * 255) / (k_Size - 1));
             rgba[idx + 1u] = static_cast<uint8_t>((y * 255) / (k_Size - 1));
             rgba[idx + 2u] = 128u;
@@ -317,23 +317,18 @@ TEST(MeshAndTextureExtractTest, PngDecodeToKtx2AndTranscodeMatchesSyntheticOracl
     cc::AuthoredGraph graph;
     graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
     graph.Nodes.push_back(cc::MakeToolNode(*encoderKey));
-    graph.Nodes.push_back(cc::AuthoredNode
-                          {
-                              .KindName = std::string{ vy::cook::ImageDecodeKind::Name },
-                              .Params = cc::ParamsBox::Make(vy::cook::ImageDecodeParams{}),
-                          });
 
     vy::cook::BasisEncodeParams encParams{};
     encParams.Mode = vy::cook::BasisLayerMode::ColorSrgb;
+    encParams.InputFormat = vy::cook::BasisInputFormat::Png;
     encParams.PackLevel = 1u;
     graph.Nodes.push_back(cc::AuthoredNode
                           {
                               .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
                               .Params = cc::ParamsBox::Make(encParams),
                           });
+    graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Tool", 2u, "Encoder" });
     graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Contents", 2u, "Source" });
-    graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Tool", 3u, "Encoder" });
-    graph.Edges.push_back(cc::AuthoredEdge{ 2u, "Image", 3u, "Source" });
 
     cc::RecipeTable recipes;
     const auto ingested = cc::Ingest(graph, kinds, recipes);
@@ -351,7 +346,7 @@ TEST(MeshAndTextureExtractTest, PngDecodeToKtx2AndTranscodeMatchesSyntheticOracl
     std::vector<std::byte> ktx2Copy;
     {
         cc::Root root{ executor };
-        root.Retarget(ingested->NodeRecipes[3], cc::Transience::Committed);
+        root.Retarget(ingested->NodeRecipes[2], cc::Transience::Committed);
         PumpRootUntilSettled(root, scheduler);
         ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
 
@@ -427,8 +422,10 @@ TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTan
 
     for (int32_t i = 0; i < 12; ++i)
     {
-        const float fx = static_cast<float>(i % 4);
-        const float fz = static_cast<float>(i / 4);
+        const int32_t col = i % 4;
+        const int32_t row = i / 4;
+        const float fx = static_cast<float>(col);
+        const float fz = static_cast<float>(row);
         verts[static_cast<size_t>(i)].Position = math::Float3{ fx, 0.0f, fz };
         verts[static_cast<size_t>(i)].Normal = math::Float3{ 0.0f, 1.0f, 0.0f };
         verts[static_cast<size_t>(i)].Tangent = math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
@@ -531,101 +528,101 @@ std::vector<std::byte> EncodePngRgba(int32_t width,
     return (ok != 0) ? out : std::vector<std::byte>{};
 }
 
+struct SyntheticPackedVertex
+{
+    float Position[3];
+    float Normal[3];
+    float TexCoord[2];
+    float Tangent[4];
+};
+struct SyntheticPackedGroup
+{
+    uint32_t Depth;
+    float Center[3];
+    float Radius;
+    float Error;
+    uint32_t FirstCluster;
+    uint32_t ClusterCount;
+};
+struct SyntheticPackedCluster
+{
+    float Center[3];
+    float Radius;
+    int8_t ConeAxis[3];
+    int8_t ConeCutoff;
+    uint32_t RefinedGroup;
+    uint32_t VertexOffset;
+    uint32_t TriangleOffset;
+    uint32_t VertexCount;
+    uint32_t TriangleCount;
+};
+struct SyntheticPackedNode
+{
+    uint32_t NameOffset;
+    uint32_t FirstPart;
+    uint32_t PartCount;
+    float NodeToWorld[12];
+    float BoundsMin[3];
+    float BoundsMax[3];
+};
+struct SyntheticPackedPart
+{
+    uint32_t NodeIndex;
+    uint32_t MaterialIndex;
+    uint32_t FirstVertex;
+    uint32_t VertexCount;
+    uint32_t FirstGroup;
+    uint32_t GroupCount;
+    uint32_t FirstCluster;
+    uint32_t ClusterCount;
+    uint32_t FirstVertexReference;
+    uint32_t VertexReferenceCount;
+    uint32_t TriangleByteOffset;
+    uint32_t TriangleByteCount;
+    uint32_t LevelCount;
+    float BoundsMin[3];
+    float BoundsMax[3];
+};
+struct SyntheticPackedMaterial
+{
+    uint32_t NameOffset;
+};
+struct SyntheticPackedHeader
+{
+    uint32_t Magic;
+    uint32_t Version;
+    uint32_t VertexCount;
+    uint32_t VertexStride;
+    uint32_t GroupCount;
+    uint32_t ClusterCount;
+    uint32_t VertexReferenceCount;
+    uint32_t TriangleByteCount;
+    uint32_t LevelCount;
+    float BoundsMin[3];
+    float BoundsMax[3];
+    uint32_t NodeCount;
+    uint32_t PartCount;
+    uint32_t MaterialCount;
+    uint32_t StringTableByteCount;
+};
+
 std::vector<std::byte> MakeSyntheticMegapackV3Quad()
 {
-    struct PackedVertex
-    {
-        float Position[3];
-        float Normal[3];
-        float TexCoord[2];
-        float Tangent[4];
-    };
-    struct PackedGroup
-    {
-        uint32_t Depth;
-        float Center[3];
-        float Radius;
-        float Error;
-        uint32_t FirstCluster;
-        uint32_t ClusterCount;
-    };
-    struct PackedCluster
-    {
-        float Center[3];
-        float Radius;
-        int8_t ConeAxis[3];
-        int8_t ConeCutoff;
-        uint32_t RefinedGroup;
-        uint32_t VertexOffset;
-        uint32_t TriangleOffset;
-        uint32_t VertexCount;
-        uint32_t TriangleCount;
-    };
-    struct PackedNode
-    {
-        uint32_t NameOffset;
-        uint32_t FirstPart;
-        uint32_t PartCount;
-        float NodeToWorld[12];
-        float BoundsMin[3];
-        float BoundsMax[3];
-    };
-    struct PackedPart
-    {
-        uint32_t NodeIndex;
-        uint32_t MaterialIndex;
-        uint32_t FirstVertex;
-        uint32_t VertexCount;
-        uint32_t FirstGroup;
-        uint32_t GroupCount;
-        uint32_t FirstCluster;
-        uint32_t ClusterCount;
-        uint32_t FirstVertexReference;
-        uint32_t VertexReferenceCount;
-        uint32_t TriangleByteOffset;
-        uint32_t TriangleByteCount;
-        uint32_t LevelCount;
-        float BoundsMin[3];
-        float BoundsMax[3];
-    };
-    struct PackedMaterial
-    {
-        uint32_t NameOffset;
-    };
-    struct PackedHeader
-    {
-        uint32_t Magic;
-        uint32_t Version;
-        uint32_t VertexCount;
-        uint32_t VertexStride;
-        uint32_t GroupCount;
-        uint32_t ClusterCount;
-        uint32_t VertexReferenceCount;
-        uint32_t TriangleByteCount;
-        uint32_t LevelCount;
-        float BoundsMin[3];
-        float BoundsMax[3];
-        uint32_t NodeCount;
-        uint32_t PartCount;
-        uint32_t MaterialCount;
-        uint32_t StringTableByteCount;
-    };
-
     const std::string strings = std::string{ "Rock_Var1" } + '\0' + "M_Rock" + '\0';
     const size_t strPad = (4u - (strings.size() & 3u)) & 3u;
 
-    const std::array<PackedVertex, 4> verts
+    const std::array<SyntheticPackedVertex, 4> verts
     {
-        PackedVertex{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
-        PackedVertex{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
-        PackedVertex{ { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
-        PackedVertex{ { 1.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 1.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
     };
     const std::array<uint32_t, 4> vrefs{ 0u, 1u, 2u, 3u };
     const std::array<uint8_t, 6> tris{ 0u, 2u, 1u, 1u, 2u, 3u };
     const size_t triPad = (4u - (tris.size() & 3u)) & 3u;
 
-    const PackedNode node
+    const SyntheticPackedNode node
     {
         .NameOffset = 0u,
         .FirstPart = 0u,
@@ -634,7 +631,7 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
         .BoundsMin = { 0.0f, 0.0f, 0.0f },
         .BoundsMax = { 1.0f, 0.0f, 1.0f },
     };
-    const PackedPart part
+    const SyntheticPackedPart part
     {
         .NodeIndex = 0u,
         .MaterialIndex = 0u,
@@ -652,8 +649,8 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
         .BoundsMin = { 0.0f, 0.0f, 0.0f },
         .BoundsMax = { 1.0f, 0.0f, 1.0f },
     };
-    const PackedMaterial mat{ .NameOffset = 10u };
-    const PackedGroup group
+    const SyntheticPackedMaterial mat{ .NameOffset = 10u };
+    const SyntheticPackedGroup group
     {
         .Depth = 0u,
         .Center = { 0.5f, 0.0f, 0.5f },
@@ -662,7 +659,7 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
         .FirstCluster = 0u,
         .ClusterCount = 1u,
     };
-    const PackedCluster cluster
+    const SyntheticPackedCluster cluster
     {
         .Center = { 0.5f, 0.0f, 0.5f },
         .Radius = 0.7071f,
@@ -674,12 +671,12 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
         .VertexCount = 4u,
         .TriangleCount = 2u,
     };
-    const PackedHeader header
+    const SyntheticPackedHeader header
     {
         .Magic = 0x4B50534Du,
         .Version = 3u,
         .VertexCount = 4u,
-        .VertexStride = sizeof(PackedVertex),
+        .VertexStride = sizeof(SyntheticPackedVertex),
         .GroupCount = 1u,
         .ClusterCount = 1u,
         .VertexReferenceCount = 4u,

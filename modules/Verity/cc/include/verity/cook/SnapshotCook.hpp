@@ -28,6 +28,8 @@ namespace vy
 class BlobStore;
 class PreviewOverlay;
 class TypeRegistry;
+struct ExtractedBlobEdge;
+struct ExtractedRefEdge;
 struct Snapshot;
 } // namespace vy
 
@@ -40,6 +42,14 @@ struct CookNodeOutput
     std::string OutputName;
 };
 
+/** @brief Controls how SnapshotCookBuilder handles an upstream Ref<T> that fails to lower. */
+enum class CookRefPolicy : uint8_t
+{
+    Invalid = 0,
+    FailParent = 1,
+    RecordFailedRef = 2,
+};
+
 /** @brief Describes a resolved Ref<T> edge from a lowered asset to its upstream node output. */
 struct LoweredRefBinding
 {
@@ -48,6 +58,8 @@ struct LoweredRefBinding
     ObjectId TargetObject{};
     std::string ExpectedType;
     CookNodeOutput TargetOutput;
+    bool Succeeded{ true };
+    std::vector<VerityDiagnostic> Diagnostics;
 };
 
 /** @brief Describes a resolved BlobRef edge from a lowered asset to a cc.Source node. */
@@ -115,8 +127,14 @@ using CookRuleFn = LowerAssetResult (*)(SnapshotCookBuilder& builder,
 class CookRuleRegistry
 {
 public:
-    /** @brief Registers or replaces the cook rule for asset_type. */
+    /** @brief Registers or replaces the cook rule for asset_type with FailParent ref policy. */
     void Register(std::string_view asset_type, CookRuleFn rule, void* user_data);
+
+    /** @brief Registers or replaces the cook rule for asset_type with an explicit CookRefPolicy. */
+    void RegisterWithRefPolicy(std::string_view asset_type,
+                               CookRuleFn rule,
+                               void* user_data,
+                               CookRefPolicy ref_policy);
 
     /** @brief Returns true when a rule is registered for asset_type. */
     [[nodiscard]] bool HasRule(std::string_view asset_type) const noexcept;
@@ -126,6 +144,9 @@ public:
 
     /** @brief Looks up the registered rule callback for asset_type, or returns nullptr. */
     [[nodiscard]] CookRuleFn FindRule(std::string_view asset_type) const noexcept;
+
+    /** @brief Looks up the ref failure policy for asset_type, defaulting to FailParent. */
+    [[nodiscard]] CookRefPolicy FindRefPolicy(std::string_view asset_type) const noexcept;
 
 private:
     struct TransparentStringHash
@@ -146,6 +167,7 @@ private:
     {
         CookRuleFn Rule{ nullptr };
         void* UserData{ nullptr };
+        CookRefPolicy RefPolicy{ CookRefPolicy::FailParent };
     };
 
     foundation::DenseHashMap<std::string, RuleEntry, TransparentStringHash, TransparentStringEqual> rules;
@@ -167,7 +189,7 @@ struct SnapshotCookContext
 class SnapshotCookBuilder
 {
 public:
-    explicit SnapshotCookBuilder(const SnapshotCookContext& _context);
+    explicit SnapshotCookBuilder(const SnapshotCookContext& cook_context);
 
     /** @brief Lowers asset_id and its transitive Ref/BlobRef dependencies, deduplicating shared nodes. */
     [[nodiscard]] LowerAssetResult LowerAsset(const AssetId& asset_id);
@@ -198,6 +220,13 @@ public:
 
 private:
     [[nodiscard]] LowerAssetResult lowerBlobNode(const BlobRef& blob, std::string_view field_path);
+    [[nodiscard]] bool lowerRefEdges(const std::vector<ExtractedRefEdge>& edges,
+                                     CookRefPolicy ref_policy,
+                                     std::vector<LoweredRefBinding>& out_refs,
+                                     LowerAssetResult& out_result);
+    [[nodiscard]] bool lowerBlobEdges(const std::vector<ExtractedBlobEdge>& edges,
+                                      std::vector<LoweredBlobBinding>& out_blobs,
+                                      LowerAssetResult& out_result);
 
     SnapshotCookContext context;
     cc::AuthoredGraph graph;

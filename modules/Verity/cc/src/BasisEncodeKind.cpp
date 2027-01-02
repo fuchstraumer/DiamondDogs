@@ -11,6 +11,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,24 +29,17 @@ constexpr std::array<std::byte, 4> k_DdtxMagic
 constexpr size_t k_DdtxHeaderBytes = 16;
 constexpr int32_t k_MinDimension = 4;
 constexpr int32_t k_MaxDimension = 4096;
+constexpr size_t k_MaxEncodedSourceBytes = 256ull * 1024ull * 1024ull;
 constexpr uint64_t k_BaseRamBytes = 128ull * 1024ull * 1024ull;
-constexpr uint64_t k_MaxRamEstimateBytes = 1024ull * 1024ull * 1024ull;
+constexpr uint64_t k_MaxRamEstimateBytes = 2048ull * 1024ull * 1024ull;
 
-void WriteU32LE(std::vector<std::byte>& out, uint32_t value)
-{
-    out.push_back(static_cast<std::byte>(value & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
-}
-
-[[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
-{
-    return static_cast<uint32_t>(bytes[offset]) |
-           (static_cast<uint32_t>(bytes[offset + 1]) << 8u) |
-           (static_cast<uint32_t>(bytes[offset + 2]) << 16u) |
-           (static_cast<uint32_t>(bytes[offset + 3]) << 24u);
-}
+void WriteU32LE(std::vector<std::byte>& out, uint32_t value);
+[[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept;
+[[nodiscard]] std::string_view InputFormatCliArg(vy::cook::BasisInputFormat format) noexcept;
+[[nodiscard]] std::string_view InputFileName(vy::cook::BasisInputFormat format) noexcept;
+[[nodiscard]] bool ValidateBasisInputs(const vy::cook::BasisEncodeParams& params,
+                                       std::span<const std::byte> source_bytes,
+                                       cc::Context& context);
 } // namespace
 
 namespace vy::cook
@@ -113,7 +107,7 @@ bool ReadRawRgbaImageHeader(std::span<const std::byte> bytes,
 
     const uint64_t expectedBytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4ull;
 
-    if (bytes.size() != k_DdtxHeaderBytes + expectedBytes)
+    if (bytes.size() != (k_DdtxHeaderBytes + expectedBytes))
     {
         return false;
     }
@@ -123,71 +117,57 @@ bool ReadRawRgbaImageHeader(std::span<const std::byte> bytes,
     return true;
 }
 
-uint64_t BasisEncodeKind::RamBytes(const Params&, const cc::Inputs& inputs)
+uint64_t BasisEncodeKind::RamBytes(const Params& params, const cc::Inputs& inputs)
 {
     if (!inputs.Has(1))
     {
         return k_BaseRamBytes;
     }
 
-    RawRgbaImageHeader header{};
+    const std::span<const std::byte> sourceBytes = inputs.Get(1).ReadBytes();
 
-    if (!ReadRawRgbaImageHeader(inputs.Get(1).ReadBytes(), header))
+    if (params.InputFormat == BasisInputFormat::Ddtx)
     {
-        return k_BaseRamBytes;
+        RawRgbaImageHeader header{};
+
+        if (!ReadRawRgbaImageHeader(sourceBytes, header))
+        {
+            return k_BaseRamBytes;
+        }
+
+        const uint64_t pixelEstimate =
+            static_cast<uint64_t>(header.Width) * static_cast<uint64_t>(header.Height) * 32ull;
+        return std::min(k_BaseRamBytes + pixelEstimate, k_MaxRamEstimateBytes);
     }
 
-    const uint64_t pixelEstimate =
-        static_cast<uint64_t>(header.Width) * static_cast<uint64_t>(header.Height) * 32ull;
-    return std::min(k_BaseRamBytes + pixelEstimate, k_MaxRamEstimateBytes);
+    const uint64_t maxEdge = static_cast<uint64_t>(std::clamp(params.MaxResolution, 16, k_MaxDimension));
+    const uint64_t encodedEstimate = static_cast<uint64_t>(sourceBytes.size()) * 16ull;
+    const uint64_t decodeEstimate = maxEdge * maxEdge * 24ull;
+    return std::min(k_BaseRamBytes + std::max(encodedEstimate, decodeEstimate), k_MaxRamEstimateBytes);
 }
 
 foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
                                                       cc::Inputs inputs,
                                                       cc::Context& context)
 {
-    if (params.Mode == BasisLayerMode::Invalid)
-    {
-        context.Report(cc::Diagnostic{
-            .Level = cc::Severity::Error,
-            .Code = cc::DiagnosticCode::InvalidParams,
-            .Nodes = {},
-            .FieldPath = "Mode",
-            .Message = "BasisEncodeKind requires a valid BasisLayerMode",
-        });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    if (params.PackLevel > 4u)
-    {
-        context.Report(cc::Diagnostic{
-            .Level = cc::Severity::Error,
-            .Code = cc::DiagnosticCode::InvalidParams,
-            .Nodes = {},
-            .FieldPath = "PackLevel",
-            .Message = "BasisEncodeKind PackLevel must be in [0, 4]",
-        });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
     const std::span<const std::byte> sourceBytes = inputs.Get(1).ReadBytes();
-    RawRgbaImageHeader header{};
 
-    if (!ReadRawRgbaImageHeader(sourceBytes, header))
+    if (!ValidateBasisInputs(params, sourceBytes, context))
     {
-        context.Report(cc::Diagnostic{
-            .Level = cc::Severity::Error,
-            .Code = cc::DiagnosticCode::InvalidParams,
-            .Nodes = {},
-            .FieldPath = "Source",
-            .Message = "BasisEncodeKind source artifact is not a valid DDTX RGBA8 image",
-        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
 #ifdef _WIN32
+    const std::string inputName{ InputFileName(params.InputFormat) };
+
     cc::ToolRun run;
-    run.Arguments = { "in.ddtx", "out.ktx2" };
+    run.Arguments =
+    {
+        inputName,
+        "out.ktx2",
+        std::string{ InputFormatCliArg(params.InputFormat) },
+        "--max-resolution=" + std::to_string(params.MaxResolution),
+    };
 
     if (params.Mode == BasisLayerMode::ColorSrgb)
     {
@@ -203,6 +183,11 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
         run.Arguments.emplace_back("--wrap");
     }
 
+    if (params.FlipNormalY)
+    {
+        run.Arguments.emplace_back("--flip-normal-y");
+    }
+
     run.Arguments.push_back("--pack-level=" + std::to_string(params.PackLevel));
     run.Arguments.emplace_back("--threads=2");
 
@@ -212,7 +197,7 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
     }
 
     run.InputFiles.push_back(cc::ToolInputFile{
-        .Name = "in.ddtx",
+        .Name = inputName,
         .Bytes = sourceBytes,
     });
     run.OutputFiles.emplace_back("out.ktx2");
@@ -244,3 +229,99 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
 #endif
 }
 } // namespace vy::cook
+
+namespace
+{
+void WriteU32LE(std::vector<std::byte>& out, uint32_t value)
+{
+    out.push_back(static_cast<std::byte>(value & 0xFFu));
+    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
+}
+
+uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
+{
+    return static_cast<uint32_t>(bytes[offset]) |
+           (static_cast<uint32_t>(bytes[offset + 1u]) << 8u) |
+           (static_cast<uint32_t>(bytes[offset + 2u]) << 16u) |
+           (static_cast<uint32_t>(bytes[offset + 3u]) << 24u);
+}
+
+std::string_view InputFormatCliArg(vy::cook::BasisInputFormat format) noexcept
+{
+    switch (format)
+    {
+    case vy::cook::BasisInputFormat::Png:
+        return "--input-format=png";
+    case vy::cook::BasisInputFormat::Jpeg:
+        return "--input-format=jpeg";
+    default:
+        return "--input-format=ddtx";
+    }
+}
+
+std::string_view InputFileName(vy::cook::BasisInputFormat format) noexcept
+{
+    switch (format)
+    {
+    case vy::cook::BasisInputFormat::Png:
+        return "in.png";
+    case vy::cook::BasisInputFormat::Jpeg:
+        return "in.jpg";
+    default:
+        return "in.ddtx";
+    }
+}
+
+bool ValidateBasisInputs(const vy::cook::BasisEncodeParams& params,
+                         std::span<const std::byte> source_bytes,
+                         cc::Context& context)
+{
+    const auto reportError = [&](std::string field, std::string message) -> bool
+    {
+        context.Report(cc::Diagnostic{ .Level = cc::Severity::Error,
+                                       .Code = cc::DiagnosticCode::InvalidParams,
+                                       .Nodes = {},
+                                       .FieldPath = std::move(field),
+                                       .Message = std::move(message) });
+        return false;
+    };
+
+    if (params.Mode == vy::cook::BasisLayerMode::Invalid)
+    {
+        return reportError("Mode", "BasisEncodeKind requires a valid BasisLayerMode");
+    }
+
+    if (params.InputFormat == vy::cook::BasisInputFormat::Invalid)
+    {
+        return reportError("InputFormat", "BasisEncodeKind requires a valid BasisInputFormat");
+    }
+
+    if (params.PackLevel > 4u)
+    {
+        return reportError("PackLevel", "BasisEncodeKind PackLevel must be in [0, 4]");
+    }
+
+    if (params.MaxResolution < 16 || params.MaxResolution > k_MaxDimension)
+    {
+        return reportError("MaxResolution", "BasisEncodeKind MaxResolution must be in [16, 4096]");
+    }
+
+    if (params.InputFormat == vy::cook::BasisInputFormat::Ddtx)
+    {
+        vy::cook::RawRgbaImageHeader header{};
+
+        if (!vy::cook::ReadRawRgbaImageHeader(source_bytes, header))
+        {
+            return reportError("Source", "BasisEncodeKind source artifact is not a valid DDTX RGBA8 image");
+        }
+    }
+    else if (source_bytes.empty() || source_bytes.size() > k_MaxEncodedSourceBytes)
+    {
+        return reportError("Source", "BasisEncodeKind PNG/JPEG source image size is invalid");
+    }
+
+    return true;
+}
+} // namespace

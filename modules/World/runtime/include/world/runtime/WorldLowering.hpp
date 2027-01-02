@@ -9,6 +9,7 @@
 #include "world/WorldTypes.hpp"
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace vy
@@ -47,7 +48,8 @@ struct LoweredStaticMeshRow
     math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     vy::AssetId MeshAsset{};
-    std::vector<vy::AssetId> MaterialOverrides;
+    int32_t MaterialOverrideOffset{ 0 };
+    int32_t MaterialOverrideCount{ 0 };
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
     bool Visible{ true };
 
@@ -61,6 +63,11 @@ struct LoweredWorldTables
     std::array<float, 4> FrameRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     std::vector<LoweredPlaceholderBoxRow> PlaceholderBoxes;
     std::vector<LoweredStaticMeshRow> StaticMeshes;
+    std::vector<vy::AssetId> MaterialOverridePool;
+
+    /** @brief Returns the material override slice in MaterialOverridePool for row, or empty if out of range. */
+    [[nodiscard]] std::span<const vy::AssetId> MaterialOverridesFor(
+        const LoweredStaticMeshRow& row) const noexcept;
 
     friend bool operator==(const LoweredWorldTables&, const LoweredWorldTables&) noexcept = default;
 };

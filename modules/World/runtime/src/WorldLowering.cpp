@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -102,7 +103,127 @@ bool CompareSortedItemEntry(const SortedItemEntry& left, const SortedItemEntry& 
 
     return left.Id < right.Id;
 }
+
+[[nodiscard]] vy::VerityCode LowerPlacedItems(const vy::Snapshot& snapshot,
+                                              const vy::AssetId& level_id,
+                                              const vy::PreviewOverlay* overlay,
+                                              const vy::TypeRegistry& registry,
+                                              LoweredLevelResult& out_result)
+{
+    std::vector<SortedItemEntry> items;
+
+    for (const vy::AssetSnapshot* asset : snapshot.ListSortedById())
+    {
+        if (asset == nullptr)
+        {
+            continue;
+        }
+
+        if (asset->Document.Header.Type == k_WorldPlacedItemType &&
+            asset->Document.Header.ContainerId == level_id)
+        {
+            items.push_back(SortedItemEntry
+            {
+                .SortKey = asset->Document.Header.SortKey,
+                .Id = asset->Document.Header.Id,
+                .Asset = asset,
+            });
+        }
+    }
+
+    std::ranges::sort(items, CompareSortedItemEntry);
+    out_result.SideTable.Entries.reserve(items.size());
+
+    for (const SortedItemEntry& entry : items)
+    {
+        world::PlacedItem placed{};
+        const vy::VerityCode itemDecodeCode = FlattenAndDecode(snapshot,
+                                                               entry.Id,
+                                                               overlay,
+                                                               registry,
+                                                               k_WorldPlacedItemType,
+                                                               placed,
+                                                               out_result.Diagnostics);
+
+        if (itemDecodeCode != vy::VerityCode::Success)
+        {
+            return itemDecodeCode;
+        }
+
+        const std::array<float, 4> canonicalRotation = world::CanonicalizeQuaternion(placed.Rotation);
+
+        if (const auto* box = std::get_if<world::PlaceholderBoxPayload>(&placed.Payload))
+        {
+            const int32_t rowIndex = static_cast<int32_t>(out_result.Tables.PlaceholderBoxes.size());
+            out_result.Tables.PlaceholderBoxes.push_back(LoweredPlaceholderBoxRow
+            {
+                .FrameLocalPosition = placed.Position,
+                .Rotation = canonicalRotation,
+                .Shape = box->Shape,
+                .HalfExtents = box->HalfExtents,
+                .Color = box->Color,
+                .Scale = box->Scale,
+                .Visible = placed.Visible,
+            });
+            out_result.SideTable.Entries.push_back(SideTableEntry
+            {
+                .Table = LoweredTableKind::PlaceholderBox,
+                .RowIndex = rowIndex,
+                .Asset = entry.Id,
+            });
+        }
+        else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&placed.Payload))
+        {
+            const int32_t rowIndex = static_cast<int32_t>(out_result.Tables.StaticMeshes.size());
+            const int32_t overrideOffset = static_cast<int32_t>(out_result.Tables.MaterialOverridePool.size());
+            const int32_t overrideCount = static_cast<int32_t>(mesh->MaterialOverrides.size());
+
+            for (const vy::Ref<asset::Material>& overrideRef : mesh->MaterialOverrides)
+            {
+                out_result.Tables.MaterialOverridePool.push_back(overrideRef.Id);
+            }
+
+            out_result.Tables.StaticMeshes.push_back(LoweredStaticMeshRow
+            {
+                .FrameLocalPosition = placed.Position,
+                .Rotation = canonicalRotation,
+                .MeshAsset = mesh->Mesh.Id,
+                .MaterialOverrideOffset = overrideOffset,
+                .MaterialOverrideCount = overrideCount,
+                .Scale = mesh->Scale,
+                .Visible = placed.Visible,
+            });
+            out_result.SideTable.Entries.push_back(SideTableEntry
+            {
+                .Table = LoweredTableKind::StaticMesh,
+                .RowIndex = rowIndex,
+                .Asset = entry.Id,
+            });
+        }
+    }
+
+    return vy::VerityCode::Success;
+}
 } // namespace
+
+std::span<const vy::AssetId> LoweredWorldTables::MaterialOverridesFor(
+    const LoweredStaticMeshRow& row) const noexcept
+{
+    if (row.MaterialOverrideOffset < 0 || row.MaterialOverrideCount <= 0)
+    {
+        return {};
+    }
+
+    const size_t offset = static_cast<size_t>(row.MaterialOverrideOffset);
+    const size_t count = static_cast<size_t>(row.MaterialOverrideCount);
+
+    if (offset > MaterialOverridePool.size() || count > (MaterialOverridePool.size() - offset))
+    {
+        return {};
+    }
+
+    return std::span<const vy::AssetId>{ MaterialOverridePool.data() + offset, count };
+}
 
 vy::AssetId WorldLoweringSideTable::LookupAsset(LoweredTableKind table, int32_t row_index) const noexcept
 {
@@ -191,99 +312,7 @@ LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
         result.Tables.FrameRotation = world::CanonicalizeQuaternion(frame.Rotation);
     }
 
-    std::vector<SortedItemEntry> items;
-
-    for (const vy::AssetSnapshot* asset : snapshot.ListSortedById())
-    {
-        if (asset == nullptr)
-        {
-            continue;
-        }
-
-        if (asset->Document.Header.Type == k_WorldPlacedItemType &&
-            asset->Document.Header.ContainerId == level_id)
-        {
-            items.push_back(SortedItemEntry
-            {
-                .SortKey = asset->Document.Header.SortKey,
-                .Id = asset->Document.Header.Id,
-                .Asset = asset,
-            });
-        }
-    }
-
-    std::ranges::sort(items, CompareSortedItemEntry);
-    result.SideTable.Entries.reserve(items.size());
-
-    for (const SortedItemEntry& entry : items)
-    {
-        world::PlacedItem placed{};
-        const vy::VerityCode itemDecodeCode = FlattenAndDecode(snapshot,
-                                                               entry.Id,
-                                                               overlay,
-                                                               registry,
-                                                               k_WorldPlacedItemType,
-                                                               placed,
-                                                               result.Diagnostics);
-
-        if (itemDecodeCode != vy::VerityCode::Success)
-        {
-            result.Code = itemDecodeCode;
-            return result;
-        }
-
-        const std::array<float, 4> canonicalRotation = world::CanonicalizeQuaternion(placed.Rotation);
-
-        if (const auto* box = std::get_if<world::PlaceholderBoxPayload>(&placed.Payload))
-        {
-            const int32_t rowIndex = static_cast<int32_t>(result.Tables.PlaceholderBoxes.size());
-            result.Tables.PlaceholderBoxes.push_back(LoweredPlaceholderBoxRow
-            {
-                .FrameLocalPosition = placed.Position,
-                .Rotation = canonicalRotation,
-                .Shape = box->Shape,
-                .HalfExtents = box->HalfExtents,
-                .Color = box->Color,
-                .Scale = box->Scale,
-                .Visible = placed.Visible,
-            });
-            result.SideTable.Entries.push_back(SideTableEntry
-            {
-                .Table = LoweredTableKind::PlaceholderBox,
-                .RowIndex = rowIndex,
-                .Asset = entry.Id,
-            });
-        }
-        else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&placed.Payload))
-        {
-            const int32_t rowIndex = static_cast<int32_t>(result.Tables.StaticMeshes.size());
-            LoweredStaticMeshRow row
-            {
-                .FrameLocalPosition = placed.Position,
-                .Rotation = canonicalRotation,
-                .MeshAsset = mesh->Mesh.Id,
-                .MaterialOverrides = {},
-                .Scale = mesh->Scale,
-                .Visible = placed.Visible,
-            };
-            row.MaterialOverrides.reserve(mesh->MaterialOverrides.size());
-
-            for (const vy::Ref<asset::Material>& overrideRef : mesh->MaterialOverrides)
-            {
-                row.MaterialOverrides.push_back(overrideRef.Id);
-            }
-
-            result.Tables.StaticMeshes.push_back(std::move(row));
-            result.SideTable.Entries.push_back(SideTableEntry
-            {
-                .Table = LoweredTableKind::StaticMesh,
-                .RowIndex = rowIndex,
-                .Asset = entry.Id,
-            });
-        }
-    }
-
-    result.Code = vy::VerityCode::Success;
+    result.Code = LowerPlacedItems(snapshot, level_id, overlay, registry, result);
     return result;
 }
 

@@ -6,6 +6,7 @@
 #include "async/Task.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
 #include <array>
 #include <cstddef>
@@ -21,6 +22,7 @@ namespace vy::cook
 {
 inline constexpr std::string_view k_CookedMeshPayload{ "Mesh/Cooked" };
 inline constexpr uint32_t k_CookedMeshVersion = 1u;
+inline constexpr uint32_t k_MeshoptimizerVersionPin = 1030u; // meshoptimizer 1.3
 
 /** @brief Validation or decoding failure returned when reading a DDMK Mesh/Cooked buffer. */
 enum class CookedMeshError : uint8_t
@@ -113,27 +115,6 @@ struct MeshOptimizeParams
     float OverdrawThreshold{ 1.05f };
 };
 
-/** @brief Welds vertices, removes degenerates/debris, fills missing tangents via SIMD, and runs meshoptimizer cache/overdraw/fetch passes. */
-struct MeshOptimizeKind
-{
-    static constexpr std::string_view Name{ "vy.MeshOptimize" };
-    static constexpr uint32_t Version{ 2 };
-    using Params = MeshOptimizeParams;
-    static constexpr std::array Slots
-    {
-        cc::Slot{ "Mesh", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
-    };
-    static constexpr std::array Outputs
-    {
-        cc::Output{ "Mesh", cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
-    };
-
-    /** @brief Optimizes a DDMC Mesh/Canonical artifact and writes a new DDMC Mesh/Canonical artifact. */
-    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
-                                                              cc::Inputs inputs,
-                                                              cc::Context& context);
-};
-
 /** @brief Parameters for vy.MeshBuildLods. */
 struct MeshBuildLodsParams
 {
@@ -142,54 +123,12 @@ struct MeshBuildLodsParams
     float MaxError{ 0.02f };
 };
 
-/** @brief Builds a deterministic LOD chain per part from an optimized Mesh/Canonical into DDMK Mesh/Cooked. */
-struct MeshBuildLodsKind
-{
-    static constexpr std::string_view Name{ "vy.MeshBuildLods" };
-    static constexpr uint32_t Version{ 2 };
-    using Params = MeshBuildLodsParams;
-    static constexpr std::array Slots
-    {
-        cc::Slot{ "Mesh", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
-    };
-    static constexpr std::array Outputs
-    {
-        cc::Output{ "Cooked", cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
-    };
-
-    /** @brief Simplifies each part into a LOD chain and writes a DDMK Mesh/Cooked artifact. */
-    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
-                                                              cc::Inputs inputs,
-                                                              cc::Context& context);
-};
-
 /** @brief Parameters for vy.MeshBuildMeshlets. */
 struct MeshBuildMeshletsParams
 {
     int32_t MaxVertices{ 64 };
     int32_t MaxTriangles{ 124 };
     float ConeWeight{ 0.25f };
-};
-
-/** @brief Builds bounded meshlets and normal-cone culling bounds for every part and LOD of a DDMK Mesh/Cooked. */
-struct MeshBuildMeshletsKind
-{
-    static constexpr std::string_view Name{ "vy.MeshBuildMeshlets" };
-    static constexpr uint32_t Version{ 1 };
-    using Params = MeshBuildMeshletsParams;
-    static constexpr std::array Slots
-    {
-        cc::Slot{ "Cooked", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
-    };
-    static constexpr std::array Outputs
-    {
-        cc::Output{ "Cooked", cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
-    };
-
-    /** @brief Populates meshlet clusters and bounds on a DDMK Mesh/Cooked artifact. */
-    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
-                                                              cc::Inputs inputs,
-                                                              cc::Context& context);
 };
 } // namespace vy::cook
 
@@ -273,5 +212,86 @@ struct Describe<vy::cook::MeshBuildMeshletsParams>
     };
 };
 } // namespace foundation::reflect
+
+namespace vy::cook
+{
+/** @brief Welds vertices, removes degenerates/debris, fills missing tangents via SIMD, and runs meshoptimizer passes. */
+struct MeshOptimizeKind
+{
+    static constexpr std::string_view Name{ "vy.MeshOptimize" };
+    static constexpr uint32_t Version{ (k_MeshoptimizerVersionPin * 100u) + 2u };
+    static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+    static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MeshOptimizeParams>() };
+    using Params = MeshOptimizeParams;
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Mesh", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
+    };
+    static constexpr std::array Outputs
+    {
+        cc::Output{ "Mesh", cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
+    };
+
+    /** @brief Returns a conservative RAM estimate in bytes for optimizing a DDMC mesh. */
+    [[nodiscard]] static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+
+    /** @brief Optimizes a DDMC Mesh/Canonical artifact on a worker thread and writes a new DDMC artifact. */
+    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
+                                                              cc::Inputs inputs,
+                                                              cc::Context& context);
+};
+
+/** @brief Builds a deterministic LOD chain per part from an optimized Mesh/Canonical into DDMK Mesh/Cooked. */
+struct MeshBuildLodsKind
+{
+    static constexpr std::string_view Name{ "vy.MeshBuildLods" };
+    static constexpr uint32_t Version{ (k_MeshoptimizerVersionPin * 100u) + 2u };
+    static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+    static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MeshBuildLodsParams>() };
+    using Params = MeshBuildLodsParams;
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Mesh", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CanonicalMeshPayload },
+    };
+    static constexpr std::array Outputs
+    {
+        cc::Output{ "Cooked", cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
+    };
+
+    /** @brief Returns a conservative RAM estimate in bytes for building mesh LODs. */
+    [[nodiscard]] static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+
+    /** @brief Simplifies the mesh into a LOD chain on a worker thread and writes a DDMK Mesh/Cooked artifact. */
+    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
+                                                              cc::Inputs inputs,
+                                                              cc::Context& context);
+};
+
+/** @brief Builds bounded meshlets and normal-cone culling bounds for every part and LOD of a DDMK Mesh/Cooked. */
+struct MeshBuildMeshletsKind
+{
+    static constexpr std::string_view Name{ "vy.MeshBuildMeshlets" };
+    static constexpr uint32_t Version{ (k_MeshoptimizerVersionPin * 100u) + 1u };
+    static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+    static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MeshBuildMeshletsParams>() };
+    using Params = MeshBuildMeshletsParams;
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Cooked", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
+    };
+    static constexpr std::array Outputs
+    {
+        cc::Output{ "Cooked", cc::ArtifactKind::CpuBytes, k_CookedMeshPayload },
+    };
+
+    /** @brief Returns a conservative RAM estimate in bytes for building meshlets. */
+    [[nodiscard]] static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+
+    /** @brief Populates meshlet clusters and bounds on a worker thread and writes a DDMK Mesh/Cooked artifact. */
+    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
+                                                              cc::Inputs inputs,
+                                                              cc::Context& context);
+};
+} // namespace vy::cook
 
 #endif // !DIAMOND_DOGS_VERITY_COOK_MESH_COOK_KINDS_HPP

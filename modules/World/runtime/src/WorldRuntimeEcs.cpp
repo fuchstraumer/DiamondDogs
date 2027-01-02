@@ -36,7 +36,8 @@ struct RuntimeBoxComponent
 struct RuntimeStaticMeshComponent
 {
     vy::AssetId MeshAsset{};
-    std::vector<vy::AssetId> MaterialOverrides;
+    int32_t MaterialOverrideOffset{ 0 };
+    int32_t MaterialOverrideCount{ 0 };
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 };
 
@@ -82,6 +83,7 @@ struct WorldRuntimeEcs::Impl
     std::array<float, 4> FrameRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     std::vector<entt::entity> BoxEntities;
     std::vector<entt::entity> MeshEntities;
+    std::vector<vy::AssetId> MaterialOverridePool;
     foundation::DenseHashMap<uint32_t, vy::AssetId> EntityToAsset;
     foundation::DenseHashMap<vy::AssetId, uint32_t, vy::AssetIdHasher> AssetToEntity;
 };
@@ -107,6 +109,7 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
 
     impl->FrameOriginFromRoot = tables.FrameOriginFromRoot;
     impl->FrameRotation = tables.FrameRotation;
+    impl->MaterialOverridePool = tables.MaterialOverridePool;
 
     impl->BoxEntities.reserve(tables.PlaceholderBoxes.size());
 
@@ -143,7 +146,8 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
         impl->Registry.emplace<RuntimeStaticMeshComponent>(entity, RuntimeStaticMeshComponent
         {
             .MeshAsset = row.MeshAsset,
-            .MaterialOverrides = row.MaterialOverrides,
+            .MaterialOverrideOffset = row.MaterialOverrideOffset,
+            .MaterialOverrideCount = row.MaterialOverrideCount,
             .Scale = row.Scale,
         });
         impl->MeshEntities.push_back(entity);
@@ -288,12 +292,21 @@ uint64_t WorldRuntimeEcs::ComputeRuntimeHash() const
         const uint8_t visibleByte = transform.Visible ? 1u : 0u;
         HashValue(hasher, visibleByte);
         HashAssetId(hasher, mesh.MeshAsset);
-        const uint64_t overrideCount = static_cast<uint64_t>(mesh.MaterialOverrides.size());
-        HashValue(hasher, overrideCount);
+        const size_t overrideOffset =
+            (mesh.MaterialOverrideOffset >= 0) ? static_cast<size_t>(mesh.MaterialOverrideOffset) : 0u;
+        const size_t overrideCount =
+            (mesh.MaterialOverrideCount > 0 &&
+             overrideOffset <= impl->MaterialOverridePool.size() &&
+             static_cast<size_t>(mesh.MaterialOverrideCount) <=
+                 (impl->MaterialOverridePool.size() - overrideOffset))
+                ? static_cast<size_t>(mesh.MaterialOverrideCount)
+                : 0u;
+        const uint64_t overrideCountU64 = static_cast<uint64_t>(overrideCount);
+        HashValue(hasher, overrideCountU64);
 
-        for (const vy::AssetId& overrideId : mesh.MaterialOverrides)
+        for (size_t i = 0u; i < overrideCount; ++i)
         {
-            HashAssetId(hasher, overrideId);
+            HashAssetId(hasher, impl->MaterialOverridePool[overrideOffset + i]);
         }
 
         HashFloat3(hasher, mesh.Scale);

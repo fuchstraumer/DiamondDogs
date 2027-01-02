@@ -4,6 +4,7 @@
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
+#include "async/WorkerThreads.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "meshoptimizer.h"
@@ -25,6 +26,8 @@
 static_assert(cc::Kind<vy::cook::MeshOptimizeKind>);
 static_assert(cc::Kind<vy::cook::MeshBuildLodsKind>);
 static_assert(cc::Kind<vy::cook::MeshBuildMeshletsKind>);
+static_assert(vy::cook::k_MeshoptimizerVersionPin == MESHOPTIMIZER_VERSION,
+              "Update k_MeshoptimizerVersionPin in MeshCookKinds.hpp when upgrading meshoptimizer");
 
 namespace
 {
@@ -41,6 +44,16 @@ constexpr int32_t k_MaxVertices = 16 * 1024 * 1024;
 constexpr int32_t k_MaxIndices = 64 * 1024 * 1024;
 constexpr int32_t k_MaxMeshlets = 4 * 1024 * 1024;
 constexpr int32_t k_MaxNameBytes = 4096;
+constexpr uint64_t k_MeshWorkerBaseRamBytes = 64ull * 1024ull * 1024ull;
+constexpr uint64_t k_MeshWorkerMaxRamBytes = 2048ull * 1024ull * 1024ull;
+
+struct WorkerCookOutcome
+{
+    std::vector<std::byte> Bytes;
+    cc::DiagnosticCode ErrorCode{ cc::DiagnosticCode::Invalid };
+    std::string FieldPath;
+    std::string ErrorMessage;
+};
 
 void AppendU32(std::vector<std::byte>& out, uint32_t value);
 void AppendFloat(std::vector<std::byte>& out, float value);
@@ -357,6 +370,17 @@ std::expected<CookedMesh, CookedMeshError> ReadCookedMesh(std::span<const std::b
     return mesh;
 }
 
+uint64_t MeshOptimizeKind::RamBytes(const Params&, const cc::Inputs& inputs)
+{
+    if (!inputs.Has(0))
+    {
+        return k_MeshWorkerBaseRamBytes;
+    }
+
+    const uint64_t sourceBytes = static_cast<uint64_t>(inputs.Get(0).ReadBytes().size());
+    return std::min(k_MeshWorkerBaseRamBytes + (sourceBytes * 8ull), k_MeshWorkerMaxRamBytes);
+}
+
 foundation::Task<cc::KindResult> MeshOptimizeKind::Run(const Params& params,
                                                        cc::Inputs inputs,
                                                        cc::Context& context)
@@ -389,62 +413,87 @@ foundation::Task<cc::KindResult> MeshOptimizeKind::Run(const Params& params,
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    const std::expected<CanonicalMesh, CanonicalMeshError> parsed =
-        ReadCanonicalMesh(inputs.Get(0).ReadBytes());
+    const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
+    const auto work = [params, inputBytes]() -> WorkerCookOutcome
+    {
+        const std::expected<CanonicalMesh, CanonicalMeshError> parsed = ReadCanonicalMesh(inputBytes);
 
-    if (!parsed.has_value())
+        if (!parsed.has_value())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::InvalidParams,
+                .FieldPath = "Mesh",
+                .ErrorMessage = "MeshOptimizeKind input is not a valid DDMC mesh: " +
+                                std::string{ ToString(parsed.error()) },
+            };
+        }
+
+        CanonicalMesh optimized{};
+        optimized.Parts.reserve(parsed->Parts.size());
+
+        for (const CanonicalMeshPart& part : parsed->Parts)
+        {
+            (void)OptimizePart(*parsed, part, params, optimized);
+        }
+
+        if (optimized.Parts.empty())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::ToolFailed,
+                .FieldPath = "Mesh",
+                .ErrorMessage = "MeshOptimizeKind removed all triangles as degenerate",
+            };
+        }
+
+        optimized.Bounds = ComputeCanonicalBounds(optimized.Vertices);
+        std::vector<std::byte> bytes = WriteCanonicalMesh(optimized);
+
+        if (bytes.empty())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::ToolFailed,
+                .FieldPath = {},
+                .ErrorMessage = "MeshOptimizeKind failed to serialize DDMC output",
+            };
+        }
+
+        return WorkerCookOutcome{ .Bytes = std::move(bytes) };
+    };
+
+    WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
+
+    if (!outcome.ErrorMessage.empty())
     {
         context.Report(cc::Diagnostic
                        {
                            .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
+                           .Code = outcome.ErrorCode,
                            .Nodes = {},
-                           .FieldPath = "Mesh",
-                           .Message = "MeshOptimizeKind input is not a valid DDMC mesh: " +
-                                      std::string{ ToString(parsed.error()) },
+                           .FieldPath = std::move(outcome.FieldPath),
+                           .Message = std::move(outcome.ErrorMessage),
                        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    CanonicalMesh optimized{};
-    optimized.Parts.reserve(parsed->Parts.size());
-
-    for (const CanonicalMeshPart& part : parsed->Parts)
-    {
-        (void)OptimizePart(*parsed, part, params, optimized);
-    }
-
-    if (optimized.Parts.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = "Mesh",
-                           .Message = "MeshOptimizeKind removed all triangles as degenerate",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    optimized.Bounds = ComputeCanonicalBounds(optimized.Vertices);
-    std::vector<std::byte> bytes = WriteCanonicalMesh(optimized);
-
-    if (bytes.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MeshOptimizeKind failed to serialize DDMC output",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(bytes) });
+    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
     co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+}
+
+uint64_t MeshBuildLodsKind::RamBytes(const Params&, const cc::Inputs& inputs)
+{
+    if (!inputs.Has(0))
+    {
+        return k_MeshWorkerBaseRamBytes;
+    }
+
+    const uint64_t sourceBytes = static_cast<uint64_t>(inputs.Get(0).ReadBytes().size());
+    return std::min(k_MeshWorkerBaseRamBytes + (sourceBytes * 6ull), k_MeshWorkerMaxRamBytes);
 }
 
 foundation::Task<cc::KindResult> MeshBuildLodsKind::Run(const Params& params,
@@ -470,45 +519,72 @@ foundation::Task<cc::KindResult> MeshBuildLodsKind::Run(const Params& params,
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    const std::expected<CanonicalMesh, CanonicalMeshError> parsed =
-        ReadCanonicalMesh(inputs.Get(0).ReadBytes());
+    const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
+    const auto work = [params, inputBytes]() -> WorkerCookOutcome
+    {
+        const std::expected<CanonicalMesh, CanonicalMeshError> parsed = ReadCanonicalMesh(inputBytes);
 
-    if (!parsed.has_value())
+        if (!parsed.has_value())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::InvalidParams,
+                .FieldPath = "Mesh",
+                .ErrorMessage = "MeshBuildLodsKind input is not a valid DDMC mesh: " +
+                                std::string{ ToString(parsed.error()) },
+            };
+        }
+
+        CookedMesh cooked{};
+        cooked.Bounds = parsed->Bounds;
+        cooked.Vertices = parsed->Vertices;
+        BuildMeshLods(*parsed, params, cooked);
+
+        std::vector<std::byte> bytes = WriteCookedMesh(cooked);
+
+        if (bytes.empty())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::ToolFailed,
+                .FieldPath = {},
+                .ErrorMessage = "MeshBuildLodsKind failed to serialize DDMK output",
+            };
+        }
+
+        return WorkerCookOutcome{ .Bytes = std::move(bytes) };
+    };
+
+    WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
+
+    if (!outcome.ErrorMessage.empty())
     {
         context.Report(cc::Diagnostic
                        {
                            .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
+                           .Code = outcome.ErrorCode,
                            .Nodes = {},
-                           .FieldPath = "Mesh",
-                           .Message = "MeshBuildLodsKind input is not a valid DDMC mesh: " +
-                                      std::string{ ToString(parsed.error()) },
+                           .FieldPath = std::move(outcome.FieldPath),
+                           .Message = std::move(outcome.ErrorMessage),
                        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    CookedMesh cooked{};
-    cooked.Bounds = parsed->Bounds;
-    cooked.Vertices = parsed->Vertices;
-    BuildMeshLods(*parsed, params, cooked);
-
-    std::vector<std::byte> bytes = WriteCookedMesh(cooked);
-
-    if (bytes.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MeshBuildLodsKind failed to serialize DDMK output",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(bytes) });
+    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
     co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+}
+
+uint64_t MeshBuildMeshletsKind::RamBytes(const Params&, const cc::Inputs& inputs)
+{
+    if (!inputs.Has(0))
+    {
+        return k_MeshWorkerBaseRamBytes;
+    }
+
+    const uint64_t sourceBytes = static_cast<uint64_t>(inputs.Get(0).ReadBytes().size());
+    return std::min(k_MeshWorkerBaseRamBytes + (sourceBytes * 6ull), k_MeshWorkerMaxRamBytes);
 }
 
 foundation::Task<cc::KindResult> MeshBuildMeshletsKind::Run(const Params& params,
@@ -534,51 +610,68 @@ foundation::Task<cc::KindResult> MeshBuildMeshletsKind::Run(const Params& params
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    std::expected<CookedMesh, CookedMeshError> parsed = ReadCookedMesh(inputs.Get(0).ReadBytes());
-
-    if (!parsed.has_value())
+    const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
+    const auto work = [params, inputBytes]() -> WorkerCookOutcome
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "Cooked",
-                           .Message = "MeshBuildMeshletsKind input is not a valid DDMK mesh: " +
-                                      std::string{ ToString(parsed.error()) },
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
+        std::expected<CookedMesh, CookedMeshError> parsed = ReadCookedMesh(inputBytes);
 
-    CookedMesh cooked = std::move(*parsed);
-    cooked.Meshlets.clear();
-    cooked.MeshletVertices.clear();
-    cooked.MeshletTriangles.clear();
-
-    for (CookedMeshPart& part : cooked.Parts)
-    {
-        for (CookedLod& lod : part.Lods)
+        if (!parsed.has_value())
         {
-            BuildLodMeshlets(cooked, lod, params);
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::InvalidParams,
+                .FieldPath = "Cooked",
+                .ErrorMessage = "MeshBuildMeshletsKind input is not a valid DDMK mesh: " +
+                                std::string{ ToString(parsed.error()) },
+            };
         }
-    }
 
-    std::vector<std::byte> bytes = WriteCookedMesh(cooked);
+        CookedMesh cooked = std::move(*parsed);
+        cooked.Meshlets.clear();
+        cooked.MeshletVertices.clear();
+        cooked.MeshletTriangles.clear();
 
-    if (bytes.empty())
+        for (CookedMeshPart& part : cooked.Parts)
+        {
+            for (CookedLod& lod : part.Lods)
+            {
+                BuildLodMeshlets(cooked, lod, params);
+            }
+        }
+
+        std::vector<std::byte> bytes = WriteCookedMesh(cooked);
+
+        if (bytes.empty())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::ToolFailed,
+                .FieldPath = {},
+                .ErrorMessage = "MeshBuildMeshletsKind failed to serialize DDMK output",
+            };
+        }
+
+        return WorkerCookOutcome{ .Bytes = std::move(bytes) };
+    };
+
+    WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
+
+    if (!outcome.ErrorMessage.empty())
     {
         context.Report(cc::Diagnostic
                        {
                            .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
+                           .Code = outcome.ErrorCode,
                            .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MeshBuildMeshletsKind failed to serialize DDMK output",
+                           .FieldPath = std::move(outcome.FieldPath),
+                           .Message = std::move(outcome.ErrorMessage),
                        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(bytes) });
+    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
     co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
 }
 } // namespace vy::cook

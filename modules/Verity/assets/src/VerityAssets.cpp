@@ -126,10 +126,10 @@ namespace
                      "Texture2D NormalY must not be Invalid.");
         }
 
-        if (texture.MaxResolution < 16 || texture.MaxResolution > 16384)
+        if (texture.MaxResolution < 16 || texture.MaxResolution > 4096)
         {
             AddError(diagnostics, VerityCode::FieldOutOfRange, "MaxResolution",
-                     "Texture2D MaxResolution must be in [16, 16384].");
+                     "Texture2D MaxResolution must be in [16, 4096].");
         }
 
         if (texture.HeightMin > texture.HeightMax)
@@ -274,10 +274,10 @@ namespace
                      "StaticMesh UnitScaleMeters must be in [1e-4, 1e4].");
         }
 
-        if (mesh.MaxClusterTriangles < 16 || mesh.MaxClusterTriangles > 256)
+        if (mesh.MaxClusterTriangles < 16 || mesh.MaxClusterTriangles > 124)
         {
             AddError(diagnostics, VerityCode::FieldOutOfRange, "MaxClusterTriangles",
-                     "StaticMesh MaxClusterTriangles must be in [16, 256].");
+                     "StaticMesh MaxClusterTriangles must be in [16, 124].");
         }
 
         if (!IsInRangeFloat(mesh.DebrisRelativeSize, 0.0f, 0.25f))

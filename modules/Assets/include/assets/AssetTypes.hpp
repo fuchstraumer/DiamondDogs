@@ -196,7 +196,7 @@ struct StaticMesh
     float UnitScaleMeters{ 1.0f };
     bool GenerateTangents{ true };
     bool BuildClusters{ true };
-    int32_t MaxClusterTriangles{ 128 };
+    int32_t MaxClusterTriangles{ 124 };
     float DebrisRelativeSize{ 0.001f };
     std::vector<StaticMeshSlot> MaterialSlots;
 
@@ -300,7 +300,7 @@ struct foundation::reflect::Describe<asset::Texture2D>
         {
             "MaxResolution",
             &T::MaxResolution,
-            { .Unit = "px", .Range = FieldRange{ 16.0, 16384.0 }, .Doc = "Maximum cooked edge size in texels." },
+            { .Unit = "px", .Range = FieldRange{ 16.0, 4096.0 }, .Doc = "Maximum cooked edge size in texels." },
         },
         Field<T, bool>{ "GenerateMips", &T::GenerateMips },
         Field<T, bool>{ "PreserveAlphaCoverage", &T::PreserveAlphaCoverage },
@@ -469,7 +469,7 @@ struct foundation::reflect::Describe<asset::StaticMesh>
         {
             "MaxClusterTriangles",
             &T::MaxClusterTriangles,
-            { .Range = FieldRange{ 16.0, 256.0 }, .Doc = "Maximum triangles per meshlet cluster." },
+            { .Range = FieldRange{ 16.0, 124.0 }, .Doc = "Maximum triangles per meshlet cluster." },
         },
         Field<T, float>
         {

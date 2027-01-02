@@ -3,8 +3,8 @@ set(VERITY_CC_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/BasisEncodeKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/CanonicalMesh.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/FbxMeshExtractKind.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/ImageDecodeKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/Ktx2Transcoder.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/Ktx2ValidateKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MegapackMeshKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MeshCookKinds.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/SnapshotCook.hpp"
@@ -15,8 +15,8 @@ set(VERITY_CC_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/BasisEncodeKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CanonicalMesh.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/FbxMeshExtractKind.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ImageDecodeKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Ktx2Transcoder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Ktx2ValidateKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MegapackMeshKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MeshCookKinds.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SnapshotCook.cpp"
@@ -97,7 +97,6 @@ target_include_directories(verity_cc PUBLIC
 )
 
 target_include_directories(verity_cc PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/stb"
     "${PROJECT_SOURCE_DIR}/third_party/json/include"
 )
 
@@ -148,6 +147,7 @@ target_link_libraries(VerityBasisEncoder PRIVATE
 
 target_include_directories(VerityBasisEncoder PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/basis_universal"
+    "${PROJECT_SOURCE_DIR}/third_party/stb"
 )
 
 if(MSVC)

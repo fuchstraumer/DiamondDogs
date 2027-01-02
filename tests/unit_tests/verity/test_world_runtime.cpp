@@ -223,8 +223,10 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
     ASSERT_EQ(previewLowered.Tables.PlaceholderBoxes.size(), 1u);
     ASSERT_EQ(previewLowered.Tables.StaticMeshes.size(), 1u);
     EXPECT_EQ(previewLowered.Tables.StaticMeshes[0].MeshAsset, meshAssetId);
-    ASSERT_EQ(previewLowered.Tables.StaticMeshes[0].MaterialOverrides.size(), 1u);
-    EXPECT_EQ(previewLowered.Tables.StaticMeshes[0].MaterialOverrides[0], matOverrideId);
+    const std::span<const vy::AssetId> overrides =
+        previewLowered.Tables.MaterialOverridesFor(previewLowered.Tables.StaticMeshes[0]);
+    ASSERT_EQ(overrides.size(), 1u);
+    EXPECT_EQ(overrides[0], matOverrideId);
 
     vy::Proposal commit{};
     commit.Proposer = editor;
@@ -270,11 +272,13 @@ TEST_F(WorldRuntimeTest, DisposableEcsRebuildMatchesHashAndDetectsMutation)
     });
     const vy::AssetId crateMeshId = vy::GenerateAssetId();
     const vy::AssetId crateMatOverrideId = vy::GenerateAssetId();
+    tables.MaterialOverridePool.push_back(crateMatOverrideId);
     tables.StaticMeshes.push_back(world::runtime::LoweredStaticMeshRow{
         .FrameLocalPosition = { -2.0, 4.0, 6.0 },
         .Rotation = { 0.0f, 0.0f, 0.0f, 1.0f },
         .MeshAsset = crateMeshId,
-        .MaterialOverrides = { crateMatOverrideId },
+        .MaterialOverrideOffset = 0,
+        .MaterialOverrideCount = 1,
         .Scale = { 1.5f, 1.5f, 1.5f },
         .Visible = true,
     });

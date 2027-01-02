@@ -8,11 +8,16 @@
 #include "content/Key.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityResult.hpp"
+#include "verity/cook/SnapshotCook.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -24,7 +29,7 @@ class KindRegistry;
 
 namespace vy::cook
 {
-class CookRuleRegistry;
+struct CookedMesh;
 
 inline constexpr std::string_view k_CookedMaterialPayload{ "Material/Cooked" };
 inline constexpr uint32_t k_CookedMaterialVersion = 1u;
@@ -101,40 +106,103 @@ struct CookedMaterialData
 [[nodiscard]] std::expected<CookedMaterialData, CookedMaterialError> ReadCookedMaterial(
     std::span<const std::byte> bytes);
 
-/** @brief Empty params struct for vy.MaterialPack. */
+/** @brief Parameters for vy.MaterialPack carrying the ref-derived bound texture slot mask. */
 struct MaterialPackParams
 {
+    uint32_t BoundTexturesMask{ 0u };
 };
+} // namespace vy::cook
 
-/** @brief Packs a flattened asset.Material cc.Asset plus optional upstream textures into DDMT Material/Cooked. */
+namespace foundation::reflect
+{
+template<>
+struct Describe<vy::cook::MaterialPackParams>
+{
+    using T = vy::cook::MaterialPackParams;
+
+    static constexpr std::string_view Name = "vy.cook.MaterialPackParams";
+    static constexpr std::tuple Fields
+    {
+        Field<T, uint32_t>{ "BoundTexturesMask", &T::BoundTexturesMask },
+    };
+};
+} // namespace foundation::reflect
+
+namespace vy::cook
+{
+/** @brief Packs a flattened asset.Material cc.Asset into DDMT Material/Cooked without texture input edges. */
 struct MaterialPackKind
 {
     static constexpr std::string_view Name{ "vy.MaterialPack" };
-    static constexpr uint32_t Version{ 1 };
+    static constexpr uint32_t Version{ 2 };
+    static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+    static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MaterialPackParams>() };
     using Params = MaterialPackParams;
     static constexpr std::array Slots
     {
         cc::Slot{ "Asset", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "Asset" },
-        cc::Slot{ "BaseColorMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "NormalMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "SurfaceMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "RoughnessMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "MetalnessMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "AoMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "EmissiveMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "FxMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
-        cc::Slot{ "HeightMap", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
     };
     static constexpr std::array Outputs
     {
         cc::Output{ "Material", cc::ArtifactKind::CpuBytes, k_CookedMaterialPayload },
     };
 
-    /** @brief Decodes the flattened material scalars, records bound texture slots, and emits DDMT bytes. */
+    /** @brief Returns a conservative RAM estimate in bytes for packing DDMT bytes. */
+    [[nodiscard]] static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+
+    /** @brief Decodes the flattened material scalars, records params.BoundTexturesMask, and emits DDMT bytes. */
     [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params& params,
                                                               cc::Inputs inputs,
                                                               cc::Context& context);
 };
+
+/** @brief One lowered texture slot binding on a material, stored outside cooked DDMT bytes. */
+struct LoweredMaterialTextureBinding
+{
+    CookedMaterialTextureBit Slot{ CookedMaterialTextureBit::Invalid };
+    AssetId TextureAsset{};
+    CookNodeOutput TextureOutput;
+};
+
+/** @brief Side-table entry mapping one authored StaticMesh slot name to a lowered material and its textures. */
+struct MeshMaterialSlotBinding
+{
+    std::string SlotName;
+    AssetId MaterialAsset{};
+    CookNodeOutput MaterialOutput;
+    std::vector<LoweredMaterialTextureBinding> Textures;
+    bool UsedFallback{ false };
+};
+
+/** @brief Separate binding table produced at lowering that maps mesh material slots to cooked outputs. */
+struct MeshMaterialBindingTable
+{
+    AssetId MeshAsset{};
+    std::vector<MeshMaterialSlotBinding> Slots;
+};
+
+/** @brief Per-part material assignment after matching CookedMeshPart::MaterialSlotName by name. */
+struct ResolvedPartMaterialBinding
+{
+    int32_t PartIndex{ -1 };
+    std::string PartSlotName;
+    AssetId MaterialAsset{};
+    CookNodeOutput MaterialOutput;
+    std::vector<LoweredMaterialTextureBinding> Textures;
+    bool UsedFallback{ false };
+};
+
+/** @brief Builds the separate MeshMaterialBindingTable for a lowered asset.StaticMesh. */
+[[nodiscard]] MeshMaterialBindingTable BuildMeshMaterialBindingTable(
+    const SnapshotCookBuilder& builder,
+    const AssetId& mesh_asset_id,
+    std::vector<VerityDiagnostic>& out_diagnostics);
+
+/** @brief Matches each CookedMeshPart::MaterialSlotName against bindings, falling back to default on miss. */
+[[nodiscard]] std::vector<ResolvedPartMaterialBinding> ResolveMeshPartMaterials(
+    const CookedMesh& cooked_mesh,
+    const MeshMaterialBindingTable& bindings,
+    std::vector<VerityDiagnostic>& out_diagnostics);
 
 /** @brief Registered external tool keys used by RegisterCoreAssetCookRules. */
 struct CoreAssetCookTools
@@ -151,19 +219,7 @@ struct CoreAssetCookTools
 [[nodiscard]] bool RegisterCoreAssetKinds(cc::KindRegistry& registry);
 
 /** @brief Registers SnapshotCookBuilder rules for asset.Texture2D, asset.Material, and asset.StaticMesh. */
-void RegisterCoreAssetCookRules(CookRuleRegistry& rules, const CoreAssetCookTools* tools);
+void RegisterCoreAssetCookRules(CookRuleRegistry& rules, CoreAssetCookTools* tools);
 } // namespace vy::cook
-
-namespace foundation::reflect
-{
-template<>
-struct Describe<vy::cook::MaterialPackParams>
-{
-    using T = vy::cook::MaterialPackParams;
-
-    static constexpr std::string_view Name = "vy.cook.MaterialPackParams";
-    static constexpr std::tuple<> Fields{};
-};
-} // namespace foundation::reflect
 
 #endif // !DIAMOND_DOGS_VERITY_COOK_ASSET_COOK_RULES_HPP

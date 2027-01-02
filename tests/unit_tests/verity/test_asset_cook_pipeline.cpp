@@ -181,7 +181,7 @@ TEST(AssetCookPipelineTest, FullDagCooksSuzanneMaterialChainAndPreservesKeysAcro
     meshAsset.MaxClusterTriangles = 124;
     meshAsset.MaterialSlots.push_back(asset::StaticMeshSlot
                                       {
-                                          .SlotName = "Slot0",
+                                          .SlotName = "Monkey",
                                           .DefaultMaterial = vy::Ref<asset::Material>
                                           {
                                               .Id = childMatId,
