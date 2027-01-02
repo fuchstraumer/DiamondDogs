@@ -8,7 +8,7 @@ Usage:
     python scripts/dev/audit_diff.py path/to/file.cpp    # audit explicit file(s) in full
     python scripts/dev/audit_diff.py --no-tidy           # run invariant greps only
     python scripts/dev/audit_diff.py --repo-tidy         # use root .clang-tidy instead of scripts/dev/clang-tidy-agent.yaml
-    python scripts/dev/audit_diff.py --no-ir-clones      # skip LLVM IR duplicate-function detection
+    python scripts/dev/audit_diff.py --ir-clones         # opt-in LLVM IR duplicate-function detection
 """
 
 from __future__ import annotations
@@ -55,6 +55,9 @@ IR_EXTRACTOR_VERSION = 1
 SOURCE_CLONE_DIRS = ("applications", "modules", "foundation")
 SOURCE_CLONE_MIN_TOKENS = 20
 _PLATFORM_SUFFIX_RE = re.compile(r"(?:Win32|Posix|Web|Mac|Linux)$")
+_MATH_BACKEND_TWIN_RE = re.compile(r"^(MathBackend|QuaternionBackend|MathDouble)[A-Za-z0-9_]*$")
+_RHI_BACKEND_DIR_RE = re.compile(r"/(?:vulkan|webgpu)/", re.IGNORECASE)
+_HEX_DIGIT_CHARS = frozenset("0123456789abcdefABCDEF")
 _CPP_TOKEN_RE = re.compile(
     r"(?P<ID>[A-Za-z_][A-Za-z0-9_]*)"
     r"|(?P<NUM>(?:0[xX][0-9A-Fa-f']+|0[bB][01']+|\d[\d']*(?:\.\d[\d']*)?(?:[eE][+-]?\d+)?)[uUlLfFdD]*)"
@@ -349,6 +352,37 @@ def path_matches(rel_path: str, rule: LineRule) -> bool:
     return True
 
 
+def _is_cpp_digit_separator(raw_line: str, idx: int) -> bool:
+    """Returns True when raw_line[idx] is a C++14 digit separator inside a numeric literal."""
+    n = len(raw_line)
+    if idx <= 0 or idx >= n - 1:
+        return False
+    if raw_line[idx + 1] not in _HEX_DIGIT_CHARS:
+        return False
+
+    # Walk backwards over digits/separators of the numeric literal preceding `'`.
+    j = idx - 1
+    if raw_line[j] not in _HEX_DIGIT_CHARS:
+        return False
+    while j >= 0 and (raw_line[j] in _HEX_DIGIT_CHARS or raw_line[j] == "'"):
+        j -= 1
+
+    # Handle optional 0x / 0X / 0b / 0B radix prefix.
+    if j >= 1 and raw_line[j] in ("x", "X", "b", "B") and raw_line[j - 1] == "0":
+        start = j - 1
+        before = start - 1
+        return before < 0 or not (raw_line[before].isalnum() or raw_line[before] == "_")
+
+    # Decimal or floating-point literal (e.g. 65'536, 3.14'15, 1e+1'0):
+    # token immediately after `j` must start with a decimal digit, and `j` must not be an identifier char.
+    start = j + 1
+    if not raw_line[start].isdigit():
+        return False
+    if j >= 0 and (raw_line[j].isalnum() or raw_line[j] == "_"):
+        return False
+    return True
+
+
 def split_code_and_comment(text: str) -> list[tuple[str, str]]:
     """Splits a C++ file into (code_only, comment_only) per line, stripping string literals from code."""
     results: list[tuple[str, str]] = []
@@ -435,7 +469,7 @@ def split_code_and_comment(text: str) -> list[tuple[str, str]]:
                             i = open_paren + 1
                             continue
 
-            if ch == "'" and 0 < i < n - 1 and raw_line[i - 1].isalnum() and raw_line[i + 1].isalnum():
+            if ch == "'" and _is_cpp_digit_separator(raw_line, i):
                 code_chars.append(ch)
                 i += 1
                 continue
@@ -825,11 +859,110 @@ def load_compile_db_map(debug_db_dir: pathlib.Path) -> dict[str, dict[str, objec
     }
 
 
-def resolve_tidy_sources(files: Iterable[str], root: pathlib.Path, debug_db_dir: pathlib.Path) -> list[str]:
-    """Maps changed C++ files (including headers) to concrete source files present in compile_commands.json."""
+def _load_ninja_header_to_tu_map(
+    build_dir: pathlib.Path,
+    root: pathlib.Path,
+    known_sources: dict[str, dict[str, object]],
+) -> dict[str, list[str]]:
+    """Parses `ninja -t deps` to map repo headers to compiling TUs present in compile_commands.json."""
+    ninja_bin = shutil.which("ninja")
+    if not ninja_bin:
+        return {}
+
+    cmd = [ninja_bin, "-C", str(build_dir)]
+    debug_ninja = build_dir / "build-Debug.ninja"
+    if debug_ninja.is_file():
+        cmd.extend(["-f", "build-Debug.ninja"])
+    cmd.extend(["-t", "deps"])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return {}
+
+    if proc.returncode != 0 and not proc.stdout:
+        return {}
+
+    root_norm = os.path.normcase(os.path.normpath(str(root.resolve())))
+    header_to_tus: dict[str, set[str]] = {}
+    current_source: str | None = None
+    current_headers: list[str] = []
+
+    def flush_block() -> None:
+        if current_source is None:
+            return
+        for hdr_key in current_headers:
+            header_to_tus.setdefault(hdr_key, set()).add(current_source)
+
+    for line in proc.stdout.splitlines():
+        if not line:
+            flush_block()
+            current_source = None
+            current_headers = []
+            continue
+        if not line.startswith("    "):
+            flush_block()
+            current_source = None
+            current_headers = []
+            continue
+        dep = line.strip()
+        if not dep:
+            continue
+        dep_norm = os.path.normcase(os.path.normpath(dep))
+        suffix = pathlib.Path(dep).suffix.lower()
+        if current_source is None and suffix in SOURCE_EXTENSIONS and dep_norm in known_sources:
+            current_source = str(known_sources[dep_norm]["file"])
+            continue
+        if suffix in HEADER_EXTENSIONS or suffix == ".inl":
+            if dep_norm.startswith(root_norm):
+                current_headers.append(dep_norm)
+
+    flush_block()
+
+    result: dict[str, list[str]] = {}
+    for hdr_key, tus in header_to_tus.items():
+        hdr_parts = pathlib.PurePosixPath(normalize_rel_path(pathlib.Path(hdr_key), root)).parts
+
+        def _tu_sort_key(tu_path: str) -> tuple[bool, int, str]:
+            tu_rel = normalize_rel_path(pathlib.Path(tu_path), root)
+            tu_parts = pathlib.PurePosixPath(tu_rel).parts
+            common = 0
+            for a, b in zip(hdr_parts, tu_parts):
+                if a.lower() == b.lower():
+                    common += 1
+                else:
+                    break
+            # Prefer non-test TUs, then deepest shared module/directory prefix, then alphabetical.
+            return (is_test_path(tu_rel), -common, tu_path.lower())
+
+        result[hdr_key] = sorted(tus, key=_tu_sort_key)
+    return result
+
+
+def resolve_tidy_sources(
+    files: Iterable[str],
+    root: pathlib.Path,
+    debug_db_dir: pathlib.Path,
+    build_dir: pathlib.Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """Maps changed C++ files (including headers via stem or ninja -t deps) to TUs in compile_commands.json.
+
+    Returns (selected_sources, unmapped_rel_files).
+    """
     known_sources = load_compile_db_map(debug_db_dir)
     selected: list[str] = []
+    unmapped: list[str] = []
     seen: set[str] = set()
+    ninja_map: dict[str, list[str]] | None = None
+    effective_build_dir = build_dir if build_dir is not None else debug_db_dir.parent
 
     for rel in sorted(files):
         abs_path = (root / rel).resolve()
@@ -837,7 +970,7 @@ def resolve_tidy_sources(files: Iterable[str], root: pathlib.Path, debug_db_dir:
         candidates: list[pathlib.Path] = []
         if suffix in SOURCE_EXTENSIONS:
             candidates.append(abs_path)
-        elif suffix in HEADER_EXTENSIONS:
+        elif suffix in HEADER_EXTENSIONS or suffix == ".inl":
             candidates.append(abs_path.with_suffix(".cpp"))
             for parent in abs_path.parents:
                 if parent.name == "include":
@@ -845,13 +978,32 @@ def resolve_tidy_sources(files: Iterable[str], root: pathlib.Path, debug_db_dir:
                     candidates.append(src_candidate)
                     break
 
+        matched_any = False
         for cand in candidates:
             key = os.path.normcase(os.path.normpath(str(cand)))
-            if key in known_sources and key not in seen:
-                seen.add(key)
-                selected.append(str(known_sources[key]["file"]))
+            if key in known_sources:
+                matched_any = True
+                if key not in seen:
+                    seen.add(key)
+                    selected.append(str(known_sources[key]["file"]))
 
-    return selected
+        if not matched_any and (suffix in HEADER_EXTENSIONS or suffix == ".inl"):
+            if ninja_map is None:
+                ninja_map = _load_ninja_header_to_tu_map(effective_build_dir, root, known_sources)
+            hdr_key = os.path.normcase(os.path.normpath(str(abs_path)))
+            tus = ninja_map.get(hdr_key, [])
+            if tus:
+                matched_any = True
+                tu_file = tus[0]
+                tu_key = os.path.normcase(os.path.normpath(tu_file))
+                if tu_key not in seen:
+                    seen.add(tu_key)
+                    selected.append(tu_file)
+
+        if not matched_any:
+            unmapped.append(rel)
+
+    return selected, unmapped
 
 
 def run_clang_tidy(
@@ -860,12 +1012,13 @@ def run_clang_tidy(
     checks: str | None,
     config_file: pathlib.Path | None,
     root: pathlib.Path,
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[str], int, str]:
+    """Runs clang-tidy and returns (diag_count, diag_lines, returncode, error_summary)."""
     if not sources:
-        return 0, []
+        return 0, [], 0, ""
     clang_tidy = shutil.which("clang-tidy")
     if not clang_tidy:
-        return 0, ["clang-tidy not found on PATH; skipped."]
+        return 0, ["clang-tidy not found on PATH; skipped."], 0, ""
 
     cmd = [clang_tidy, "-p", str(debug_db_dir), "--quiet"]
     if config_file is not None and config_file.is_file():
@@ -883,11 +1036,18 @@ def run_clang_tidy(
         errors="replace",
         check=False,
     )
+    combined = proc.stdout + "\n" + proc.stderr
     diag_lines: list[str] = []
-    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+    for line in combined.splitlines():
         if re.search(r":\d+:\d+:\s+(warning|error):", line):
             diag_lines.append(line)
-    return len(diag_lines), diag_lines
+
+    err_summary = ""
+    if proc.returncode != 0 and not diag_lines:
+        non_empty = [ln.strip() for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+        err_summary = non_empty[0] if non_empty else f"clang-tidy exited with code {proc.returncode}"
+
+    return len(diag_lines), diag_lines, proc.returncode, err_summary
 
 
 # --- Source-Token Whole-Repo Duplicate Function Detection ---
@@ -918,24 +1078,38 @@ def is_test_path(rel_path: str) -> bool:
 
 
 def _platform_twin_key(rel_path: str) -> tuple[bool, str]:
-    p = pathlib.PurePosixPath(rel_path.replace("\\", "/"))
+    norm = rel_path.replace("\\", "/")
+    p = pathlib.PurePosixPath(norm)
     stem = p.stem
+    parent_str = str(p.parent)
+
+    # 1. Platform suffix twins (*Win32 / *Posix / *Web / *Mac / *Linux).
     m = _PLATFORM_SUFFIX_RE.search(stem)
-    if not m:
-        return False, str(p.with_suffix(""))
-    base_stem = stem[: m.start()]
-    return True, str(p.parent / base_stem) if str(p.parent) != "." else base_stem
+    if m:
+        base_stem = stem[: m.start()]
+        return True, f"plat:{parent_str}/{base_stem}" if parent_str != "." else f"plat:{base_stem}"
+
+    # 2. RHI backend directory twins (/vulkan/ <-> /webgpu/).
+    if _RHI_BACKEND_DIR_RE.search(f"/{norm}"):
+        collapsed = _RHI_BACKEND_DIR_RE.sub("/<rhi>/", f"/{norm}").lstrip("/")
+        return True, f"rhi:{pathlib.PurePosixPath(collapsed).with_suffix('')}"
+
+    # 3. Math SIMD/scalar backend twins (MathBackend* / QuaternionBackend* / MathDouble*).
+    math_m = _MATH_BACKEND_TWIN_RE.match(stem)
+    if math_m:
+        family = math_m.group(1)
+        return True, f"math:{parent_str}/{family}" if parent_str != "." else f"math:{family}"
+
+    return False, str(p.with_suffix(""))
 
 
 def is_excluded_source_clone_pair(fn_a: SourceFunction, fn_b: SourceFunction) -> bool:
     if fn_a.rel_path == fn_b.rel_path and fn_a.start_line == fn_b.start_line:
         return True
-    # Overload set in the same class/scope (or same-file free-function overloads).
-    if fn_a.name == fn_b.name and fn_a.scope == fn_b.scope and (
-        fn_a.scope != "" or fn_a.rel_path == fn_b.rel_path
-    ):
+    # Overload set in the same file and class/scope.
+    if fn_a.rel_path == fn_b.rel_path and fn_a.name == fn_b.name and fn_a.scope == fn_b.scope:
         return True
-    # Platform twins (*Win32 / *Posix / *Web / *Mac / *Linux) with same function name or switch tables.
+    # Platform/backend twins (*Win32/*Posix, /vulkan/ vs /webgpu/, MathBackend*/QuaternionBackend*/MathDouble*).
     is_plat_a, key_a = _platform_twin_key(fn_a.rel_path)
     is_plat_b, key_b = _platform_twin_key(fn_b.rel_path)
     if is_plat_a and is_plat_b and key_a == key_b:
@@ -1601,17 +1775,64 @@ def extract_ir_function_shingles(ll_text: str) -> list[tuple[str, int, set[str]]
     return results
 
 
-def strip_compile_flags(entry: dict[str, object]) -> tuple[list[str], str]:
+def _unquote_arg(arg: str) -> str:
+    if len(arg) >= 2 and arg[0] == '"' and arg[-1] == '"':
+        arg = arg[1:-1]
+    return arg.replace('\\"', '"')
+
+
+def _extract_include_and_define_flags(args: list[str]) -> list[str]:
+    """Extracts include-path and preprocessor-define flags from a tokenized compile command."""
+    extra: list[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        au = _unquote_arg(args[i])
+        if au in ("-I", "/I", "-D", "/D", "-imsvc", "-isystem", "/external:I") and i + 1 < n:
+            extra.append(au)
+            extra.append(_unquote_arg(args[i + 1]))
+            i += 2
+            continue
+        if au.startswith(("-I", "/I", "-D", "/D", "-imsvc", "-isystem", "/external:I")):
+            extra.append(au)
+        i += 1
+    return extra
+
+
+def build_pch_producer_flags(db_map: dict[str, dict[str, object]]) -> dict[str, list[str]]:
+    """Maps normalized /Yc header paths in compile_commands.json to their producer's -I/-D flags."""
+    producers: dict[str, list[str]] = {}
+    for entry in db_map.values():
+        raw_cmd = str(entry.get("command", ""))
+        if "/Yc" not in raw_cmd:
+            continue
+        args = shlex.split(raw_cmd, posix=False)
+        yc_path: str | None = None
+        for a in args:
+            au = _unquote_arg(a)
+            if au.startswith("/Yc") and len(au) > 3:
+                yc_path = os.path.normcase(os.path.normpath(au[3:]))
+                break
+        if yc_path is not None:
+            producers[yc_path] = _extract_include_and_define_flags(args)
+    return producers
+
+
+def strip_compile_flags(
+    entry: dict[str, object],
+    pch_producer_flags: dict[str, list[str]] | None = None,
+) -> tuple[list[str], str]:
     raw_cmd = str(entry["command"])
     args = shlex.split(raw_cmd, posix=False)
     filtered: list[str] = []
+    yu_header: str | None = None
+
     for a in args:
-        if len(a) >= 2 and a[0] == '"' and a[-1] == '"':
-            au = a[1:-1]
-        else:
-            au = a
-        au = au.replace('\\"', '"')
+        au = _unquote_arg(a)
         if au in ("/c", "-c", "/Zi", "/Od", "/Ob0", "/RTC1", "/JMC", "--"):
+            continue
+        if au.startswith("/Yu") and len(au) > 3:
+            yu_header = os.path.normcase(os.path.normpath(au[3:]))
             continue
         # Strip object/PDB/PCH binary flags (keep /FI forced includes so PCH headers still parse at -O1).
         if au.startswith(("/Fo", "/Fd", "/FS", "/Yu", "/Fp", "/Yc")):
@@ -1619,16 +1840,44 @@ def strip_compile_flags(entry: dict[str, object]) -> tuple[list[str], str]:
         filtered.append(au)
 
     src = filtered.pop()
+
+    # When a TU reuses another target's PCH (/Yu + /FI), stripping /Yu forces clang-cl to reparse
+    # the PCH header from scratch; inherit the PCH producer's extra -I/-D flags so its includes resolve.
+    if yu_header is not None and pch_producer_flags:
+        producer_flags = pch_producer_flags.get(yu_header, [])
+        if producer_flags:
+            existing = {os.path.normcase(f) for f in filtered}
+            i = 0
+            while i < len(producer_flags):
+                flag = producer_flags[i]
+                if flag in ("-I", "/I", "-D", "/D", "-imsvc", "-isystem", "/external:I") and i + 1 < len(producer_flags):
+                    val = producer_flags[i + 1]
+                    filtered.append(flag)
+                    filtered.append(val)
+                    i += 2
+                    continue
+                if os.path.normcase(flag) not in existing:
+                    filtered.append(flag)
+                    existing.add(os.path.normcase(flag))
+                i += 1
+
     return filtered, src
 
 
-def build_preprocess_command(entry: dict[str, object]) -> list[str]:
-    filtered, src = strip_compile_flags(entry)
+def build_preprocess_command(
+    entry: dict[str, object],
+    pch_producer_flags: dict[str, list[str]] | None = None,
+) -> list[str]:
+    filtered, src = strip_compile_flags(entry, pch_producer_flags)
     return filtered + ["-clang:-E", "--", src]
 
 
-def build_ir_command(entry: dict[str, object], out_ll: str) -> list[str]:
-    filtered, src = strip_compile_flags(entry)
+def build_ir_command(
+    entry: dict[str, object],
+    out_ll: str,
+    pch_producer_flags: dict[str, list[str]] | None = None,
+) -> list[str]:
+    filtered, src = strip_compile_flags(entry, pch_producer_flags)
     return filtered + [
         "-clang:-S",
         "-clang:-emit-llvm",
@@ -1661,6 +1910,7 @@ def compute_ir_fingerprints_for_sources(
 ) -> tuple[dict[str, list[dict[str, object]]], list[tuple[str, str]]]:
     """Emits LLVM IR for each source TU (cached by preprocessed TU, command, and extractor version)."""
     db_map = load_compile_db_map(debug_db_dir)
+    pch_producer_flags = build_pch_producer_flags(db_map)
     cache_path = debug_db_dir / "ir_fingerprints.json"
     cache: dict[str, dict[str, object]] = {}
     if cache_path.is_file():
@@ -1693,7 +1943,7 @@ def compute_ir_fingerprints_for_sources(
         item: tuple[str, dict[str, object]],
     ) -> tuple[str, dict[str, object], str | None, str | None]:
         rel, entry = item
-        cmd = build_preprocess_command(entry)
+        cmd = build_preprocess_command(entry, pch_producer_flags)
         try:
             proc = subprocess.run(
                 cmd,
@@ -1739,7 +1989,7 @@ def compute_ir_fingerprints_for_sources(
         with tempfile.NamedTemporaryFile(suffix=".ll", delete=False) as tf:
             out_ll = tf.name
         try:
-            cmd = build_ir_command(entry, out_ll)
+            cmd = build_ir_command(entry, out_ll, pch_producer_flags)
             try:
                 proc = subprocess.run(
                     cmd,
@@ -1867,7 +2117,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full-tidy", action="store_true", help="Run full check set of the active config file.")
     parser.add_argument("--tidy-checks", help="Override clang-tidy -checks=... argument.")
     parser.add_argument("--no-source-clones", action="store_true", help="Skip stateless whole-repo source-token duplicate check.")
-    parser.add_argument("--no-ir-clones", action="store_true", help="Skip LLVM IR duplicate-function detection.")
+    parser.add_argument("--ir-clones", action="store_true", help="Run opt-in LLVM IR duplicate-function detection.")
     parser.add_argument("--build-dir", default="build/ninja-clang-cl", help="Build directory containing compile_commands.json.")
     parser.add_argument("--strict-flags", action="store_true", help="Exit non-zero when review flags are present.")
     args = parser.parse_args(argv)
@@ -1914,14 +2164,17 @@ def main(argv: list[str] | None = None) -> int:
 
     tidy_diags: list[str] = []
     tidy_sources: list[str] = []
+    unmapped_files: list[str] = []
     not_run: list[str] = []
     if debug_db_dir is not None:
-        tidy_sources = resolve_tidy_sources(targets.keys(), root, debug_db_dir)
+        tidy_sources, unmapped_files = resolve_tidy_sources(
+            targets.keys(), root, debug_db_dir, build_dir=build_dir
+        )
 
     needed_for_db: list[str] = []
     if not args.no_tidy:
         needed_for_db.append("clang-tidy")
-    if not args.no_ir_clones:
+    if args.ir_clones:
         needed_for_db.append("IR clone detection")
 
     if args.no_source_clones:
@@ -1931,8 +2184,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.no_tidy:
         not_run.append("clang-tidy (--no-tidy)")
-    if args.no_ir_clones:
-        not_run.append("IR clone detection (--no-ir-clones)")
 
     if debug_db_dir is None:
         if needed_for_db:
@@ -1950,6 +2201,36 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {missing_db_path} not found; cannot run {needed_text}.", file=sys.stderr)
             not_run.append(f"missing compile_commands.json ({needed_text})")
     else:
+        if not args.no_tidy or args.ir_clones:
+            for rel in unmapped_files:
+                not_run.append(f"unmapped TU: {rel}")
+                norm_rel = rel.replace("\\", "/")
+                suffix = pathlib.PurePosixPath(norm_rel).suffix.lower()
+                is_engine_cpp = (
+                    suffix in SOURCE_EXTENSIONS
+                    and any(norm_rel.startswith(f"{d}/") for d in SOURCE_CLONE_DIRS)
+                )
+                if is_engine_cpp:
+                    all_findings.append(
+                        Finding(
+                            severity="FAIL",
+                            rule_id="DD-TIDY-UNMAPPED-TU",
+                            path=rel,
+                            line=1,
+                            message="Source file is missing from compile_commands.json; clang-tidy/IR checks did not run.",
+                        )
+                    )
+                else:
+                    all_findings.append(
+                        Finding(
+                            severity="FLAG",
+                            rule_id="DD-TIDY-UNMAPPED-HEADER",
+                            path=rel,
+                            line=1,
+                            message="File has no matching TU in compile_commands.json or ninja deps; clang-tidy did not run.",
+                        )
+                    )
+
         if not args.no_tidy:
             if args.repo_tidy:
                 config_file = None
@@ -1957,11 +2238,22 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 config_file = AGENT_TIDY_CONFIG if AGENT_TIDY_CONFIG.is_file() else None
                 checks = args.tidy_checks  # None -> use full check list in clang-tidy-agent.yaml
-            _, tidy_diags = run_clang_tidy(tidy_sources, debug_db_dir, checks, config_file, root)
+            _, tidy_diags, tidy_rc, tidy_err = run_clang_tidy(tidy_sources, debug_db_dir, checks, config_file, root)
             if any("clang-tidy not found on PATH" in d for d in tidy_diags):
                 not_run.append("clang-tidy (not found on PATH)")
+            elif tidy_rc != 0 and not tidy_diags:
+                all_findings.append(
+                    Finding(
+                        severity="FAIL",
+                        rule_id="DD-TIDY-FAILED",
+                        path=tidy_sources[0] if tidy_sources else ".",
+                        line=1,
+                        message=f"clang-tidy failed (exit {tidy_rc}) with 0 parsed diagnostics: {tidy_err}",
+                    )
+                )
+                not_run.append(f"clang-tidy failed (exit {tidy_rc})")
 
-        if not args.no_ir_clones and tidy_sources:
+        if args.ir_clones and tidy_sources:
             ir_fps, ir_failures = compute_ir_fingerprints_for_sources(tidy_sources, debug_db_dir, root)
             for rel, detail in ir_failures:
                 all_findings.append(

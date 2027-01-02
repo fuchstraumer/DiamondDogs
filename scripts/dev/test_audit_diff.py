@@ -346,7 +346,7 @@ class AuditDiffTests(unittest.TestCase):
             err_buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
                 code = audit_diff.main(
-                    [str(src_file), "--no-tidy", "--build-dir", str(missing_build)]
+                    [str(src_file), "--no-tidy", "--ir-clones", "--build-dir", str(missing_build)]
                 )
 
             self.assertNotEqual(code, 0)
@@ -385,7 +385,7 @@ class AuditDiffTests(unittest.TestCase):
             err_buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
                 code = audit_diff.main(
-                    [str(src_file), "--no-tidy", "--build-dir", str(build_dir)]
+                    [str(src_file), "--no-tidy", "--ir-clones", "--build-dir", str(build_dir)]
                 )
 
             self.assertNotEqual(code, 0)
@@ -593,6 +593,246 @@ class AuditDiffTests(unittest.TestCase):
                 targets={"foundation/src/io/FileModeWin32.cpp": None},
             )
             self.assertEqual(twin_findings, [], f"Platform twins flagged: {twin_findings}")
+
+    def test_char_literal_prefixes_do_not_swallow_line(self) -> None:
+        cases = [
+            "wchar_t c = L'x'; std::mutex lock;\n",
+            "char8_t c = u8'a'; std::mutex lock;\n",
+            "char16_t c = u'x'; std::mutex lock;\n",
+            "char32_t c = U'x'; std::mutex lock;\n",
+            "int hex = 0xDEAD'BEEF; int bin = 0b1010'0101; std::mutex lock;\n",
+        ]
+        for code in cases:
+            with self.subTest(code=code.strip()):
+                findings = audit_diff.audit_file_text(
+                    "modules/World/src/CharPrefix.cpp",
+                    code,
+                    changed_lines=None,
+                    check_guard=False,
+                )
+                self.assertIn("DD-LOCK-APPROVAL", {f.rule_id for f in findings})
+
+    def test_pch_producer_flags_inherited_when_stripping_yu(self) -> None:
+        pch_hdr = "D:/DiamondDogs/build/foundation/Debug/cmake_pch.hxx"
+        db_map = {
+            "d:\\diamonddogs\\build\\foundation\\cmake_pch.cxx": {
+                "directory": "D:/DiamondDogs/build",
+                "file": "D:/DiamondDogs/build/foundation/cmake_pch.cxx",
+                "command": (
+                    '"clang-cl.exe" -DFROM_PCH=1 -ID:/Shared -IC:/VulkanSDK/include '
+                    f'/Yc{pch_hdr} /Fp{pch_hdr}.pch /FI{pch_hdr} /c -- cmake_pch.cxx'
+                ),
+            },
+            "d:\\diamonddogs\\modules\\verity\\verityassets.cpp": {
+                "directory": "D:/DiamondDogs/build",
+                "file": "D:/DiamondDogs/modules/Verity/VerityAssets.cpp",
+                "command": (
+                    '"clang-cl.exe" -ID:/Shared '
+                    f'/Yu{pch_hdr} /Fp{pch_hdr}.pch /FI{pch_hdr} /c -- VerityAssets.cpp'
+                ),
+            },
+        }
+        producers = audit_diff.build_pch_producer_flags(db_map)
+        filtered, src = audit_diff.strip_compile_flags(
+            db_map["d:\\diamonddogs\\modules\\verity\\verityassets.cpp"],
+            producers,
+        )
+        self.assertEqual(src, "VerityAssets.cpp")
+        self.assertIn("-IC:/VulkanSDK/include", filtered)
+        self.assertIn("-DFROM_PCH=1", filtered)
+        self.assertEqual(filtered.count("-ID:/Shared"), 1)
+        self.assertTrue(any(f.startswith("/FI") for f in filtered))
+        self.assertFalse(any(f.startswith(("/Yu", "/Fp", "/Yc")) for f in filtered))
+
+    def test_resolve_tidy_sources_ninja_deps_and_unmapped_reporting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            hdr = tmp_path / "modules" / "Foo" / "include" / "foo" / "HeaderOnly.hpp"
+            unmapped_hdr = tmp_path / "modules" / "Foo" / "include" / "foo" / "Orphan.hpp"
+            unmapped_cpp = tmp_path / "modules" / "Foo" / "src" / "Orphan.cpp"
+            tu_prod = tmp_path / "modules" / "Foo" / "src" / "Consumer.cpp"
+            tu_test = tmp_path / "tests" / "unit_tests" / "test_foo.cpp"
+            for p in (hdr, unmapped_hdr, unmapped_cpp, tu_prod, tu_test):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("// clean\n", encoding="utf-8")
+
+            build_dir = tmp_path / "build"
+            build_dir.mkdir()
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(
+                    [
+                        {"directory": str(build_dir), "command": f'clang-cl /c "{tu_prod}"', "file": str(tu_prod)},
+                        {"directory": str(build_dir), "command": f'clang-cl /c "{tu_test}"', "file": str(tu_test)},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            debug_db_dir = audit_diff.ensure_debug_compile_commands(build_dir)
+            assert debug_db_dir is not None
+
+            fake_deps_stdout = (
+                "tests/test_foo.cpp.obj: #deps 2, deps mtime 1 (VALID)\n"
+                f"    {tu_test}\n"
+                f"    {hdr}\n"
+                "\n"
+                "modules/Consumer.cpp.obj: #deps 2, deps mtime 1 (VALID)\n"
+                f"    {tu_prod}\n"
+                f"    {hdr}\n"
+            )
+            fake_proc = mock.Mock(returncode=0, stdout=fake_deps_stdout, stderr="")
+            with mock.patch.object(audit_diff.shutil, "which", return_value="ninja"), mock.patch.object(
+                audit_diff.subprocess, "run", return_value=fake_proc
+            ):
+                selected, unmapped = audit_diff.resolve_tidy_sources(
+                    [
+                        "modules/Foo/include/foo/HeaderOnly.hpp",
+                        "modules/Foo/include/foo/Orphan.hpp",
+                        "modules/Foo/src/Orphan.cpp",
+                    ],
+                    tmp_path,
+                    debug_db_dir,
+                    build_dir=build_dir,
+                )
+
+            # HeaderOnly.hpp should map to non-test Consumer.cpp rather than test_foo.cpp.
+            self.assertEqual(selected, [str(tu_prod)])
+            self.assertEqual(
+                unmapped,
+                ["modules/Foo/include/foo/Orphan.hpp", "modules/Foo/src/Orphan.cpp"],
+            )
+
+            # End-to-end main(): unmapped engine .cpp -> FAIL, unmapped header -> FLAG, both in not run.
+            buf = io.StringIO()
+            with mock.patch.object(audit_diff, "REPO_ROOT", tmp_path), mock.patch.object(
+                audit_diff, "resolve_tidy_sources", return_value=([], unmapped)
+            ), mock.patch.object(
+                audit_diff, "run_clang_tidy", return_value=(0, [], 0, "")
+            ), contextlib.redirect_stdout(buf):
+                code = audit_diff.main(
+                    [
+                        str(unmapped_hdr),
+                        str(unmapped_cpp),
+                        "--no-source-clones",
+                        "--build-dir",
+                        str(build_dir),
+                    ]
+                )
+            output = buf.getvalue()
+            self.assertEqual(code, 1)
+            self.assertIn("FAIL [DD-TIDY-UNMAPPED-TU]", output)
+            self.assertIn("FLAG [DD-TIDY-UNMAPPED-HEADER]", output)
+            self.assertIn("unmapped TU: modules/Foo/src/Orphan.cpp", output.splitlines()[-1])
+
+    def test_clang_tidy_nonzero_exit_with_zero_diagnostics_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            src_file = tmp_path / "modules" / "Foo" / "src" / "Ok.cpp"
+            src_file.parent.mkdir(parents=True, exist_ok=True)
+            src_file.write_text("int ok = 1;\n", encoding="utf-8")
+            build_dir = tmp_path / "build"
+            build_dir.mkdir()
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(
+                    [{"directory": str(build_dir), "command": f'clang-cl /c "{src_file}"', "file": str(src_file)}]
+                ),
+                encoding="utf-8",
+            )
+
+            buf = io.StringIO()
+            with mock.patch.object(audit_diff, "REPO_ROOT", tmp_path), mock.patch.object(
+                audit_diff, "run_clang_tidy", return_value=(0, [], 2, "YAML error in config")
+            ), contextlib.redirect_stdout(buf):
+                code = audit_diff.main(
+                    [str(src_file), "--no-source-clones", "--build-dir", str(build_dir)]
+                )
+            output = buf.getvalue()
+            self.assertEqual(code, 1)
+            self.assertIn("FAIL [DD-TIDY-FAILED]", output)
+            self.assertIn("clang-tidy failed (exit 2)", output.splitlines()[-1])
+
+    def test_source_clone_overload_same_file_and_backend_twins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            dir_a = tmp_path / "modules" / "Alpha" / "src"
+            dir_b = tmp_path / "modules" / "Beta" / "src"
+            vk_dir = tmp_path / "modules" / "Rhi" / "src" / "vulkan"
+            wgpu_dir = tmp_path / "modules" / "Rhi" / "src" / "webgpu"
+            math_dir = tmp_path / "foundation" / "include" / "math"
+            for d in (dir_a, dir_b, vk_dir, wgpu_dir, math_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Same class + method name in TWO DIFFERENT files MUST flag (F13).
+            shared_method = (
+                "struct Helper\n"
+                "{\n"
+                "    void Pack(std::vector<uint8_t>& out, uint32_t value)\n"
+                "    {\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>(value & 0xFFu));\n"
+                "    }\n"
+                "};\n"
+            )
+            (dir_a / "HelperA.cpp").write_text(shared_method, encoding="utf-8")
+            (dir_b / "HelperB.cpp").write_text(shared_method, encoding="utf-8")
+
+            cross_file = audit_diff.find_source_clones(
+                tmp_path,
+                targets={"modules/Beta/src/HelperB.cpp": None},
+            )
+            self.assertEqual(len(cross_file), 1, f"Cross-file same-scope clone missed: {cross_file}")
+            self.assertIn("HelperA.cpp", cross_file[0].message)
+
+            # /vulkan/ vs /webgpu/ twin files MUST be excluded.
+            rhi_body = (
+                "int MapFormat(int fmt)\n"
+                "{\n"
+                "    switch (fmt)\n"
+                "    {\n"
+                "    case 1: return 11;\n"
+                "    case 2: return 22;\n"
+                "    case 3: return 33;\n"
+                "    case 4: return 44;\n"
+                "    default: return 0;\n"
+                "    }\n"
+                "}\n"
+            )
+            (vk_dir / "FormatMap.cpp").write_text(rhi_body, encoding="utf-8")
+            (wgpu_dir / "FormatMap.cpp").write_text(rhi_body, encoding="utf-8")
+            self.assertEqual(
+                audit_diff.find_source_clones(tmp_path, targets={"modules/Rhi/src/vulkan/FormatMap.cpp": None}),
+                [],
+            )
+
+            # MathBackend* / QuaternionBackend* / MathDouble* twins MUST be excluded.
+            math_body = (
+                "float DotProduct(float ax, float ay, float az, float bx, float by, float bz)\n"
+                "{\n"
+                "    float sx = ax * bx;\n"
+                "    float sy = ay * by;\n"
+                "    float sz = az * bz;\n"
+                "    float sum = (sx + sy) + sz;\n"
+                "    return sum;\n"
+                "}\n"
+            )
+            (math_dir / "MathBackendAvx2.hpp").write_text(math_body, encoding="utf-8")
+            (math_dir / "MathBackendScalar.hpp").write_text(math_body, encoding="utf-8")
+            (math_dir / "QuaternionBackendAvx2.hpp").write_text(math_body, encoding="utf-8")
+            (math_dir / "QuaternionBackendScalar.hpp").write_text(math_body, encoding="utf-8")
+            (math_dir / "MathDoubleAvx2.hpp").write_text(math_body, encoding="utf-8")
+            (math_dir / "MathDoubleScalar.hpp").write_text(math_body, encoding="utf-8")
+            for target_rel in (
+                "foundation/include/math/MathBackendAvx2.hpp",
+                "foundation/include/math/QuaternionBackendAvx2.hpp",
+                "foundation/include/math/MathDoubleAvx2.hpp",
+            ):
+                # Note: identical bodies across DIFFERENT families (e.g. MathBackend vs MathDouble) would still match
+                # if we used the same body, so verify within each family by checking no same-family match.
+                found = audit_diff.find_source_clones(tmp_path, targets={target_rel: None})
+                family_prefix = pathlib.PurePosixPath(target_rel).stem.replace("Avx2", "")
+                same_family = [f for f in found if family_prefix in f.message]
+                self.assertEqual(same_family, [], f"Math twin family {family_prefix} flagged: {same_family}")
 
 
 if __name__ == "__main__":

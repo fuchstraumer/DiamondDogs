@@ -410,6 +410,43 @@ namespace foundation::reflect
 
             return NamesAreUnique(names);
         }
+
+        template<auto CandidatePtr, typename FieldPtr>
+        consteval bool MemberPtrMatches(FieldPtr field_ptr) noexcept
+        {
+            if constexpr (std::is_same_v<std::remove_cv_t<decltype(CandidatePtr)>,
+                                         std::remove_cv_t<FieldPtr>>)
+            {
+                return CandidatePtr == field_ptr;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        template<typename T, auto... HandledPtrs, size_t... Indices>
+        consteval std::string_view FirstUnhandledImpl(std::index_sequence<Indices...>) noexcept
+        {
+            std::string_view unhandled{};
+
+            auto checkField = [&unhandled](const auto& field) noexcept
+            {
+                if (!unhandled.empty())
+                {
+                    return;
+                }
+
+                if (!(MemberPtrMatches<HandledPtrs>(field.Pointer) || ...))
+                {
+                    unhandled = field.Name;
+                }
+            };
+
+            (checkField(std::get<Indices>(Describe<T>::Fields)), ...);
+
+            return unhandled;
+        }
     }
 
     /** @brief Returns true when no two fields of the descriptor have the same name. */
@@ -467,6 +504,21 @@ namespace foundation::reflect
         detail::RangeIsOrdered(MetaOf<KindMemberPtr>().Range) &&
         MetaOf<AssetMemberPtr>().Range->Min >= MetaOf<KindMemberPtr>().Range->Min &&
         MetaOf<AssetMemberPtr>().Range->Max <= MetaOf<KindMemberPtr>().Range->Max;
+
+    /** @brief Returns the name of the first described field of T not listed in HandledPtrs, or an
+     *  empty view when every described field is accounted for. */
+    template<DescribedStruct T, auto... HandledPtrs>
+    consteval std::string_view FirstUnhandled() noexcept
+    {
+        static_assert(
+            (std::is_same_v<
+                 typename detail::MemberPointerTraits<std::remove_cvref_t<decltype(HandledPtrs)>>::OwnerType,
+                 T> && ...),
+            "FirstUnhandled<T, ...>: every member pointer must belong to T");
+
+        return detail::FirstUnhandledImpl<T, HandledPtrs...>(
+            std::make_index_sequence<k_FieldCount<T>>{});
+    }
 
     /** @brief Returns true when no two cases of the descriptor have the same name. */
     template<DescribedEnum E>

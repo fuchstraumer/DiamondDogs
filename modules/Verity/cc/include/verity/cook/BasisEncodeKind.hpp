@@ -19,7 +19,7 @@ namespace vy::cook
 {
 inline constexpr std::string_view k_RawRgbaPayload{ "Image/Rgba8" };
 inline constexpr std::string_view k_Ktx2Payload{ "Texture/Ktx2" };
-inline constexpr uint32_t k_BasisEncoderLibVersionPin = 160230u; // basisu 1.60 + stb_image 2.30
+inline constexpr uint32_t k_BasisEncoderLibVersionPin = 250001u; // basisu 2.50 (BASISU_LIB_VERSION=250) + stb_image (STBI_VERSION=1)
 
 /** @brief Header extracted from a DDTX raw RGBA8 image buffer. */
 struct RawRgbaImageHeader

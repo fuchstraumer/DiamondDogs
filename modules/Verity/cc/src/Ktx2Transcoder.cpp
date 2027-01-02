@@ -10,6 +10,9 @@
 #if defined(__clang__)
     #pragma clang diagnostic pop
 #endif
+
+static_assert(ZSTD_VERSION_NUMBER == 10507, // NOLINT(readability-math-missing-parentheses)
+              "Update Ktx2ValidateKind::Version when upgrading bundled zstd");
 #include <algorithm>
 #include <array>
 #include <bit>

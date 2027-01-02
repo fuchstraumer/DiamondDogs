@@ -67,6 +67,66 @@ static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::UnitScaleMeters
 static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::DebrisRelativeSize,
                                              &vy::cook::MeshOptimizeParams::DebrisRelativeSize>);
 
+static_assert(
+    foundation::reflect::FirstUnhandled<asset::Texture2D,
+                                        &asset::Texture2D::SourceBlob,
+                                        &asset::Texture2D::SourceFormat,
+                                        &asset::Texture2D::ColorSpace,
+                                        &asset::Texture2D::Channels,
+                                        &asset::Texture2D::AddressMode,
+                                        &asset::Texture2D::NormalY,
+                                        &asset::Texture2D::MaxResolution,
+                                        &asset::Texture2D::GenerateMips,
+                                        &asset::Texture2D::PreserveAlphaCoverage,
+                                        &asset::Texture2D::HeightMin,
+                                        &asset::Texture2D::HeightMax>()
+        .empty(),
+    "AssetCookRules: every asset::Texture2D field must be cooked or explicitly validated/excused");
+
+static_assert(
+    foundation::reflect::FirstUnhandled<asset::StaticMesh,
+                                        &asset::StaticMesh::SourceBlob,
+                                        &asset::StaticMesh::SourceFormat,
+                                        &asset::StaticMesh::SubObjectLayout,
+                                        &asset::StaticMesh::SourceNodeFilter,
+                                        &asset::StaticMesh::UnitScaleMeters,
+                                        &asset::StaticMesh::GenerateTangents,
+                                        &asset::StaticMesh::BuildClusters,
+                                        &asset::StaticMesh::MaxClusterTriangles,
+                                        &asset::StaticMesh::DebrisRelativeSize,
+                                        &asset::StaticMesh::MaterialSlots>()
+        .empty(),
+    "AssetCookRules: every asset::StaticMesh field must be cooked or explicitly validated/excused");
+
+static_assert(
+    foundation::reflect::FirstUnhandled<asset::Material,
+                                        &asset::Material::ShadingModel,
+                                        &asset::Material::AlphaMode,
+                                        &asset::Material::AlphaCutoff,
+                                        &asset::Material::DoubleSided,
+                                        &asset::Material::BaseColorFactor,
+                                        &asset::Material::Opacity,
+                                        &asset::Material::RoughnessFactor,
+                                        &asset::Material::MetalnessFactor,
+                                        &asset::Material::AoStrength,
+                                        &asset::Material::NormalStrength,
+                                        &asset::Material::CavityStrength,
+                                        &asset::Material::EmissiveColor,
+                                        &asset::Material::EmissiveIntensity,
+                                        &asset::Material::UvScale,
+                                        &asset::Material::UvOffset,
+                                        &asset::Material::BaseColorMap,
+                                        &asset::Material::NormalMap,
+                                        &asset::Material::SurfaceMap,
+                                        &asset::Material::RoughnessMap,
+                                        &asset::Material::MetalnessMap,
+                                        &asset::Material::AoMap,
+                                        &asset::Material::EmissiveMap,
+                                        &asset::Material::FxMap,
+                                        &asset::Material::HeightMap>()
+        .empty(),
+    "AssetCookRules: every asset::Material field must be cooked or explicitly validated/excused");
+
 namespace
 {
 // Non-Ref scalar projection of asset::Material so cc::DecodeAsset enforces NotABuildInput.

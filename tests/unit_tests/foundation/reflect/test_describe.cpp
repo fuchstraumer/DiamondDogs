@@ -582,6 +582,16 @@ namespace
     static_assert(!foundation::reflect::RangeFits<&desctest::NarrowAssetRange::Size,
                                                   &desctest::UnrangedField::Size>);
 
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Height,
+                                                      &desctest::NoMetadata::Count>()
+                      .empty());
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Height>() == "Count");
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Count>() == "Height");
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata>() == "Height");
+
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());
 

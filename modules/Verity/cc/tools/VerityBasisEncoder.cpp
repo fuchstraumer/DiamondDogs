@@ -55,6 +55,11 @@
     #pragma warning(pop)
 #endif
 
+static_assert(BASISU_LIB_VERSION == 250,
+              "Update k_BasisEncoderLibVersionPin in BasisEncodeKind.hpp when upgrading basis_universal");
+static_assert(STBI_VERSION == 1,
+              "Update k_BasisEncoderLibVersionPin in BasisEncodeKind.hpp when upgrading stb_image");
+
 namespace
 {
 constexpr size_t k_DdtxHeaderBytes = 16;
