@@ -842,7 +842,8 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
     }
 
     if (texture.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc ||
-        texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16)
+        texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16 ||
+        texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16BytePlanes)
     {
         vy::cook::Ktx2ValidateParams validateParams{};
         validateParams.SourceFormat = texture.SourceFormat;

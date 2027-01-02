@@ -87,13 +87,14 @@ namespace
 ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
 {
     if (params.SourceFormat != asset::TextureSourceFormat::Ktx2Uastc &&
-        params.SourceFormat != asset::TextureSourceFormat::Ktx2R16)
+        params.SourceFormat != asset::TextureSourceFormat::Ktx2R16 &&
+        params.SourceFormat != asset::TextureSourceFormat::Ktx2R16BytePlanes)
     {
         return ValidationOutcome
         {
             .Valid = false,
             .FieldPath = "SourceFormat",
-            .Message = "Ktx2ValidateKind requires SourceFormat Ktx2Uastc or Ktx2R16",
+            .Message = "Ktx2ValidateKind requires SourceFormat Ktx2Uastc, Ktx2R16, or Ktx2R16BytePlanes",
         };
     }
 
@@ -191,7 +192,7 @@ ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
         {
             .Valid = false,
             .FieldPath = "SourceFormat",
-            .Message = "Ktx2R16 source must have vkFormat=VK_FORMAT_R16_UNORM (70) with None or Zstd supercompression",
+            .Message = "Ktx2R16/Ktx2R16BytePlanes source must have vkFormat=VK_FORMAT_R16_UNORM (70) with None or Zstd supercompression",
         };
     }
 

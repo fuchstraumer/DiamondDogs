@@ -101,6 +101,11 @@ struct IndependentFbxOracle
 [[nodiscard]] std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
                                                     int32_t height,
                                                     std::span<const uint16_t> pixels);
+[[nodiscard]] std::vector<std::byte> MakeRawR16MipChainKtx2(
+    int32_t width,
+    int32_t height,
+    std::span<const std::vector<uint16_t>> mip_levels,
+    bool byte_planes);
 [[nodiscard]] std::string MakeUprightQuadFbx();
 [[nodiscard]] std::vector<std::byte> MakeUprightMegapackV3Quad();
 [[nodiscard]] std::vector<std::byte> RunBasisEncode(cc::Executor& executor,
@@ -418,6 +423,59 @@ TEST(MeshAndTextureExtractTest, PngDecodeToKtx2AndTranscodeMatchesSyntheticOracl
                           rawHeights.data(),
                           rawHeights.size() * sizeof(uint16_t)),
               0);
+}
+
+TEST(MeshAndTextureExtractTest, R16BytePlanesDecodesIdenticallyToInterleavedAcrossAllMips)
+{
+    // Synthetic multi-mip ramp (8x4 -> 4x2 -> 2x1 -> 1x1) stored in both interleaved LE and
+    // high-byte-then-low-byte plane layouts.
+    const std::vector<std::vector<uint16_t>> mips
+    {
+        {
+            0x0001u, 0x0123u, 0x1234u, 0x2345u, 0x3456u, 0x4567u, 0x5678u, 0x6789u,
+            0x789Au, 0x89ABu, 0x9ABCu, 0xABCDu, 0xBCDEu, 0xCDEFu, 0xDEF0u, 0xEFFFu,
+            0x0204u, 0x1315u, 0x2426u, 0x3537u, 0x4648u, 0x5759u, 0x686Au, 0x797Bu,
+            0x8A8Cu, 0x9B9Du, 0xACAEu, 0xBDBFu, 0xCED0u, 0xDFE1u, 0xE0F2u, 0xFFFFu,
+        },
+        {
+            0x0010u, 0x2030u, 0x4050u, 0x6070u,
+            0x8090u, 0xA0B0u, 0xC0D0u, 0xE0FFu,
+        },
+        {
+            0x3344u, 0xCCDDu,
+        },
+        {
+            0x7F81u,
+        },
+    };
+
+    const std::vector<std::byte> interleavedKtx2 = MakeRawR16MipChainKtx2(8, 4, mips, false);
+    const std::vector<std::byte> bytePlanesKtx2 = MakeRawR16MipChainKtx2(8, 4, mips, true);
+
+    const auto interleavedDecoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(interleavedKtx2, vy::cook::TranscodeTargetFormat::R16Unorm);
+    const auto planesDecoded = vy::cook::DecodeR16BytePlanesKtx2(bytePlanesKtx2);
+
+    ASSERT_TRUE(interleavedDecoded.has_value());
+    ASSERT_TRUE(planesDecoded.has_value());
+    EXPECT_EQ(planesDecoded->Width, interleavedDecoded->Width);
+    EXPECT_EQ(planesDecoded->Height, interleavedDecoded->Height);
+    EXPECT_EQ(planesDecoded->Format, vy::cook::TranscodeTargetFormat::R16Unorm);
+    EXPECT_EQ(planesDecoded->ComponentFormat, ImageComponentFormats::R16);
+    EXPECT_EQ(planesDecoded->DataType, ImageDataType::UNorm);
+    EXPECT_FALSE(planesDecoded->IsSrgb);
+    ASSERT_EQ(planesDecoded->Mips.size(), mips.size());
+    ASSERT_EQ(interleavedDecoded->Mips.size(), mips.size());
+
+    for (size_t level = 0u; level < mips.size(); ++level)
+    {
+        EXPECT_EQ(planesDecoded->Mips[level].Width, interleavedDecoded->Mips[level].Width) << level;
+        EXPECT_EQ(planesDecoded->Mips[level].Height, interleavedDecoded->Mips[level].Height) << level;
+        EXPECT_EQ(planesDecoded->Mips[level].RowPitchBytes,
+                  interleavedDecoded->Mips[level].RowPitchBytes)
+            << level;
+        EXPECT_EQ(planesDecoded->Mips[level].Bytes, interleavedDecoded->Mips[level].Bytes) << level;
+    }
 }
 
 TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTangentsMatchAnalyticBasis)
@@ -1066,6 +1124,84 @@ std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
     putU64(88u, dataBytes);
     putU64(96u, dataBytes);
     std::memcpy(out.data() + dataOffset, pixels.data(), dataBytes);
+    return out;
+}
+
+std::vector<std::byte> MakeRawR16MipChainKtx2(
+    int32_t width,
+    int32_t height,
+    std::span<const std::vector<uint16_t>> mip_levels,
+    bool byte_planes)
+{
+    constexpr std::array<uint8_t, 12> k_Magic
+    {
+        0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u, 0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+    };
+    const size_t levelCount = mip_levels.size();
+    const size_t indexEnd = 80u + (levelCount * 24u);
+    size_t totalDataBytes = 0u;
+
+    for (const std::vector<uint16_t>& mip : mip_levels)
+    {
+        totalDataBytes += mip.size() * sizeof(uint16_t);
+    }
+
+    std::vector<std::byte> out(indexEnd + totalDataBytes, std::byte{ 0 });
+
+    const auto putU32 = [&](size_t off, uint32_t v)
+    {
+        out[off] = static_cast<std::byte>(v & 0xFFu);
+        out[off + 1u] = static_cast<std::byte>((v >> 8u) & 0xFFu);
+        out[off + 2u] = static_cast<std::byte>((v >> 16u) & 0xFFu);
+        out[off + 3u] = static_cast<std::byte>((v >> 24u) & 0xFFu);
+    };
+    const auto putU64 = [&](size_t off, uint64_t v)
+    {
+        putU32(off, static_cast<uint32_t>(v & 0xFFFFFFFFull));
+        putU32(off + 4u, static_cast<uint32_t>((v >> 32u) & 0xFFFFFFFFull));
+    };
+
+    for (size_t i = 0u; i < k_Magic.size(); ++i)
+    {
+        out[i] = static_cast<std::byte>(k_Magic[i]);
+    }
+
+    putU32(12u, 70u);
+    putU32(16u, 2u);
+    putU32(20u, static_cast<uint32_t>(width));
+    putU32(24u, static_cast<uint32_t>(height));
+    putU32(40u, static_cast<uint32_t>(levelCount));
+    putU32(44u, 0u);
+
+    size_t writeOffset = indexEnd;
+
+    for (size_t level = 0u; level < levelCount; ++level)
+    {
+        const std::vector<uint16_t>& mip = mip_levels[level];
+        const size_t levelBytes = mip.size() * sizeof(uint16_t);
+        const size_t entryOffset = 80u + (level * 24u);
+        putU64(entryOffset, writeOffset);
+        putU64(entryOffset + 8u, levelBytes);
+        putU64(entryOffset + 16u, levelBytes);
+
+        if (byte_planes)
+        {
+            const size_t pixelCount = mip.size();
+
+            for (size_t i = 0u; i < pixelCount; ++i)
+            {
+                out[writeOffset + i] = static_cast<std::byte>((mip[i] >> 8u) & 0xFFu);
+                out[writeOffset + pixelCount + i] = static_cast<std::byte>(mip[i] & 0xFFu);
+            }
+        }
+        else
+        {
+            std::memcpy(out.data() + writeOffset, mip.data(), levelBytes);
+        }
+
+        writeOffset += levelBytes;
+    }
+
     return out;
 }
 

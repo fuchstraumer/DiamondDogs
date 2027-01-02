@@ -55,7 +55,7 @@ namespace vy::cook
 struct Ktx2ValidateKind
 {
     static constexpr std::string_view Name{ "vy.Ktx2Validate" };
-    static constexpr uint32_t Version{ 2 };
+    static constexpr uint32_t Version{ 3 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<Ktx2ValidateParams>() };
     using Params = Ktx2ValidateParams;

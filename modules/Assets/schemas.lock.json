@@ -48,7 +48,7 @@
     },
     {
       "name": "asset.Texture2D",
-      "schema_hash": "0x6bee6508963ebfe9",
+      "schema_hash": "0x5cd6782505bf2ab0",
       "schema_version": 1
     },
     {
@@ -68,7 +68,7 @@
     },
     {
       "name": "asset.TextureSourceFormat",
-      "schema_hash": "0x105ac24a4c74eefc",
+      "schema_hash": "0x3395c1a6aa01a041",
       "schema_version": 1
     }
   ]

@@ -23,6 +23,7 @@ enum class TextureSourceFormat : uint8_t
     Ktx2Uastc = 3,
     Ktx2R16 = 4,
     Exr = 5,
+    Ktx2R16BytePlanes = 6,
 };
 
 /** @brief Transfer function of an asset::Texture2D source payload. */
@@ -198,6 +199,7 @@ struct foundation::reflect::Describe<asset::TextureSourceFormat>
         EnumCase<T>{ "Ktx2Uastc", T::Ktx2Uastc, "Pre-packed Basis Universal UASTC KTX2." },
         EnumCase<T>{ "Ktx2R16", T::Ktx2R16, "Pre-packed linear R16_UNORM KTX2 height map." },
         EnumCase<T>{ "Exr", T::Exr, "OpenEXR high dynamic range image." },
+        EnumCase<T>{ "Ktx2R16BytePlanes", T::Ktx2R16BytePlanes, "Pre-packed linear R16_UNORM KTX2 height map stored as high-byte then low-byte planes per mip." },
     };
 };
 

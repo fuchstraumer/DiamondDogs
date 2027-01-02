@@ -58,7 +58,8 @@ void EnsureTranscoderInitialized() noexcept;
 [[nodiscard]] vy::cook::Ktx2TranscodeError ParseRawR16Header(const foundation::content::BinaryReader& reader,
                                                              R16Ktx2Header& out_header) noexcept;
 [[nodiscard]] std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeRawR16Ktx2(
-    std::span<const std::byte> ktx2_bytes);
+    std::span<const std::byte> ktx2_bytes,
+    bool byte_planes);
 } // namespace
 
 namespace vy::cook
@@ -143,7 +144,7 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
             return std::unexpected(Ktx2TranscodeError::UnsupportedFormat);
         }
 
-        return DecodeRawR16Ktx2(ktx2_bytes);
+        return DecodeRawR16Ktx2(ktx2_bytes, false);
     }
 
     if (vkFormat != 0u)
@@ -226,6 +227,35 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
     }
 
     return output;
+}
+
+std::expected<TranscodedTexture, Ktx2TranscodeError> DecodeR16BytePlanesKtx2(
+    std::span<const std::byte> ktx2_bytes)
+{
+    if (ktx2_bytes.empty())
+    {
+        return std::unexpected(Ktx2TranscodeError::EmptyInput);
+    }
+
+    if (!HasKtx2Magic(ktx2_bytes))
+    {
+        return std::unexpected(Ktx2TranscodeError::InvalidKtx2Header);
+    }
+
+    uint32_t vkFormat = 0u;
+    const foundation::content::BinaryReader reader{ ktx2_bytes };
+
+    if (!reader.ReadU32At(12u, vkFormat))
+    {
+        return std::unexpected(Ktx2TranscodeError::InvalidKtx2Header);
+    }
+
+    if (vkFormat != k_VkFormatR16Unorm)
+    {
+        return std::unexpected(Ktx2TranscodeError::UnsupportedFormat);
+    }
+
+    return DecodeRawR16Ktx2(ktx2_bytes, true);
 }
 } // namespace vy::cook
 
@@ -320,7 +350,8 @@ vy::cook::Ktx2TranscodeError ParseRawR16Header(const foundation::content::Binary
 }
 
 std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeRawR16Ktx2(
-    std::span<const std::byte> ktx2_bytes)
+    std::span<const std::byte> ktx2_bytes,
+    bool byte_planes)
 {
     const foundation::content::BinaryReader reader{ ktx2_bytes };
     R16Ktx2Header header{};
@@ -386,13 +417,22 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
         mip.RowPitchBytes = static_cast<int32_t>(static_cast<size_t>(mipW) * sizeof(uint16_t));
         mip.Bytes.resize(expectedBytes);
 
+        std::vector<std::byte> planeBytes;
+        std::byte* decodeDst = mip.Bytes.data();
+
+        if (byte_planes)
+        {
+            planeBytes.resize(expectedBytes);
+            decodeDst = planeBytes.data();
+        }
+
         if (supercompression == k_Ktx2SupercompressionNone)
         {
-            std::memcpy(mip.Bytes.data(), ktx2_bytes.data() + byteOffset, expectedBytes);
+            std::memcpy(decodeDst, ktx2_bytes.data() + byteOffset, expectedBytes);
         }
         else
         {
-            const size_t decoded = ZSTD_decompress(mip.Bytes.data(),
+            const size_t decoded = ZSTD_decompress(decodeDst,
                                                    expectedBytes,
                                                    ktx2_bytes.data() + byteOffset,
                                                    static_cast<size_t>(byteLength));
@@ -400,6 +440,20 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
             if (ZSTD_isError(decoded) != 0u || decoded != expectedBytes)
             {
                 return std::unexpected(vy::cook::Ktx2TranscodeError::TranscodeLevelFailed);
+            }
+        }
+
+        if (byte_planes)
+        {
+            const size_t pixelCount = static_cast<size_t>(mipW) * static_cast<size_t>(mipH);
+
+            for (size_t i = 0u; i < pixelCount; ++i)
+            {
+                const uint16_t highByte = static_cast<uint16_t>(std::to_integer<uint8_t>(planeBytes[i]));
+                const uint16_t lowByte =
+                    static_cast<uint16_t>(std::to_integer<uint8_t>(planeBytes[pixelCount + i]));
+                const uint16_t texel = static_cast<uint16_t>((highByte << 8u) | lowByte);
+                std::memcpy(mip.Bytes.data() + (i * sizeof(uint16_t)), &texel, sizeof(uint16_t));
             }
         }
 

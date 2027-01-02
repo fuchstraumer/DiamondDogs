@@ -100,7 +100,7 @@ dependencies:
   - `vy.BasisTextureEncode` (`BasisEncodeKind`, child process `VerityBasisEncoder`): decodes `DDTX`, `PNG`, or `JPEG`,
     refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light sRGB downsampling and optional normal-Y flip, and encodes
     `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
-  - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` headers, dimensions against
+  - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` / `Ktx2R16BytePlanes` headers, dimensions against
     `MaxResolution`, mip counts, and normal-Y policy (refusing `OpenGlPositiveY` normal maps and accepting
     `DirectXNegativeY`), forwarding the `CpuBytes` artifact zero-copy.
   - `vy.FbxMeshExtract` (`FbxMeshExtractKind`, child process `VerityMeshImporter`): extracts FBX level-0 meshes into
@@ -124,8 +124,8 @@ dependencies:
   - `DDMT` (`Material/Cooked`): 88-byte fixed record (`magic`, `version`, packed enum/bool flags, `BoundTexturesMask`,
     and 18 scalar/vector floats).
 - **Runtime KTX2 transcoding (`Ktx2Transcoder`):** Pimpl-isolated `basisu_transcoder` + raw/Zstd R16 KTX2 decoder
-  producing `BC7_SRGB`, `BC7_UNORM`, `BC5_UNORM`, `RGBA8`, or `R16_UNORM` mip chains with zero Basis headers in public
-  includes.
+  (including `DecodeR16BytePlanesKtx2` for high-byte then low-byte plane layouts) producing `BC7_SRGB`, `BC7_UNORM`,
+  `BC5_UNORM`, `RGBA8`, or `R16_UNORM` mip chains with zero Basis headers in public includes.
 
 ## SQLite Index and Queries
 

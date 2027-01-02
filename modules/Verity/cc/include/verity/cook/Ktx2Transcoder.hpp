@@ -66,6 +66,10 @@ struct TranscodedTexture
 [[nodiscard]] std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
     std::span<const std::byte> ktx2_bytes,
     TranscodeTargetFormat target_format);
+
+/** @brief Decodes a raw or Zstd-compressed R16_UNORM KTX2 whose mip levels store high bytes then low bytes. */
+[[nodiscard]] std::expected<TranscodedTexture, Ktx2TranscodeError> DecodeR16BytePlanesKtx2(
+    std::span<const std::byte> ktx2_bytes);
 } // namespace vy::cook
 
 #endif // !DIAMOND_DOGS_VERITY_COOK_KTX2_TRANSCODER_HPP

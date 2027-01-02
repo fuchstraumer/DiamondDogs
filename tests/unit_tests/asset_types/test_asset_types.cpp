@@ -39,6 +39,7 @@ TEST(AssetTypesTests, ReflectedEnumCasesCoverValuesAndInvalid)
     EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Invalid), "Invalid");
     EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2Uastc), "Ktx2Uastc");
     EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2R16), "Ktx2R16");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2R16BytePlanes), "Ktx2R16BytePlanes");
     EXPECT_EQ(ReflectedEnumName(asset::TextureColorSpace::Srgb), "Srgb");
     EXPECT_EQ(ReflectedEnumName(asset::TextureChannelLayout::OrdAoRoughDispCavity), "OrdAoRoughDispCavity");
     EXPECT_EQ(ReflectedEnumName(asset::TextureAddressMode::Clamp), "Clamp");
