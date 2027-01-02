@@ -4,6 +4,7 @@
 #include "io/TextFile.hpp"
 #include "nlohmann/json_fwd.hpp"
 #include "utility/AsciiText.hpp"
+#include "verity/AssetPath.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
@@ -601,32 +602,22 @@ void FileWatcher::scanAllFiles()
 {
     drainAcks();
 
-    std::error_code ec;
-    if (!std::filesystem::exists(assetsRoot, ec) || !std::filesystem::is_directory(assetsRoot, ec))
+    std::error_code rootEc;
+
+    if (!std::filesystem::exists(assetsRoot, rootEc) || rootEc ||
+        !std::filesystem::is_directory(assetsRoot, rootEc) || rootEc)
     {
         return;
     }
 
+    const std::vector<std::filesystem::path> rawFiles = detail::CollectAssetFiles(assetsRoot);
     std::vector<std::pair<std::filesystem::path, std::string>> files;
+    files.reserve(rawFiles.size());
 
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::recursive_directory_iterator(assetsRoot, ec))
+    for (const std::filesystem::path& fullPath : rawFiles)
     {
-        if (ec)
-        {
-            break;
-        }
-
-        if (!entry.is_regular_file(ec))
-        {
-            continue;
-        }
-
-        std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
-        if (relPath.ends_with(".vy.json"))
-        {
-            files.emplace_back(entry.path(), std::move(relPath));
-        }
+        std::string relPath = NormalizeRelativePath(assetsRoot, fullPath);
+        files.emplace_back(fullPath, std::move(relPath));
     }
 
     std::ranges::sort(files,
@@ -637,6 +628,7 @@ void FileWatcher::scanAllFiles()
 
     std::vector<std::string> presentPaths;
     presentPaths.reserve(files.size());
+
     for (const auto& [_, relPath] : files)
     {
         presentPaths.push_back(relPath);
@@ -650,30 +642,38 @@ void FileWatcher::scanAllFiles()
         inspectFile(fullPath, relPath, presentPaths, seenIdPaths, batch);
     }
 
-    for (auto it = knownById.begin(); it != knownById.end(); ++it)
+    for (const auto& [assetId, info] : knownById)
     {
-        if (it->second.Deleted || it->second.RelativeDiskPath.empty())
+        if (info.Deleted || info.RelativeDiskPath.empty())
         {
             continue;
         }
 
-        if (seenIdPaths.contains(it->first))
+        if (seenIdPaths.contains(assetId))
         {
             continue;
         }
 
-        if (std::ranges::binary_search(presentPaths, it->second.RelativeDiskPath))
+        if (std::ranges::binary_search(presentPaths, info.RelativeDiskPath))
+        {
+            continue;
+        }
+
+        // Verify the file is actually absent so a skipped folder or interrupted scan cannot delete good assets.
+        std::error_code existsEc;
+
+        if (std::filesystem::exists(assetsRoot / info.RelativeDiskPath, existsEc) || existsEc)
         {
             continue;
         }
 
         batch.push_back(OutsideFileChange
         {
-            .RelativeDiskPath = it->second.RelativeDiskPath,
+            .RelativeDiskPath = info.RelativeDiskPath,
             .FileText = {},
             .FileHash = {},
-            .KnownId = it->first,
-            .LastWrittenRevision = it->second.LastRevision,
+            .KnownId = assetId,
+            .LastWrittenRevision = info.LastRevision,
             .Deleted = true,
         });
     }

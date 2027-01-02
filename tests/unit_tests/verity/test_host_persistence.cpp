@@ -1,21 +1,27 @@
+#include "io/TextFile.hpp"
+#include "process/ChildProcess.hpp"
+#include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
+#include "verity/BlobStore.hpp"
 #include "verity/Committer.hpp"
 #include "verity/FileWatcher.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/HostLock.hpp"
 #include "verity/SessionJournal.hpp"
 #include "verity/TypeRegistry.hpp"
-#include "io/TextFile.hpp"
-#include "reflect/Describe.hpp"
-#include "reflect/SchemaHash.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -558,4 +564,111 @@ TEST(HostPersistenceTest, FileWatcherWaitsOutGitIndexLockAndQuietWindow)
     EXPECT_EQ(recorder.TotalChanges.load(std::memory_order_acquire), 1);
 
     watcher.Stop();
+}
+
+TEST(HostPersistenceTest, FileWatcherScanDoesNotDeleteAssetsAfterBrokenJunction)
+{
+    TempDirGuard temp{ "watcher_broken_link" };
+    const std::filesystem::path assetsRoot = temp.Path() / "assets";
+    std::filesystem::create_directories(assetsRoot);
+
+    const vy::AssetId knownId = vy::GenerateAssetId();
+    const std::string knownText =
+        R"({"format":1,"id":")" + knownId.ToUuidString() +
+        R"(","type":"persistencetest.Counter","data":{"Count":7}})";
+    const std::filesystem::path knownFile = assetsRoot / "z_known.vy.json";
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(knownFile, knownText));
+
+    const vy::BlobDigest knownHash = vy::ComputeBlobDigest(std::as_bytes(std::span{ knownText }));
+
+    // Create a broken link that sorts before z_known.vy.json so a naive scan breaks mid-loop.
+    const std::filesystem::path brokenLink = assetsRoot / "a_broken_link";
+#if defined(_WIN32)
+    const std::filesystem::path missingTarget = temp.Path() / "ephemeral_target";
+    std::filesystem::create_directories(missingTarget);
+
+    const std::expected<std::filesystem::path, foundation::process::ProcessResult> cmdPath =
+        foundation::process::FindOnPath("cmd.exe");
+    ASSERT_TRUE(cmdPath.has_value());
+
+    const foundation::process::ChildProcessDescription desc
+    {
+        .Program = *cmdPath,
+        .Arguments = { "/c", "mklink", "/J", brokenLink.string(), missingTarget.string() },
+        .Stdin = foundation::process::StdinMode::Empty,
+        .Stdout = foundation::process::OutputMode::Capture,
+        .Stderr = foundation::process::OutputMode::Capture,
+        .SuppressErrorDialogs = true,
+    };
+    std::expected<foundation::process::ChildProcess, foundation::process::ProcessResult> proc =
+        foundation::process::ChildProcess::Start(desc);
+    ASSERT_TRUE(proc.has_value());
+
+    const std::expected<foundation::process::ChildExit, foundation::process::ProcessResult> exit =
+        proc->Wait();
+    ASSERT_TRUE(exit.has_value());
+    ASSERT_EQ(exit->ExitCode, 0) << exit->Stdout.Bytes << exit->Stderr.Bytes;
+
+    std::error_code removeTargetEc;
+    std::filesystem::remove(missingTarget, removeTargetEc);
+    ASSERT_FALSE(removeTargetEc);
+#else
+    std::error_code linkEc;
+    std::filesystem::create_symlink(temp.Path() / "does_not_exist", brokenLink, linkEc);
+    ASSERT_FALSE(linkEc);
+#endif
+
+    struct ChangeRecorder
+    {
+        int32_t DeletedCount{ 0 };
+        int32_t EditCount{ 0 };
+
+        static void OnBatch(void* user_data,
+                            std::span<const vy::OutsideFileChange> changes,
+                            std::span<uint64_t> out_accepted_revisions)
+        {
+            auto* self = static_cast<ChangeRecorder*>(user_data);
+
+            for (size_t i = 0u; i < changes.size(); ++i)
+            {
+                if (changes[i].Deleted)
+                {
+                    ++self->DeletedCount;
+                }
+                else
+                {
+                    ++self->EditCount;
+                }
+
+                out_accepted_revisions[i] = 1u;
+            }
+        }
+    };
+
+    ChangeRecorder recorder{};
+    vy::FileWatcher watcher{ assetsRoot, &ChangeRecorder::OnBatch, &recorder, 50 };
+    watcher.SeedKnownFile(knownId, "z_known.vy.json", knownHash, vy::Revision{ 1 });
+
+    // Scan with the broken link present must not emit a bogus deletion for z_known.vy.json.
+    watcher.ScanNow();
+    EXPECT_EQ(recorder.DeletedCount, 0);
+    EXPECT_EQ(recorder.EditCount, 0);
+
+    // An actual external edit to z_known.vy.json after the broken link must still be detected.
+    const std::string editedText =
+        R"({"format":1,"id":")" + knownId.ToUuidString() +
+        R"(","type":"persistencetest.Counter","data":{"Count":42}})";
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(knownFile, editedText));
+
+    watcher.ScanNow();
+    EXPECT_EQ(recorder.DeletedCount, 0);
+    EXPECT_EQ(recorder.EditCount, 1);
+
+    // Removing the file must still report a real deletion.
+    std::error_code removeFileEc;
+    std::filesystem::remove(knownFile, removeFileEc);
+    ASSERT_FALSE(removeFileEc);
+
+    watcher.ScanNow();
+    EXPECT_EQ(recorder.DeletedCount, 1);
 }

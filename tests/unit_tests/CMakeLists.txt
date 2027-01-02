@@ -6,7 +6,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/SchemaLock.cmake")
 
 # Shared gtest/gmock main that silences Windows CRT/WER crash and assert dialogs.
 add_library(dd_gtest_main STATIC dd_gtest_main.cpp)
-target_link_libraries(dd_gtest_main PUBLIC gtest gmock)
+target_include_directories(dd_gtest_main PRIVATE "${PROJECT_SOURCE_DIR}/foundation/include")
+target_link_libraries(dd_gtest_main PUBLIC gtest gmock PRIVATE foundation)
 set_target_properties(dd_gtest_main PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 set_target_properties(dd_gtest_main PROPERTIES FOLDER "Tests/UnitTests")
 
