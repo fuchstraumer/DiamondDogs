@@ -78,11 +78,15 @@ checks slots with one writer. PlanetGen moves `MgSetupGroup` to it. Measured wit
 
 **The barrier fault of 2026-12-07 has a trigger (found 2027-01-01, RTX 5080, driver 621.47): the END timestamp of a pass, just before a barrier.** The
 next dispatch then does not wait. Spec-legal code, so probably the driver. It needs pass timestamps, so Release is safe.
-- It happens in committed code: `LoomComputeTest` ([ADDRESSES] Total after frame 0) fails in about 1 run of 7 when four copies run at once.
+- It happened in committed code: `LoomComputeTest` ([ADDRESSES] Total after frame 0) fails in about 1 run of 7 when four copies run at once.
 - Failures of 48: as it is 7 to 9; timestamps off 0; end stamp top-of-pipe 0; begin stamp top-of-pipe 6; stamp before the barrier 13; all-commands stages 15;
   all-commands stages with MEMORY_WRITE to MEMORY_READ | MEMORY_WRITE 0.
 - The sphere (RelWithDebInfo, order 7) with the repeated read barrier removed shows the same pattern: wrong, and right with either of the two fixes.
-- Proposed to her: use the full memory barrier in `RecordBatch` when the graph has timers. After it, PlanetGen's part B (no repeated read barrier) can be tried.
+- **Fixed (her yes, not committed):** `RecordBatch` adds the full memory barrier to each batch when the graph has active timers (`TimesPasses`). Stress, four
+  copies at once: 10 of 72 failed before, 0 of 216 after. The fix is for barriers that Loom records; a Record callback with its own timers has none.
+- **The cost:** a graph with timers on no longer shows a barrier with a scope that is too narrow, in sync validation or in the data. Test barrier scopes with
+  `PassTimestamps::Off` (`LoomIterateTest` does) and in `loom_tests`.
+- PlanetGen's part B (no repeated read barrier, `NeedsOf`) is now possible. Not approved, gain not measured.
 - Ordering a sequence by its hazards in place of a chain (tried): 489 -> 399 levels in the sphere, same results, but `GalInvertCS` still ran alone.
 
 All of my earlier work is committed, the last of it `037df3b8` (`Graph::CancelTrigger`) and `24aa848d` (`OceanFftTest`, its
