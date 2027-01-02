@@ -24,33 +24,6 @@ namespace loom::compile
 namespace
 {
 
-    rhi::PipelineStage ToPipelineStages(lodestone::ShaderStageKind stages)
-    {
-        constexpr std::pair<lodestone::ShaderStageKind, rhi::PipelineStage> k_Table[]
-        {
-            { lodestone::ShaderStageKind::Vertex, rhi::PipelineStage::VertexShader },
-            { lodestone::ShaderStageKind::Fragment, rhi::PipelineStage::FragmentShader },
-            { lodestone::ShaderStageKind::Compute, rhi::PipelineStage::ComputeShader },
-            { lodestone::ShaderStageKind::Task, rhi::PipelineStage::TaskShader },
-            // Slang's name for the task stage
-            { lodestone::ShaderStageKind::Amplification, rhi::PipelineStage::TaskShader },
-            { lodestone::ShaderStageKind::Mesh, rhi::PipelineStage::MeshShader },
-        };
-
-        const uint32_t bits = static_cast<uint32_t>(stages);
-        rhi::PipelineStage result = rhi::PipelineStage::None;
-
-        for (const auto& [stage, pipelineStage] : k_Table)
-        {
-            if ((bits & static_cast<uint32_t>(stage)) != 0u)
-            {
-                result |= pipelineStage;
-            }
-        }
-
-        return result;
-    }
-
     bool Reads(ResourceAccess access)
     {
         return access == ResourceAccess::Read || access == ResourceAccess::ReadWrite;
@@ -622,6 +595,33 @@ namespace
     }
 
 }
+
+    rhi::PipelineStage ToPipelineStages(lodestone::ShaderStageKind stages)
+    {
+        constexpr std::pair<lodestone::ShaderStageKind, rhi::PipelineStage> k_Table[]
+        {
+            { lodestone::ShaderStageKind::Vertex, rhi::PipelineStage::VertexShader },
+            { lodestone::ShaderStageKind::Fragment, rhi::PipelineStage::FragmentShader },
+            { lodestone::ShaderStageKind::Compute, rhi::PipelineStage::ComputeShader },
+            { lodestone::ShaderStageKind::Task, rhi::PipelineStage::TaskShader },
+            // Slang's name for the task stage
+            { lodestone::ShaderStageKind::Amplification, rhi::PipelineStage::TaskShader },
+            { lodestone::ShaderStageKind::Mesh, rhi::PipelineStage::MeshShader },
+        };
+
+        const uint32_t bits = static_cast<uint32_t>(stages);
+        rhi::PipelineStage result = rhi::PipelineStage::None;
+
+        for (const auto& [stage, pipelineStage] : k_Table)
+        {
+            if ((bits & static_cast<uint32_t>(stage)) != 0u)
+            {
+                result |= pipelineStage;
+            }
+        }
+
+        return result;
+    }
 
     void GatherUses(CompiledData& data)
     {
