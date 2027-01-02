@@ -227,21 +227,6 @@ namespace
         foundation::cli::NamedValue<UiBackend>{ "loom", UiBackend::Loom },
     };
 
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& command_line)
-    {
-        if (result.Flag.empty())
-        {
-            std::cerr << std::format("OceanFft: {} ({})\n\n", result.Detail, foundation::cli::ToString(result.Code));
-        }
-        else
-        {
-            std::cerr << std::format("OceanFft: {}: {} ({})\n\n", result.Flag, result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-
-        std::cerr << command_line.Usage();
-    }
-
     // The dock layout lives in the user's config folder, not beside the executable. Empty keeps no file
     [[nodiscard]] std::filesystem::path UiLayoutFile()
     {
@@ -298,7 +283,7 @@ namespace
 
             if (!claimed.Succeeded())
             {
-                PrintCliError(claimed, commandLine);
+                std::cerr << foundation::cli::FormatError("OceanFft", claimed) << "\n\n" << commandLine.Usage();
                 return std::unexpected{ 2 };
             }
         }
@@ -313,7 +298,7 @@ namespace
 
         if (!finished.Succeeded())
         {
-            PrintCliError(finished, commandLine);
+            std::cerr << foundation::cli::FormatError("OceanFft", finished) << "\n\n" << commandLine.Usage();
             return std::unexpected{ 2 };
         }
 

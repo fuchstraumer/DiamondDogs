@@ -19,7 +19,6 @@ namespace continuum::sphere
 {
     namespace
     {
-        void PrintCliError(const foundation::cli::CliResult& result);
         // Reads --planet before the other options, so that an option on the command line wins over the file.
         [[nodiscard]] bool ApplyPlanetFile(std::span<char* const> arguments, RunOptions& out_options);
     }
@@ -325,7 +324,7 @@ namespace continuum::sphere
 
             if (!res.Succeeded())
             {
-                PrintCliError(res);
+                std::cerr << foundation::cli::FormatError("PlanetContinuumSphere", res) << '\n';
                 return ParseOptionsResult::Error;
             }
         }
@@ -340,7 +339,7 @@ namespace continuum::sphere
 
         if (!finishRes.Succeeded())
         {
-            PrintCliError(finishRes);
+            std::cerr << foundation::cli::FormatError("PlanetContinuumSphere", finishRes) << '\n';
             return ParseOptionsResult::Error;
         }
 
@@ -386,7 +385,7 @@ namespace continuum::sphere
 
             if (!claimed.Succeeded())
             {
-                PrintCliError(claimed);
+                std::cerr << foundation::cli::FormatError("PlanetContinuumSphere", claimed) << '\n';
                 return false;
             }
 
@@ -466,23 +465,6 @@ namespace continuum::sphere
             out_options.LipScale = world.Art.FloodBasaltScale;
 
             return true;
-        }
-
-        void PrintCliError(const foundation::cli::CliResult& result)
-        {
-            if (result.Flag.empty())
-            {
-                std::cerr << std::format("PlanetContinuumSphere: {} ({})\n",
-                                         result.Detail,
-                                         foundation::cli::ToString(result.Code));
-            }
-            else
-            {
-                std::cerr << std::format("PlanetContinuumSphere: {}: {} ({})\n",
-                                         result.Flag,
-                                         result.Detail,
-                                         foundation::cli::ToString(result.Code));
-            }
         }
     }
 }

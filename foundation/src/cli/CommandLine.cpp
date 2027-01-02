@@ -56,6 +56,16 @@ std::string_view ToString(CliCode code) noexcept
     return "Invalid";
 }
 
+std::string FormatError(std::string_view program_name, const CliResult& result)
+{
+    if (result.Flag.empty())
+    {
+        return std::format("{}: {} ({})", program_name, result.Detail, ToString(result.Code));
+    }
+
+    return std::format("{}: {}: {} ({})", program_name, result.Flag, result.Detail, ToString(result.Code));
+}
+
 FlagSet::FlagSet(std::string_view layer_name) noexcept :
     layerName{ layer_name }
 {

@@ -37,8 +37,6 @@ namespace
         double SeamSoftness{ 1.0 };
         double FaultHealMy{ 100.0 };
     };
-
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
 }
 
 int main(int argc, char** argv)
@@ -83,7 +81,7 @@ int main(int argc, char** argv)
 
         if (!claimRes.Succeeded())
         {
-            PrintCliError(claimRes, cmd);
+            std::cerr << foundation::cli::FormatError("PlanetPatchExtract", claimRes) << "\n\n" << cmd.Usage();
             return 1;
         }
     }
@@ -98,7 +96,7 @@ int main(int argc, char** argv)
 
     if (!finishRes.Succeeded())
     {
-        PrintCliError(finishRes, cmd);
+        std::cerr << foundation::cli::FormatError("PlanetPatchExtract", finishRes) << "\n\n" << cmd.Usage();
         return 1;
     }
 
@@ -184,26 +182,4 @@ int main(int argc, char** argv)
                              patch.TerraneStats.ChangedCells,
                              patch.RimPixels);
     return 0;
-}
-
-namespace
-{
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd)
-    {
-        if (result.Flag.empty())
-        {
-            std::cerr << std::format("PlanetPatchExtract: {} ({})\n\n",
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-        else
-        {
-            std::cerr << std::format("PlanetPatchExtract: {}: {} ({})\n\n",
-                                     result.Flag,
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-
-        std::cerr << cmd.Usage();
-    }
 }

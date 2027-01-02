@@ -29,7 +29,6 @@ namespace
         std::string_view Help;
     };
 
-    void PrintCliError(const foundation::cli::CliResult& result);
     void AddKnobs(foundation::cli::FlagSet& io_flags, std::span<const Knob> knobs, RunOptions& io_options);
     [[nodiscard]] std::expected<uint32_t, std::string> ParseLayerMask(std::string_view text);
 
@@ -230,7 +229,7 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
 
         if (!res.Succeeded())
         {
-            PrintCliError(res);
+            std::cerr << foundation::cli::FormatError("PlanetErosionPatch", res) << '\n';
             return ParseOptionsResult::Error;
         }
     }
@@ -245,7 +244,7 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
 
     if (!finishRes.Succeeded())
     {
-        PrintCliError(finishRes);
+        std::cerr << foundation::cli::FormatError("PlanetErosionPatch", finishRes) << '\n';
         return ParseOptionsResult::Error;
     }
 
@@ -305,23 +304,6 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
 
 namespace
 {
-    void PrintCliError(const foundation::cli::CliResult& result)
-    {
-        if (result.Flag.empty())
-        {
-            std::cerr << std::format("PlanetErosionPatch: {} ({})\n",
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-        else
-        {
-            std::cerr << std::format("PlanetErosionPatch: {}: {} ({})\n",
-                                     result.Flag,
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-    }
-
     void AddKnobs(foundation::cli::FlagSet& io_flags, std::span<const Knob> knobs, RunOptions& io_options)
     {
         for (const Knob& knob : knobs)
