@@ -68,6 +68,7 @@ void CullInstancesCS(uint3 group_id : SV_GroupID, uint3 group_thread_id : SV_Gro
         return;
     }
 
+    const bool isOrtho = (params.Flags & k_ViewFlagOrthoView) != 0u;
     const float dist = max(length(worldCenter) - worldRadius, 0.001f);
 
     for (uint localPart = 0u; localPart < inst.PartCount; ++localPart)
@@ -92,8 +93,8 @@ void CullInstancesCS(uint3 group_id : SV_GroupID, uint3 group_thread_id : SV_Gro
             for (uint lodIdx = 0u; lodIdx < part.LodCount; ++lodIdx)
             {
                 const MeshLodRecord lod = Lods[part.FirstLod + lodIdx];
-                const float projectedError =
-                    ((lod.SimplificationError * maxScale) * params.LodErrorScale) / dist;
+                const float scaledError = (lod.SimplificationError * maxScale) * params.LodErrorScale;
+                const float projectedError = isOrtho ? scaledError : (scaledError / dist);
 
                 if (projectedError <= params.MaxLodErrorPixels)
                 {
@@ -120,6 +121,11 @@ void CullInstancesCS(uint3 group_id : SV_GroupID, uint3 group_thread_id : SV_Gro
                 chunk.FirstMeshlet = part.MeshletBase + selectedLod.FirstMeshlet + offset;
                 chunk.Count = count;
                 Chunks[chunkSlot] = chunk;
+            }
+            else
+            {
+                uint dummy = 0u;
+                InterlockedAdd(Counters[k_CounterDroppedCount], count, dummy);
             }
 
             offset += count;
@@ -263,7 +269,7 @@ void CullMeshletsCS(uint3 group_id : SV_GroupID, uint3 group_thread_id : SV_Grou
     VisibleMeshletRecord rec;
     rec.InstanceIndex = chunk.InstanceIndex;
     rec.MeshletIndex = meshletIndex;
-    rec.BinAndPart = (bin << 16u) | (chunk.PartIndex & 0xFFFFu);
+    rec.BinAndPart = (bin << 28u) | (chunk.PartIndex & 0x0FFFFFFFu);
     rec.FirstTriangleInBin = firstTriInBin;
     VisibleMeshlets[visibleSlot] = rec;
 }
@@ -334,8 +340,8 @@ void WriteIndicesCS(uint3 group_id : SV_GroupID, uint3 group_thread_id : SV_Grou
     }
 
     const VisibleMeshletRecord rec = VisibleMeshlets[visibleSlot];
-    const uint bin = rec.BinAndPart >> 16u;
-    const uint partIndex = rec.BinAndPart & 0xFFFFu;
+    const uint bin = rec.BinAndPart >> 28u;
+    const uint partIndex = rec.BinAndPart & 0x0FFFFFFFu;
 
     const MeshPartRecord part = Parts[partIndex];
     const InstanceRecord inst = Instances[rec.InstanceIndex];

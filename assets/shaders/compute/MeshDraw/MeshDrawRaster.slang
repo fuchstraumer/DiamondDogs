@@ -64,7 +64,7 @@ DepthVertexOutput MeshletDepthVS(uint vertex_id : SV_VertexID)
     const uint localVertex = vertex_id & 63u;
 
     const VisibleMeshletRecord rec = VisibleMeshlets[visibleSlot];
-    const uint partIndex = rec.BinAndPart & 0xFFFFu;
+    const uint partIndex = rec.BinAndPart & 0x0FFFFFFFu;
     const InstanceRecord inst = Instances[rec.InstanceIndex];
     const MeshPartRecord part = Parts[partIndex];
     const DecodedMeshlet meshlet = LoadMeshlet(MeshletsHeap, rec.MeshletIndex);
@@ -109,7 +109,7 @@ void MeshletDrawMS(uint3 group_id : SV_GroupID,
     }
 
     const VisibleMeshletRecord rec = VisibleMeshlets[visibleSlot];
-    const uint partIndex = rec.BinAndPart & 0xFFFFu;
+    const uint partIndex = rec.BinAndPart & 0x0FFFFFFFu;
     const InstanceRecord inst = Instances[rec.InstanceIndex];
     const MeshPartRecord part = Parts[partIndex];
     const DecodedMeshlet meshlet = LoadMeshlet(MeshletsHeap, rec.MeshletIndex);

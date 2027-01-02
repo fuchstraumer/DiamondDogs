@@ -5,6 +5,7 @@
 #include "Device.hpp"
 #include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
+#include "DeviceRequirements.hpp"
 #include "DeviceStage.hpp"
 #include "FramePlan.hpp"
 #include "GraphBuilder.hpp"
@@ -18,6 +19,7 @@
 #include "PassStatements.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
@@ -26,8 +28,11 @@
 #include "SequenceBuilder.hpp"
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
+#include "containers/DenseHashMap.hpp"
+#include "core/RhiTypes.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
+#include "profiling/GpuTiming.hpp"
 #include "utility/Delegate.hpp"
 #include "verity/cook/AssetCookRules.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
@@ -35,6 +40,7 @@
 #include "verity/cook/RuntimeMesh.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -43,7 +49,7 @@
 #include <expected>
 #include <format>
 #include <iostream>
-#include <limits>
+#include <iterator>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -51,7 +57,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -59,7 +64,11 @@ namespace
 {
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 2;
-    constexpr int32_t k_DepthSize = 128;
+    constexpr int32_t k_CheckDepthSize = 128;
+    constexpr int32_t k_BenchWidth = 2560;
+    constexpr int32_t k_BenchHeight = 1440;
+    constexpr int32_t k_BenchWarmupFrames = 16;
+    constexpr int32_t k_BenchMeasureFrames = 64;
 
     constexpr uint32_t k_BinCount = 12u;
     constexpr uint32_t k_MaxDispatchX = 1024u;
@@ -80,12 +89,12 @@ namespace
     constexpr uint32_t k_PartFlagIndex32Bit = 1u << 0u;
     constexpr uint32_t k_PartFlagFullVertexLayout = 1u << 1u;
 
-    constexpr uint32_t k_CounterChunkCount = 0u;
     constexpr uint32_t k_CounterVisibleMeshletCount = 1u;
-    constexpr uint32_t k_CounterTotalTriangles = 2u;
     constexpr uint32_t k_CounterDroppedCount = 3u;
     constexpr uint32_t k_CounterBinTrianglesBase = 4u;
-    constexpr uint32_t k_CounterBinFirstIndexBase = 16u;
+
+    constexpr uint32_t k_PartIndexMask = 0x0FFFFFFFu;
+    constexpr uint32_t k_BinShift = 28u;
 
     constexpr bootstrap::BundleRequest k_Bundles[]
     {
@@ -190,11 +199,36 @@ namespace
     };
     static_assert(sizeof(IndexedDrawParams) == 16u);
 
+    struct IndexedDrawEntry
+    {
+        IndexedDrawParams Params{};
+        uint32_t LodIndex{ 0u };
+        loom::CullMode Cull{ loom::CullMode::Back };
+    };
+
+    struct IndexedDrawList
+    {
+        std::vector<IndexedDrawEntry> Entries;
+        uint64_t TotalTriangles{ 0u };
+    };
+
+    struct DrawGroup
+    {
+        uint32_t PartIndex{ 0u };
+        uint32_t LodIndex{ 0u };
+        uint32_t FirstInstance{ 0u };
+        uint32_t InstanceCount{ 0u };
+        loom::CullMode Cull{ loom::CullMode::Back };
+    };
+
     struct CanonicalTriangle
     {
         uint32_t MeshId{ 0u };
         uint32_t InstanceId{ 0u };
-        uint32_t SourceTriangle{ 0u };
+        uint32_t PartIndex{ 0u };
+        uint32_t V0{ 0u };
+        uint32_t V1{ 0u };
+        uint32_t V2{ 0u };
         auto operator<=>(const CanonicalTriangle&) const noexcept = default;
     };
 
@@ -215,6 +249,17 @@ namespace
         float LocalSphere[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
     };
 
+    struct SceneStreamBases
+    {
+        uint32_t PosBaseVertex{ 0u };
+        uint32_t MeshletBase{ 0u };
+        uint32_t MvBase16{ 0u };
+        uint32_t MvBase32{ 0u };
+        uint32_t TriBase{ 0u };
+        uint32_t StaticIndexBase16{ 0u };
+        uint32_t StaticIndexBase32{ 0u };
+    };
+
     struct SceneData
     {
         std::vector<uint32_t> MeshletsWords;
@@ -222,6 +267,7 @@ namespace
         std::vector<uint32_t> MeshletVerticesWords;
         std::vector<uint32_t> MeshletTrianglesWords;
         std::vector<uint16_t> StaticIndices16;
+        std::vector<uint32_t> StaticIndices32;
         std::vector<MeshPartRecord> Parts;
         std::vector<MeshLodRecord> Lods;
         std::vector<InstanceRecord> Instances;
@@ -229,24 +275,39 @@ namespace
         std::vector<uint32_t> PartMeshIds;
         std::vector<PackedMeshMeta> Meshes;
         std::vector<vy::cook::RuntimeMeshletRecord> CpuMeshlets;
-        std::vector<uint16_t> CpuMeshletVertices16;
-        std::vector<uint32_t> CpuMeshletVertices32;
         std::vector<uint32_t> CpuMeshletTriangles;
     };
 
-    struct GpuSceneBuffers
+    struct ScopeMedian
     {
-        rhi::ResourceFuture<GraphicsResource> ViewParams;
-        rhi::ResourceFuture<GraphicsResource> Parts;
-        rhi::ResourceFuture<GraphicsResource> Lods;
-        rhi::ResourceFuture<GraphicsResource> Instances;
-        rhi::ResourceFuture<GraphicsResource> MaterialTable;
-        rhi::ResourceFuture<GraphicsResource> MeshletsHeap;
-        rhi::ResourceFuture<GraphicsResource> PositionsHeap;
-        rhi::ResourceFuture<GraphicsResource> MeshletVerticesHeap;
-        rhi::ResourceFuture<GraphicsResource> MeshletTrianglesHeap;
-        rhi::ResourceFuture<GraphicsResource> StaticIndices16;
-        rhi::ResourceFuture<GraphicsResource> IndexedParams;
+        std::string Name;
+        double MedianMs{ 0.0 };
+    };
+
+    struct TimingSummary
+    {
+        int32_t SampleCount{ 0 };
+        double TopLevelMedianMs{ 0.0 };
+        std::vector<ScopeMedian> Scopes;
+    };
+
+    enum class ComputeReadbackMode : uint8_t
+    {
+        Invalid = 0,
+        None,
+        CountersOnly,
+        Full,
+    };
+
+    struct RunOptions
+    {
+        int32_t DepthWidth{ k_CheckDepthSize };
+        int32_t DepthHeight{ k_CheckDepthSize };
+        ComputeReadbackMode ComputeReadback{ ComputeReadbackMode::None };
+        bool CopyDepth{ false };
+        bool EnableTimestamps{ false };
+        int32_t WarmupFrames{ 0 };
+        int32_t MeasureFrames{ 1 };
     };
 
     struct MeshletRunOutput
@@ -259,7 +320,7 @@ namespace
         std::vector<VisibleMeshletRecord> VisibleMeshlets;
         std::vector<uint32_t> Indices;
         std::vector<float> DepthPixels;
-        std::optional<rhi::GpuTimingBlock> Timings;
+        std::optional<TimingSummary> Timings;
     };
 
     struct IndexedRunOutput
@@ -267,14 +328,15 @@ namespace
         bool Ok{ false };
         uint32_t ValidationOrSinkErrors{ 0u };
         std::vector<float> DepthPixels;
-        std::optional<rhi::GpuTimingBlock> Timings;
+        std::optional<TimingSummary> Timings;
     };
 
     struct MeshShaderRunOutput
     {
         bool Ok{ false };
         uint32_t ValidationOrSinkErrors{ 0u };
-        std::optional<rhi::GpuTimingBlock> Timings;
+        std::array<uint32_t, k_CounterWordCount> Counters{};
+        std::optional<TimingSummary> Timings;
     };
 
     struct CopyRequest
@@ -286,7 +348,9 @@ namespace
         uint64_t VisibleBytes{ 0u };
         uint64_t IndicesBytes{ 0u };
         uint64_t DepthBytes{ 0u };
-        bool CopyComputeOutputs{ false };
+        int32_t DepthWidth{ k_CheckDepthSize };
+        int32_t DepthHeight{ k_CheckDepthSize };
+        ComputeReadbackMode ComputeReadback{ ComputeReadbackMode::None };
         bool CopyDepth{ false };
         loom::ResourceKey<loom::Buffer> CountersKey{ "MeshDraw.Counters" };
         loom::ResourceKey<loom::Buffer> DispatchArgsKey{ "MeshDraw.DispatchArgs" };
@@ -308,6 +372,7 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> k_MeshletVerticesHeapKey{ "MeshDraw.MeshletVerticesHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_MeshletTrianglesHeapKey{ "MeshDraw.MeshletTrianglesHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_StaticIndices16Key{ "MeshDraw.StaticIndices16" };
+    constexpr loom::ResourceKey<loom::Buffer> k_StaticIndices32Key{ "MeshDraw.StaticIndices32" };
     constexpr loom::ResourceKey<loom::Buffer> k_IndexedParamsKey{ "MeshDraw.IndexedParams" };
 
     constexpr loom::ResourceKey<loom::Buffer> k_CountersKey{ "MeshDraw.Counters" };
@@ -321,6 +386,7 @@ namespace
     constexpr loom::SequenceKey k_StepsKey{ "MeshDraw.Steps" };
 
     // Forward declarations of anonymous-namespace helpers.
+    [[nodiscard]] int64_t ClampedBufferBytes(size_t count, size_t elem_size) noexcept;
     [[nodiscard]] std::vector<uint32_t> BytesToUintWords(std::span<const std::byte> bytes);
     [[nodiscard]] uint32_t PackMaterialEntry(vy::cook::MaterialClass mat_class, bool two_sided) noexcept;
     [[nodiscard]] uint32_t ComputeBin(uint32_t material_entry) noexcept;
@@ -334,8 +400,21 @@ namespace
     [[nodiscard]] bool IsSphereInsideFrustumCpu(const MeshDrawViewParams& params,
                                                 math::Float3 center,
                                                 float radius) noexcept;
-    [[nodiscard]] InstanceRecord MakeInstance(uint32_t mesh_id,
-                                              const PackedMeshMeta& mesh,
+    [[nodiscard]] uint32_t SelectPartLodCpu(const SceneData& scene,
+                                            const MeshPartRecord& part,
+                                            float max_scale,
+                                            float dist,
+                                            const MeshDrawViewParams& params) noexcept;
+    [[nodiscard]] uint32_t LoadMeshletVertexCpu(std::span<const uint32_t> words,
+                                                uint32_t index,
+                                                bool index32_bit) noexcept;
+    [[nodiscard]] CanonicalTriangle MakeCanonicalTriangle(uint32_t mesh_id,
+                                                          uint32_t instance_id,
+                                                          uint32_t part_index,
+                                                          uint32_t a,
+                                                          uint32_t b,
+                                                          uint32_t c) noexcept;
+    [[nodiscard]] InstanceRecord MakeInstance(const PackedMeshMeta& mesh,
                                               math::Float3 translation,
                                               math::Float3 scale,
                                               uint32_t first_material,
@@ -347,16 +426,42 @@ namespace
                               float aspect,
                               float near_plane,
                               int32_t screen_height);
+    void BuildMeshletsFromIndices(vy::cook::CookedMesh& cooked, std::span<const uint32_t> lod_indices);
+    void AppendSphereLod(vy::cook::CookedMesh& cooked,
+                         vy::cook::CookedMeshPart& part,
+                         int32_t r_count,
+                         int32_t s_count,
+                         float error,
+                         math::Float3& min_pos,
+                         math::Float3& max_pos);
     [[nodiscard]] vy::cook::CookedMesh BuildGeneratedSphereCooked(int32_t rings, int32_t segments);
     [[nodiscard]] vy::cook::CookedMesh BuildSingleTriangleCooked();
+    [[nodiscard]] vy::cook::CookedMesh BuildMixed16And32BitTwoPartCooked();
+    [[nodiscard]] SceneStreamBases AppendSceneStreams(SceneData& scene,
+                                                      const vy::cook::RuntimeMesh& mesh,
+                                                      bool is_full);
     [[nodiscard]] std::optional<PackedMeshMeta> AppendCookedMeshToScene(SceneData& scene,
                                                                         const vy::cook::CookedMesh& cooked,
                                                                         uint32_t mesh_id);
+    void RunCpuPass1Instances(const SceneData& scene,
+                              const MeshDrawViewParams& params,
+                              std::vector<ChunkRecord>& out_chunks,
+                              CpuReferenceResult& out_result);
+    [[nodiscard]] bool IsMeshletConeCulledCpu(const InstanceRecord& inst,
+                                              const vy::cook::RuntimeMeshletRecord& meshlet,
+                                              math::Float3 world_center,
+                                              float world_radius,
+                                              const MeshDrawViewParams& params) noexcept;
     [[nodiscard]] CpuReferenceResult RunCpuReference(const SceneData& scene,
                                                      const MeshDrawViewParams& params);
-    [[nodiscard]] std::array<std::vector<CanonicalTriangle>, k_BinCount> ExtractGpuSortedTriangles(
+    [[nodiscard]] std::array<std::vector<CanonicalTriangle>, k_BinCount> BuildStaticLod0Triangles(
         const SceneData& scene,
-        const MeshletRunOutput& gpu);
+        const MeshDrawViewParams& params);
+    [[nodiscard]] bool DecodeGpuIndexTriangles(
+        const SceneData& scene,
+        const MeshletRunOutput& gpu,
+        std::array<std::vector<CanonicalTriangle>, k_BinCount>& out_tris,
+        std::string_view label);
     [[nodiscard]] int32_t CompareTriangleSets(
         const std::array<std::vector<CanonicalTriangle>, k_BinCount>& cpu,
         const std::array<std::vector<CanonicalTriangle>, k_BinCount>& gpu,
@@ -366,39 +471,72 @@ namespace
                                                                      std::span<const std::byte> bytes,
                                                                      BufferUsageBits usage,
                                                                      std::string_view name);
+    [[nodiscard]] std::optional<GraphicsResource> CreateReadbackBuffer(ResourceContext& resources,
+                                                                       uint64_t bytes,
+                                                                       std::string_view name);
     void DestroyBuffer(ResourceContext& resources, GraphicsResource& resource);
-    void DestroySceneBuffers(ResourceContext& resources, GpuSceneBuffers& gpu);
-    [[nodiscard]] std::optional<GpuSceneBuffers> UploadScene(ResourceContext& resources,
-                                                             const SceneData& scene,
-                                                             const MeshDrawViewParams& params,
-                                                             std::span<const IndexedDrawParams> indexed_params);
     [[nodiscard]] bool TickUntilAllRan(loom::Graph& graph, ResourceContext& resources, int32_t pass_count);
     void PrintDiagnostics(const loom::CollectingSink& sink);
+    [[nodiscard]] double ComputeMedian(std::vector<double>& values) noexcept;
+    [[nodiscard]] std::optional<TimingSummary> CollectTimings(loom::Graph& graph,
+                                                              ResourceContext& resources,
+                                                              int32_t pass_count,
+                                                              int32_t warmup_frames,
+                                                              int32_t measure_frames,
+                                                              std::span<const std::string> pass_names);
+    void ImportMeshDrawSceneBuffers(loom::GraphBuilder& builder, const SceneData& scene);
+    void DeclareFrameBuffer(loom::GraphBuilder& builder,
+                            loom::ResourceKey<loom::Buffer> key,
+                            uint64_t bytes);
+    void DeclareDepthImage(loom::GraphBuilder& builder, int32_t width, int32_t height);
+    void SupplyMeshDrawSceneBuffers(loom::Graph& graph,
+                                    ResourceContext& resources,
+                                    const SceneData& scene,
+                                    const MeshDrawViewParams& params);
+    void DestroyMeshDrawSceneBuffers(loom::Graph& graph, ResourceContext& resources);
+    void AddMeshDrawComputePasses(loom::SequenceBuilder& seq,
+                                  int32_t inst_groups_x,
+                                  int32_t inst_groups_y,
+                                  std::span<const loom::PassKey, 5> pass_keys);
+    [[nodiscard]] std::vector<DrawGroup> BuildDrawGroups(const IndexedDrawList& draw_list,
+                                                         std::vector<IndexedDrawParams>& out_flat_params);
     [[nodiscard]] MeshletRunOutput RunMeshletsGraph(HeadlessBoot& boot,
                                                     const SceneData& scene,
                                                     const MeshDrawViewParams& params,
                                                     uint32_t max_chunks,
                                                     uint32_t max_visible,
                                                     uint32_t max_indices,
-                                                    bool copy_compute_outputs,
-                                                    bool copy_depth,
-                                                    bool enable_timestamps);
+                                                    const RunOptions& options);
     [[nodiscard]] IndexedRunOutput RunIndexedGraph(HeadlessBoot& boot,
                                                    const SceneData& scene,
                                                    const MeshDrawViewParams& params,
-                                                   std::span<const IndexedDrawParams> draw_list,
-                                                   bool enable_timestamps);
+                                                   const IndexedDrawList& draw_list,
+                                                   const RunOptions& options);
     [[nodiscard]] MeshShaderRunOutput RunMeshShaderGraph(HeadlessBoot& boot,
                                                          const SceneData& scene,
                                                          const MeshDrawViewParams& params,
                                                          uint32_t max_chunks,
                                                          uint32_t max_visible,
-                                                         bool enable_timestamps);
-    [[nodiscard]] std::vector<IndexedDrawParams> BuildIndexedDrawList(const SceneData& scene,
-                                                                      const MeshDrawViewParams& params);
+                                                         const RunOptions& options);
+    [[nodiscard]] IndexedDrawList BuildIndexedDrawList(const SceneData& scene,
+                                                       const MeshDrawViewParams& params);
+    [[nodiscard]] uint64_t SumBinTriangles(const std::array<uint32_t, k_CounterWordCount>& counters) noexcept;
+    [[nodiscard]] int32_t RunChecks1To4(HeadlessBoot& boot, const SceneData& scene);
+    [[nodiscard]] int32_t RunChecks5And6(HeadlessBoot& boot);
     [[nodiscard]] int32_t RunChecks(HeadlessBoot& boot);
+    [[nodiscard]] int32_t RunBenchRow(HeadlessBoot& boot,
+                                      const SceneData& scene,
+                                      const MeshDrawViewParams& params,
+                                      std::string_view cfg_name,
+                                      std::string_view mode_label,
+                                      uint32_t tris_per_instance,
+                                      bool supports_mesh_shader);
     [[nodiscard]] int32_t RunMeasurements(HeadlessBoot& boot, bool supports_mesh_shader);
-    void PrintTimings(std::string_view label, const std::optional<rhi::GpuTimingBlock>& timings);
+    void PrintTimings(std::string_view label,
+                      const std::optional<TimingSummary>& timings,
+                      uint64_t triangles_drawn,
+                      std::optional<uint32_t> visible_meshlets,
+                      std::optional<uint32_t> dropped);
     [[nodiscard]] std::vector<bootstrap::Need> TestNeeds();
 } // namespace
 
@@ -441,12 +579,26 @@ int main(int argc, char* argv[])
 
 namespace
 {
+    int64_t ClampedBufferBytes(size_t count, size_t elem_size) noexcept
+    {
+        return std::max<int64_t>(16, static_cast<int64_t>(count * elem_size));
+    }
+
     void CopyRequest::Record(loom::RecordContext& context)
     {
         rhi::CommandBuffer& cmd = context.CommandBuffer();
         uint64_t dstOffset = 0u;
 
-        if (CopyComputeOutputs)
+        if (ComputeReadback == ComputeReadbackMode::CountersOnly)
+        {
+            const GraphicsResource src = context.BufferOf(CountersKey);
+            const rhi::BufferCopy region{ 0u, dstOffset, CountersBytes };
+            cmd.CopyBuffer(rhi::BufferHandle{ src.VkHandle },
+                           rhi::BufferHandle{ Readback.VkHandle },
+                           std::span{ &region, 1u });
+            dstOffset += CountersBytes;
+        }
+        else if (ComputeReadback == ComputeReadbackMode::Full)
         {
             const std::array<std::pair<loom::ResourceKey<loom::Buffer>, uint64_t>, 5> items
             {
@@ -475,8 +627,8 @@ namespace
             region.BufferOffset = dstOffset;
             region.Aspect = rhi::ImageAspect::Depth;
             region.LayerCount = 1u;
-            region.Width = static_cast<uint32_t>(k_DepthSize);
-            region.Height = static_cast<uint32_t>(k_DepthSize);
+            region.Width = static_cast<uint32_t>(DepthWidth);
+            region.Height = static_cast<uint32_t>(DepthHeight);
             cmd.CopyImageToBuffer(rhi::ImageHandle{ img.VkHandle },
                                   rhi::ImageLayout::TransferSource,
                                   rhi::BufferHandle{ Readback.VkHandle },
@@ -580,9 +732,8 @@ namespace
             return true;
         }
 
-        for (int32_t i = 0; i < 6; ++i)
+        for (const float (&plane)[4] : params.FrustumPlanes)
         {
-            const float* plane = params.FrustumPlanes[i];
             const float dist =
                 ((plane[0] * center.x) + (plane[1] * center.y) + (plane[2] * center.z)) + plane[3];
 
@@ -595,14 +746,74 @@ namespace
         return true;
     }
 
-    InstanceRecord MakeInstance(uint32_t mesh_id,
-                                const PackedMeshMeta& mesh,
+    uint32_t SelectPartLodCpu(const SceneData& scene,
+                              const MeshPartRecord& part,
+                              float max_scale,
+                              float dist,
+                              const MeshDrawViewParams& params) noexcept
+    {
+        if ((params.Flags & k_ViewFlagForceLod) != 0u)
+        {
+            return std::min(params.ForcedLod, part.LodCount - 1u);
+        }
+
+        const bool isOrtho = (params.Flags & k_ViewFlagOrthoView) != 0u;
+        uint32_t chosenLod = 0u;
+
+        for (uint32_t l = 0u; l < part.LodCount; ++l)
+        {
+            const MeshLodRecord& lod = scene.Lods[part.FirstLod + l];
+            const float scaledError = (lod.SimplificationError * max_scale) * params.LodErrorScale;
+            const float projectedError = isOrtho ? scaledError : (scaledError / dist);
+
+            if (projectedError <= params.MaxLodErrorPixels)
+            {
+                chosenLod = l;
+            }
+        }
+
+        return chosenLod;
+    }
+
+    uint32_t LoadMeshletVertexCpu(std::span<const uint32_t> words,
+                                  uint32_t index,
+                                  bool index32_bit) noexcept
+    {
+        if (index32_bit)
+        {
+            return words[index];
+        }
+
+        const uint32_t word = words[index >> 1u];
+        return ((index & 1u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+    }
+
+    CanonicalTriangle MakeCanonicalTriangle(uint32_t mesh_id,
+                                            uint32_t instance_id,
+                                            uint32_t part_index,
+                                            uint32_t a,
+                                            uint32_t b,
+                                            uint32_t c) noexcept
+    {
+        if (a <= b && a <= c)
+        {
+            return CanonicalTriangle{ mesh_id, instance_id, part_index, a, b, c };
+        }
+
+        if (b <= a && b <= c)
+        {
+            return CanonicalTriangle{ mesh_id, instance_id, part_index, b, c, a };
+        }
+
+        return CanonicalTriangle{ mesh_id, instance_id, part_index, c, a, b };
+    }
+
+    InstanceRecord MakeInstance(const PackedMeshMeta& mesh,
                                 math::Float3 translation,
                                 math::Float3 scale,
                                 uint32_t first_material,
                                 uint32_t instance_id) noexcept
     {
-        (void)mesh_id;
         InstanceRecord inst{};
         inst.Row0[0] = scale.x;
         inst.Row0[3] = translation.x;
@@ -629,7 +840,6 @@ namespace
                               float near_plane,
                               int32_t screen_height)
     {
-        // Camera-relative: camera sits at origin; target is shifted by -camera_pos.
         const math::Vector eye{ 0.0f, 0.0f, 0.0f, 1.0f };
         const math::Vector target
         {
@@ -658,8 +868,7 @@ namespace
             }
         }
 
-        // Extract inward-facing frustum planes from row-major clip matrix (row-vector convention).
-        auto planeFromCol = [&viewProj](size_t col, float sign, float out_plane[4])
+        const auto planeFromCol = [&viewProj](size_t col, float sign, float out_plane[4])
         {
             const float px = viewProj[0, 3] + (sign * viewProj[0, col]);
             const float py = viewProj[1, 3] + (sign * viewProj[1, col]);
@@ -673,12 +882,12 @@ namespace
             out_plane[3] = pw * inv;
         };
 
-        planeFromCol(0u, 1.0f, params.FrustumPlanes[0]);  // left
-        planeFromCol(0u, -1.0f, params.FrustumPlanes[1]); // right
-        planeFromCol(1u, 1.0f, params.FrustumPlanes[2]);  // bottom
-        planeFromCol(1u, -1.0f, params.FrustumPlanes[3]); // top
+        planeFromCol(0u, 1.0f, params.FrustumPlanes[0]);
+        planeFromCol(0u, -1.0f, params.FrustumPlanes[1]);
+        planeFromCol(1u, 1.0f, params.FrustumPlanes[2]);
+        planeFromCol(1u, -1.0f, params.FrustumPlanes[3]);
 
-        // Reverse-Z infinite: near plane is z <= w (col2 <= col3), far plane is z >= 0 (col2 >= 0).
+        // Reverse-Z infinite: near plane is z <= w, far plane is z >= 0.
         const float nx = viewProj[0, 3] - viewProj[0, 2];
         const float ny = viewProj[1, 3] - viewProj[1, 2];
         const float nz = viewProj[2, 3] - viewProj[2, 2];
@@ -704,154 +913,161 @@ namespace
         params.LodErrorScale = static_cast<float>(screen_height) / (2.0f * std::tan(fov_y_radians * 0.5f));
     }
 
+    void BuildMeshletsFromIndices(vy::cook::CookedMesh& cooked, std::span<const uint32_t> lod_indices)
+    {
+        const size_t triTotal = lod_indices.size() / 3u;
+        size_t triCursor = 0u;
+
+        while (triCursor < triTotal)
+        {
+            std::vector<uint32_t> localVerts;
+            std::vector<uint8_t> localTris;
+            localVerts.reserve(64u);
+            localTris.reserve(124u * 3u);
+
+            while (triCursor < triTotal && (localTris.size() / 3u) < 124u)
+            {
+                const std::array<uint32_t, 3> triVerts
+                {
+                    lod_indices[(triCursor * 3u) + 0u],
+                    lod_indices[(triCursor * 3u) + 1u],
+                    lod_indices[(triCursor * 3u) + 2u],
+                };
+                size_t added = 0u;
+
+                for (const uint32_t vert : triVerts)
+                {
+                    if (std::ranges::find(localVerts, vert) == localVerts.end())
+                    {
+                        ++added;
+                    }
+                }
+
+                if ((localVerts.size() + added) > 64u)
+                {
+                    break;
+                }
+
+                for (const uint32_t vert : triVerts)
+                {
+                    auto it = std::ranges::find(localVerts, vert);
+
+                    if (it == localVerts.end())
+                    {
+                        localTris.push_back(static_cast<uint8_t>(localVerts.size()));
+                        localVerts.push_back(vert);
+                    }
+                    else
+                    {
+                        localTris.push_back(static_cast<uint8_t>(std::distance(localVerts.begin(), it)));
+                    }
+                }
+
+                ++triCursor;
+            }
+
+            const uint32_t vOffset = static_cast<uint32_t>(cooked.MeshletVertices.size());
+            const uint32_t tOffset = static_cast<uint32_t>(cooked.MeshletTriangles.size());
+            cooked.MeshletVertices.insert(cooked.MeshletVertices.end(),
+                                          localVerts.begin(),
+                                          localVerts.end());
+            cooked.MeshletTriangles.insert(cooked.MeshletTriangles.end(),
+                                           localTris.begin(),
+                                           localTris.end());
+
+            cooked.Meshlets.push_back(vy::cook::CookedMeshlet
+            {
+                .VertexOffset = vOffset,
+                .TriangleOffset = tOffset,
+                .VertexCount = static_cast<uint32_t>(localVerts.size()),
+                .TriangleCount = static_cast<uint32_t>(localTris.size()) / 3u,
+            });
+        }
+    }
+
+    void AppendSphereLod(vy::cook::CookedMesh& cooked,
+                         vy::cook::CookedMeshPart& part,
+                         int32_t r_count,
+                         int32_t s_count,
+                         float error,
+                         math::Float3& min_pos,
+                         math::Float3& max_pos)
+    {
+        const uint32_t baseVertex = static_cast<uint32_t>(cooked.Vertices.size());
+        const int32_t firstIndex = static_cast<int32_t>(cooked.Indices.size());
+        const int32_t firstMeshlet = static_cast<int32_t>(cooked.Meshlets.size());
+
+        for (int32_t r = 0; r <= r_count; ++r)
+        {
+            const float v = static_cast<float>(r) / static_cast<float>(r_count);
+            const float phi = v * std::numbers::pi_v<float>;
+            const float sinPhi = std::sin(phi);
+            const float cosPhi = std::cos(phi);
+
+            for (int32_t s = 0; s <= s_count; ++s)
+            {
+                const float u = static_cast<float>(s) / static_cast<float>(s_count);
+                const float theta = u * (2.0f * std::numbers::pi_v<float>);
+                const math::Float3 n
+                {
+                    sinPhi * std::cos(theta),
+                    cosPhi,
+                    sinPhi * std::sin(theta),
+                };
+                min_pos.x = std::min(min_pos.x, n.x);
+                min_pos.y = std::min(min_pos.y, n.y);
+                min_pos.z = std::min(min_pos.z, n.z);
+                max_pos.x = std::max(max_pos.x, n.x);
+                max_pos.y = std::max(max_pos.y, n.y);
+                max_pos.z = std::max(max_pos.z, n.z);
+
+                vy::cook::CanonicalVertex vert{};
+                vert.Position = n;
+                vert.Normal = n;
+                vert.Tangent = math::Float4{ -std::sin(theta), 0.0f, std::cos(theta), 1.0f };
+                vert.Uv0 = math::Float2{ u, v };
+                cooked.Vertices.push_back(vert);
+            }
+        }
+
+        std::vector<uint32_t> lodIndices;
+        const int32_t stride = s_count + 1;
+
+        for (int32_t r = 0; r < r_count; ++r)
+        {
+            for (int32_t s = 0; s < s_count; ++s)
+            {
+                const uint32_t a = baseVertex + static_cast<uint32_t>((r * stride) + s);
+                const uint32_t b = baseVertex + static_cast<uint32_t>(((r + 1) * stride) + s);
+                const uint32_t c = baseVertex + static_cast<uint32_t>(((r + 1) * stride) + (s + 1));
+                const uint32_t d = baseVertex + static_cast<uint32_t>((r * stride) + (s + 1));
+                lodIndices.push_back(a);
+                lodIndices.push_back(c);
+                lodIndices.push_back(b);
+                lodIndices.push_back(a);
+                lodIndices.push_back(d);
+                lodIndices.push_back(c);
+            }
+        }
+
+        cooked.Indices.insert(cooked.Indices.end(), lodIndices.begin(), lodIndices.end());
+        BuildMeshletsFromIndices(cooked, lodIndices);
+
+        part.Lods.push_back(vy::cook::CookedLod
+        {
+            .IndexOffset = firstIndex,
+            .IndexCount = static_cast<int32_t>(lodIndices.size()),
+            .SimplificationError = error,
+            .MeshletOffset = firstMeshlet,
+            .MeshletCount = static_cast<int32_t>(cooked.Meshlets.size()) - firstMeshlet,
+        });
+    }
+
     vy::cook::CookedMesh BuildGeneratedSphereCooked(int32_t rings, int32_t segments)
     {
         vy::cook::CookedMesh cooked{};
         math::Float3 minPos{ 1.0e9f, 1.0e9f, 1.0e9f };
         math::Float3 maxPos{ -1.0e9f, -1.0e9f, -1.0e9f };
-
-        auto appendSphereLod = [&](int32_t r_count, int32_t s_count, float error, vy::cook::CookedMeshPart& part)
-        {
-            const uint32_t baseVertex = static_cast<uint32_t>(cooked.Vertices.size());
-            const int32_t firstIndex = static_cast<int32_t>(cooked.Indices.size());
-            const int32_t firstMeshlet = static_cast<int32_t>(cooked.Meshlets.size());
-
-            for (int32_t r = 0; r <= r_count; ++r)
-            {
-                const float v = static_cast<float>(r) / static_cast<float>(r_count);
-                const float phi = v * std::numbers::pi_v<float>;
-                const float sinPhi = std::sin(phi);
-                const float cosPhi = std::cos(phi);
-
-                for (int32_t s = 0; s <= s_count; ++s)
-                {
-                    const float u = static_cast<float>(s) / static_cast<float>(s_count);
-                    const float theta = u * (2.0f * std::numbers::pi_v<float>);
-                    const math::Float3 n
-                    {
-                        sinPhi * std::cos(theta),
-                        cosPhi,
-                        sinPhi * std::sin(theta),
-                    };
-                    minPos.x = std::min(minPos.x, n.x);
-                    minPos.y = std::min(minPos.y, n.y);
-                    minPos.z = std::min(minPos.z, n.z);
-                    maxPos.x = std::max(maxPos.x, n.x);
-                    maxPos.y = std::max(maxPos.y, n.y);
-                    maxPos.z = std::max(maxPos.z, n.z);
-
-                    vy::cook::CanonicalVertex vert{};
-                    vert.Position = n;
-                    vert.Normal = n;
-                    vert.Tangent = math::Float4{ -std::sin(theta), 0.0f, std::cos(theta), 1.0f };
-                    vert.Uv0 = math::Float2{ u, v };
-                    cooked.Vertices.push_back(vert);
-                }
-            }
-
-            std::vector<uint32_t> lodIndices;
-            const int32_t stride = s_count + 1;
-
-            for (int32_t r = 0; r < r_count; ++r)
-            {
-                for (int32_t s = 0; s < s_count; ++s)
-                {
-                    const uint32_t a = baseVertex + static_cast<uint32_t>((r * stride) + s);
-                    const uint32_t b = baseVertex + static_cast<uint32_t>(((r + 1) * stride) + s);
-                    const uint32_t c = baseVertex + static_cast<uint32_t>(((r + 1) * stride) + (s + 1));
-                    const uint32_t d = baseVertex + static_cast<uint32_t>((r * stride) + (s + 1));
-                    lodIndices.push_back(a);
-                    lodIndices.push_back(c);
-                    lodIndices.push_back(b);
-                    lodIndices.push_back(a);
-                    lodIndices.push_back(d);
-                    lodIndices.push_back(c);
-                }
-            }
-
-            cooked.Indices.insert(cooked.Indices.end(), lodIndices.begin(), lodIndices.end());
-
-            // Build valid <=64-vertex, <=124-triangle meshlets directly from lodIndices.
-            const uint32_t triTotal = static_cast<uint32_t>(lodIndices.size()) / 3u;
-            uint32_t triCursor = 0u;
-
-            while (triCursor < triTotal)
-            {
-                std::vector<uint32_t> localVerts;
-                std::vector<uint8_t> localTris;
-                localVerts.reserve(64u);
-                localTris.reserve(124u * 3u);
-
-                while (triCursor < triTotal && (localTris.size() / 3u) < 124u)
-                {
-                    const uint32_t triVerts[3]
-                    {
-                        lodIndices[(triCursor * 3u) + 0u],
-                        lodIndices[(triCursor * 3u) + 1u],
-                        lodIndices[(triCursor * 3u) + 2u],
-                    };
-                    std::array<uint8_t, 3> mapped{};
-                    size_t added = 0u;
-
-                    for (int32_t k = 0; k < 3; ++k)
-                    {
-                        auto it = std::ranges::find(localVerts, triVerts[k]);
-
-                        if (it == localVerts.end())
-                        {
-                            ++added;
-                        }
-                    }
-
-                    if (localVerts.size() + added > 64u)
-                    {
-                        break;
-                    }
-
-                    for (int32_t k = 0; k < 3; ++k)
-                    {
-                        auto it = std::ranges::find(localVerts, triVerts[k]);
-
-                        if (it == localVerts.end())
-                        {
-                            mapped[k] = static_cast<uint8_t>(localVerts.size());
-                            localVerts.push_back(triVerts[k]);
-                        }
-                        else
-                        {
-                            mapped[k] = static_cast<uint8_t>(std::distance(localVerts.begin(), it));
-                        }
-                    }
-
-                    localTris.push_back(mapped[0]);
-                    localTris.push_back(mapped[1]);
-                    localTris.push_back(mapped[2]);
-                    ++triCursor;
-                }
-
-                const int32_t vOffset = static_cast<int32_t>(cooked.MeshletVertices.size());
-                const int32_t tOffset = static_cast<int32_t>(cooked.MeshletTriangles.size());
-                cooked.MeshletVertices.insert(cooked.MeshletVertices.end(), localVerts.begin(), localVerts.end());
-                cooked.MeshletTriangles.insert(cooked.MeshletTriangles.end(), localTris.begin(), localTris.end());
-
-                cooked.Meshlets.push_back(vy::cook::CookedMeshlet
-                {
-                    .VertexOffset = static_cast<uint32_t>(vOffset),
-                    .TriangleOffset = static_cast<uint32_t>(tOffset),
-                    .VertexCount = static_cast<uint32_t>(localVerts.size()),
-                    .TriangleCount = static_cast<uint32_t>(localTris.size()) / 3u,
-                });
-            }
-
-            part.Lods.push_back(vy::cook::CookedLod
-            {
-                .IndexOffset = firstIndex,
-                .IndexCount = static_cast<int32_t>(lodIndices.size()),
-                .SimplificationError = error,
-                .MeshletOffset = firstMeshlet,
-                .MeshletCount = static_cast<int32_t>(cooked.Meshlets.size()) - firstMeshlet,
-            });
-        };
 
         vy::cook::CookedMeshPart part{};
         part.NodeName = "generated_sphere";
@@ -859,8 +1075,8 @@ namespace
         part.MaterialSlotIndex = 0;
         part.VertexOffset = 0;
 
-        appendSphereLod(rings, segments, 0.0f, part);
-        appendSphereLod(std::max(4, rings / 2), std::max(6, segments / 2), 0.05f, part);
+        AppendSphereLod(cooked, part, rings, segments, 0.0f, minPos, maxPos);
+        AppendSphereLod(cooked, part, std::max(4, rings / 2), std::max(6, segments / 2), 0.05f, minPos, maxPos);
 
         part.VertexCount = static_cast<int32_t>(cooked.Vertices.size());
         part.Bounds = vy::cook::CanonicalBounds{ .Min = minPos, .Max = maxPos };
@@ -934,6 +1150,193 @@ namespace
         return cooked;
     }
 
+    vy::cook::CookedMesh BuildMixed16And32BitTwoPartCooked()
+    {
+        constexpr int32_t k_SmallVerts = 4;
+        constexpr int32_t k_LargeVerts = 70000;
+
+        vy::cook::CookedMesh cooked{};
+        cooked.Vertices.resize(static_cast<size_t>(k_SmallVerts) + static_cast<size_t>(k_LargeVerts));
+
+        const std::array<math::Float3, 4> smallPos
+        {
+            math::Float3{ -1.4f, -0.7f, 0.0f },
+            math::Float3{ -0.2f, -0.7f, 0.0f },
+            math::Float3{ -0.2f, 0.7f, 0.0f },
+            math::Float3{ -1.4f, 0.7f, 0.0f },
+        };
+
+        for (int32_t i = 0; i < k_SmallVerts; ++i)
+        {
+            cooked.Vertices[static_cast<size_t>(i)] = vy::cook::CanonicalVertex
+            {
+                .Position = smallPos[static_cast<size_t>(i)],
+                .Normal = math::Float3{ 0.0f, 0.0f, 1.0f },
+                .Tangent = math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f },
+                .Uv0 = math::Float2{ 0.0f, 0.0f },
+            };
+        }
+
+        for (int32_t i = 0; i < k_LargeVerts; ++i)
+        {
+            const size_t dst = static_cast<size_t>(k_SmallVerts) + static_cast<size_t>(i);
+            cooked.Vertices[dst] = vy::cook::CanonicalVertex
+            {
+                .Position = math::Float3{ 0.2f, 0.0f, 0.0f },
+                .Normal = math::Float3{ 0.0f, 0.0f, 1.0f },
+                .Tangent = math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f },
+                .Uv0 = math::Float2{ 0.5f, 0.5f },
+            };
+        }
+
+        const size_t totalVerts = static_cast<size_t>(k_SmallVerts) + static_cast<size_t>(k_LargeVerts);
+        const size_t p1V0 = totalVerts - 3u;
+        const size_t p1V1 = totalVerts - 2u;
+        const size_t p1V2 = totalVerts - 1u;
+        cooked.Vertices[p1V0].Position = math::Float3{ 0.2f, -0.7f, 0.0f };
+        cooked.Vertices[p1V1].Position = math::Float3{ 1.4f, -0.7f, 0.0f };
+        cooked.Vertices[p1V2].Position = math::Float3{ 0.8f, 0.7f, 0.0f };
+
+        cooked.Indices =
+        {
+            0u, 1u, 2u, 0u, 2u, 3u,
+            static_cast<uint32_t>(p1V0), static_cast<uint32_t>(p1V1), static_cast<uint32_t>(p1V2),
+        };
+        cooked.MeshletVertices =
+        {
+            0u, 1u, 2u, 3u,
+            static_cast<uint32_t>(p1V0), static_cast<uint32_t>(p1V1), static_cast<uint32_t>(p1V2),
+        };
+        cooked.MeshletTriangles = { 0u, 1u, 2u, 0u, 2u, 3u, 0u, 1u, 2u };
+        cooked.Bounds = vy::cook::ComputeCanonicalBounds(cooked.Vertices);
+        cooked.Meshlets =
+        {
+            vy::cook::CookedMeshlet
+            {
+                .VertexOffset = 0u,
+                .TriangleOffset = 0u,
+                .VertexCount = 4u,
+                .TriangleCount = 2u,
+                .SphereCenter = cooked.Bounds.SphereCenter,
+                .SphereRadius = cooked.Bounds.SphereRadius,
+                .ConeAxis = math::Float3{ 0.0f, 0.0f, 1.0f },
+                .ConeCutoff = 1.0f,
+            },
+            vy::cook::CookedMeshlet
+            {
+                .VertexOffset = 4u,
+                .TriangleOffset = 6u,
+                .VertexCount = 3u,
+                .TriangleCount = 1u,
+                .SphereCenter = cooked.Bounds.SphereCenter,
+                .SphereRadius = cooked.Bounds.SphereRadius,
+                .ConeAxis = math::Float3{ 0.0f, 0.0f, 1.0f },
+                .ConeCutoff = 1.0f,
+            },
+        };
+
+        vy::cook::CookedMeshPart part0{};
+        part0.NodeName = "mixed_part16";
+        part0.MaterialSlotName = "mat0";
+        part0.MaterialSlotIndex = 0;
+        part0.VertexOffset = 0;
+        part0.VertexCount = k_SmallVerts;
+        part0.Bounds = cooked.Bounds;
+        part0.Lods.push_back(vy::cook::CookedLod
+        {
+            .IndexOffset = 0,
+            .IndexCount = 6,
+            .SimplificationError = 0.0f,
+            .MeshletOffset = 0,
+            .MeshletCount = 1,
+        });
+
+        vy::cook::CookedMeshPart part1{};
+        part1.NodeName = "mixed_part32";
+        part1.MaterialSlotName = "mat1";
+        part1.MaterialSlotIndex = 1;
+        part1.VertexOffset = k_SmallVerts;
+        part1.VertexCount = k_LargeVerts;
+        part1.Bounds = cooked.Bounds;
+        part1.Lods.push_back(vy::cook::CookedLod
+        {
+            .IndexOffset = 6,
+            .IndexCount = 3,
+            .SimplificationError = 0.0f,
+            .MeshletOffset = 1,
+            .MeshletCount = 1,
+        });
+
+        cooked.Parts.push_back(std::move(part0));
+        cooked.Parts.push_back(std::move(part1));
+        return cooked;
+    }
+
+    SceneStreamBases AppendSceneStreams(SceneData& scene,
+                                        const vy::cook::RuntimeMesh& mesh,
+                                        bool is_full)
+    {
+        SceneStreamBases bases{};
+
+        // Align word offsets so ddMeshDecode index multiplication lands cleanly.
+        while ((scene.PositionsWords.size() % 6u) != 0u)
+        {
+            scene.PositionsWords.push_back(0u);
+        }
+
+        const uint32_t posWordOffset = static_cast<uint32_t>(scene.PositionsWords.size());
+        bases.PosBaseVertex = is_full ? (posWordOffset / 3u) : (posWordOffset / 2u);
+        const std::vector<uint32_t> posWords =
+            is_full ? BytesToUintWords(std::as_bytes(std::span{ mesh.FullPositions }))
+                    : BytesToUintWords(std::as_bytes(std::span{ mesh.QuantizedPositions }));
+        scene.PositionsWords.insert(scene.PositionsWords.end(), posWords.begin(), posWords.end());
+
+        bases.MeshletBase = static_cast<uint32_t>(scene.CpuMeshlets.size());
+        const std::vector<uint32_t> meshletWords =
+            BytesToUintWords(std::as_bytes(std::span{ mesh.Meshlets }));
+        scene.MeshletsWords.insert(scene.MeshletsWords.end(), meshletWords.begin(), meshletWords.end());
+        scene.CpuMeshlets.insert(scene.CpuMeshlets.end(), mesh.Meshlets.begin(), mesh.Meshlets.end());
+
+        if (!mesh.MeshletVertices16.empty())
+        {
+            bases.MvBase16 = static_cast<uint32_t>(scene.MeshletVerticesWords.size()) * 2u;
+            const std::vector<uint32_t> mvWords =
+                BytesToUintWords(std::as_bytes(std::span{ mesh.MeshletVertices16 }));
+            scene.MeshletVerticesWords.insert(scene.MeshletVerticesWords.end(),
+                                              mvWords.begin(),
+                                              mvWords.end());
+        }
+
+        if (!mesh.MeshletVertices32.empty())
+        {
+            bases.MvBase32 = static_cast<uint32_t>(scene.MeshletVerticesWords.size());
+            const std::vector<uint32_t> mvWords =
+                BytesToUintWords(std::as_bytes(std::span{ mesh.MeshletVertices32 }));
+            scene.MeshletVerticesWords.insert(scene.MeshletVerticesWords.end(),
+                                              mvWords.begin(),
+                                              mvWords.end());
+        }
+
+        bases.TriBase = static_cast<uint32_t>(scene.CpuMeshletTriangles.size());
+        scene.MeshletTrianglesWords.insert(scene.MeshletTrianglesWords.end(),
+                                           mesh.MeshletTriangles.begin(),
+                                           mesh.MeshletTriangles.end());
+        scene.CpuMeshletTriangles.insert(scene.CpuMeshletTriangles.end(),
+                                         mesh.MeshletTriangles.begin(),
+                                         mesh.MeshletTriangles.end());
+
+        bases.StaticIndexBase16 = static_cast<uint32_t>(scene.StaticIndices16.size());
+        scene.StaticIndices16.insert(scene.StaticIndices16.end(),
+                                     mesh.Indices16.begin(),
+                                     mesh.Indices16.end());
+
+        bases.StaticIndexBase32 = static_cast<uint32_t>(scene.StaticIndices32.size());
+        scene.StaticIndices32.insert(scene.StaticIndices32.end(),
+                                     mesh.Indices32.begin(),
+                                     mesh.Indices32.end());
+        return bases;
+    }
+
     std::optional<PackedMeshMeta> AppendCookedMeshToScene(SceneData& scene,
                                                           const vy::cook::CookedMesh& cooked,
                                                           uint32_t mesh_id)
@@ -965,69 +1368,7 @@ namespace
         const vy::cook::RuntimeMesh& mesh = *readBack;
         const bool isFull =
             (mesh.Header.Flags & static_cast<uint32_t>(vy::cook::RuntimeMeshFlags::FullVertexLayout)) != 0u;
-
-        // Align word offsets so ddMeshDecode index multiplication lands cleanly.
-        while ((scene.PositionsWords.size() % 6u) != 0u)
-        {
-            scene.PositionsWords.push_back(0u);
-        }
-
-        const uint32_t posWordOffset = static_cast<uint32_t>(scene.PositionsWords.size());
-        const uint32_t posBaseVertex = isFull ? (posWordOffset / 3u) : (posWordOffset / 2u);
-        const std::vector<uint32_t> posWords =
-            isFull ? BytesToUintWords(std::as_bytes(std::span{ mesh.FullPositions }))
-                   : BytesToUintWords(std::as_bytes(std::span{ mesh.QuantizedPositions }));
-        scene.PositionsWords.insert(scene.PositionsWords.end(), posWords.begin(), posWords.end());
-
-        const uint32_t meshletBase = static_cast<uint32_t>(scene.CpuMeshlets.size());
-        const std::vector<uint32_t> meshletWords =
-            BytesToUintWords(std::as_bytes(std::span{ mesh.Meshlets }));
-        scene.MeshletsWords.insert(scene.MeshletsWords.end(), meshletWords.begin(), meshletWords.end());
-        scene.CpuMeshlets.insert(scene.CpuMeshlets.end(), mesh.Meshlets.begin(), mesh.Meshlets.end());
-
-        const uint32_t mvWordOffset = static_cast<uint32_t>(scene.MeshletVerticesWords.size());
-        const uint32_t mvBase16 = mvWordOffset * 2u;
-        const uint32_t mvBase32 = mvWordOffset;
-
-        const bool any32 = !mesh.MeshletVertices32.empty();
-
-        if (any32)
-        {
-            const std::vector<uint32_t> mvWords =
-                BytesToUintWords(std::as_bytes(std::span{ mesh.MeshletVertices32 }));
-            scene.MeshletVerticesWords.insert(scene.MeshletVerticesWords.end(), mvWords.begin(), mvWords.end());
-            scene.CpuMeshletVertices32.insert(scene.CpuMeshletVertices32.end(),
-                                              mesh.MeshletVertices32.begin(),
-                                              mesh.MeshletVertices32.end());
-        }
-        else
-        {
-            const std::vector<uint32_t> mvWords =
-                BytesToUintWords(std::as_bytes(std::span{ mesh.MeshletVertices16 }));
-            scene.MeshletVerticesWords.insert(scene.MeshletVerticesWords.end(), mvWords.begin(), mvWords.end());
-            scene.CpuMeshletVertices16.insert(scene.CpuMeshletVertices16.end(),
-                                              mesh.MeshletVertices16.begin(),
-                                              mesh.MeshletVertices16.end());
-
-            if ((mesh.MeshletVertices16.size() % 2u) != 0u)
-            {
-                scene.CpuMeshletVertices16.push_back(0u);
-            }
-        }
-
-        const uint32_t triBase = static_cast<uint32_t>(scene.CpuMeshletTriangles.size());
-        scene.MeshletTrianglesWords.insert(scene.MeshletTrianglesWords.end(),
-                                           mesh.MeshletTriangles.begin(),
-                                           mesh.MeshletTriangles.end());
-        scene.CpuMeshletTriangles.insert(scene.CpuMeshletTriangles.end(),
-                                         mesh.MeshletTriangles.begin(),
-                                         mesh.MeshletTriangles.end());
-
-        const uint32_t staticIndexBase = static_cast<uint32_t>(scene.StaticIndices16.size());
-        scene.StaticIndices16.insert(scene.StaticIndices16.end(),
-                                     mesh.Indices16.begin(),
-                                     mesh.Indices16.end());
-
+        const SceneStreamBases bases = AppendSceneStreams(scene, mesh, isFull);
         const uint32_t firstPart = static_cast<uint32_t>(scene.Parts.size());
 
         for (const vy::cook::RuntimePartRecord& rPart : mesh.Parts)
@@ -1036,20 +1377,21 @@ namespace
                 (rPart.Flags & static_cast<uint32_t>(vy::cook::RuntimePartFlags::Index32Bit)) != 0u;
 
             MeshPartRecord part{};
-            part.MeshletBase = meshletBase;
-            part.PositionBaseVertex = posBaseVertex;
+            part.MeshletBase = bases.MeshletBase;
+            part.PositionBaseVertex = bases.PosBaseVertex;
             part.AttributeBaseVertex = 0u;
-            part.MeshletVertexBase = index32 ? mvBase32 : mvBase16;
-            part.MeshletTriBase = triBase;
+            part.MeshletVertexBase = index32 ? bases.MvBase32 : bases.MvBase16;
+            part.MeshletTriBase = bases.TriBase;
             part.FirstLod = static_cast<uint32_t>(scene.Lods.size());
             part.LodCount = rPart.LodCount;
-            part.Flags = (index32 ? k_PartFlagIndex32Bit : 0u) | (isFull ? k_PartFlagFullVertexLayout : 0u);
+            part.Flags =
+                (index32 ? k_PartFlagIndex32Bit : 0u) | (isFull ? k_PartFlagFullVertexLayout : 0u);
             std::memcpy(part.Origin, mesh.Header.Origin, sizeof(part.Origin));
             part.Step = mesh.Header.Step;
             std::memcpy(part.UvOrigin, rPart.UvOrigin, sizeof(part.UvOrigin));
             std::memcpy(part.UvExtent, rPart.UvExtent, sizeof(part.UvExtent));
             part.VertexOffset = rPart.VertexOffset;
-            part.IndexBase = staticIndexBase;
+            part.IndexBase = index32 ? bases.StaticIndexBase32 : bases.StaticIndexBase16;
             scene.Parts.push_back(part);
             scene.PartMeshIds.push_back(mesh_id);
 
@@ -1088,12 +1430,11 @@ namespace
         return meta;
     }
 
-    CpuReferenceResult RunCpuReference(const SceneData& scene, const MeshDrawViewParams& params)
+    void RunCpuPass1Instances(const SceneData& scene,
+                              const MeshDrawViewParams& params,
+                              std::vector<ChunkRecord>& out_chunks,
+                              CpuReferenceResult& out_result)
     {
-        CpuReferenceResult result{};
-        std::vector<ChunkRecord> chunks;
-
-        // Pass 1: Instances.
         for (uint32_t instIdx = 0u; instIdx < params.InstanceCount; ++instIdx)
         {
             const InstanceRecord& inst = scene.Instances[instIdx];
@@ -1109,7 +1450,8 @@ namespace
 
             const float dist = std::max(std::sqrt((worldCenter.x * worldCenter.x) +
                                                   (worldCenter.y * worldCenter.y) +
-                                                  (worldCenter.z * worldCenter.z)) - worldRadius,
+                                                  (worldCenter.z * worldCenter.z)) -
+                                            worldRadius,
                                         0.001f);
 
             for (uint32_t lp = 0u; lp < inst.PartCount; ++lp)
@@ -1122,38 +1464,18 @@ namespace
                     continue;
                 }
 
-                uint32_t chosenLod = 0u;
-
-                if ((params.Flags & k_ViewFlagForceLod) != 0u)
-                {
-                    chosenLod = std::min(params.ForcedLod, part.LodCount - 1u);
-                }
-                else
-                {
-                    for (uint32_t l = 0u; l < part.LodCount; ++l)
-                    {
-                        const MeshLodRecord& lod = scene.Lods[part.FirstLod + l];
-                        const float projectedError =
-                            ((lod.SimplificationError * maxScale) * params.LodErrorScale) / dist;
-
-                        if (projectedError <= params.MaxLodErrorPixels)
-                        {
-                            chosenLod = l;
-                        }
-                    }
-                }
-
+                const uint32_t chosenLod = SelectPartLodCpu(scene, part, maxScale, dist, params);
                 const MeshLodRecord& lod = scene.Lods[part.FirstLod + chosenLod];
                 uint32_t offset = 0u;
 
                 while (offset < lod.MeshletCount)
                 {
                     const uint32_t count = std::min(lod.MeshletCount - offset, 64u);
-                    ++result.ChunkCount;
+                    ++out_result.ChunkCount;
 
-                    if (chunks.size() < params.MaxChunks)
+                    if (out_chunks.size() < params.MaxChunks)
                     {
-                        chunks.push_back(ChunkRecord
+                        out_chunks.push_back(ChunkRecord
                         {
                             .InstanceIndex = instIdx,
                             .PartIndex = partIdx,
@@ -1161,13 +1483,72 @@ namespace
                             .Count = count,
                         });
                     }
+                    else
+                    {
+                        out_result.DroppedCount += count;
+                    }
 
                     offset += count;
                 }
             }
         }
+    }
 
-        // Pass 2: Meshlets.
+    bool IsMeshletConeCulledCpu(const InstanceRecord& inst,
+                                const vy::cook::RuntimeMeshletRecord& meshlet,
+                                math::Float3 world_center,
+                                float world_radius,
+                                const MeshDrawViewParams& params) noexcept
+    {
+        const math::Float3 localAxis
+        {
+            static_cast<float>(meshlet.ConeAxis[0]) / 127.0f,
+            static_cast<float>(meshlet.ConeAxis[1]) / 127.0f,
+            static_cast<float>(meshlet.ConeAxis[2]) / 127.0f,
+        };
+        const float axisLenSq =
+            (localAxis.x * localAxis.x) + (localAxis.y * localAxis.y) + (localAxis.z * localAxis.z);
+
+        if (axisLenSq <= 1.0e-6f)
+        {
+            return false;
+        }
+
+        const math::Float3 transformedAxis = TransformVectorCpu(inst, localAxis);
+        const float tLen = std::sqrt((transformedAxis.x * transformedAxis.x) +
+                                     (transformedAxis.y * transformedAxis.y) +
+                                     (transformedAxis.z * transformedAxis.z));
+        const math::Float3 worldAxis
+        {
+            transformedAxis.x / tLen,
+            transformedAxis.y / tLen,
+            transformedAxis.z / tLen,
+        };
+        const float cutoff = static_cast<float>(meshlet.ConeCutoff) / 127.0f;
+
+        if ((params.Flags & k_ViewFlagOrthoView) != 0u)
+        {
+            const float d = (worldAxis.x * params.CameraOrLightDir[0]) +
+                            (worldAxis.y * params.CameraOrLightDir[1]) +
+                            (worldAxis.z * params.CameraOrLightDir[2]);
+            return d >= cutoff;
+        }
+
+        const float viewDist = std::sqrt((world_center.x * world_center.x) +
+                                         (world_center.y * world_center.y) +
+                                         (world_center.z * world_center.z));
+        const float d = (world_center.x * worldAxis.x) +
+                        (world_center.y * worldAxis.y) +
+                        (world_center.z * worldAxis.z);
+        return d >= ((cutoff * viewDist) + world_radius);
+    }
+
+    CpuReferenceResult RunCpuReference(const SceneData& scene, const MeshDrawViewParams& params)
+    {
+        CpuReferenceResult result{};
+        std::vector<ChunkRecord> chunks;
+        RunCpuPass1Instances(scene, params, chunks, result);
+
         uint32_t totalTris = 0u;
         const uint32_t maxVisible = std::min(params.MaxVisibleMeshlets, k_MaxVisibleMeshletsLimit);
 
@@ -1175,13 +1556,17 @@ namespace
         {
             const InstanceRecord& inst = scene.Instances[chunk.InstanceIndex];
             const MeshPartRecord& part = scene.Parts[chunk.PartIndex];
-            const uint32_t matEntry = scene.MaterialTable[inst.FirstMaterial + (chunk.PartIndex - inst.FirstPart)];
+            const uint32_t matEntry =
+                scene.MaterialTable[inst.FirstMaterial + (chunk.PartIndex - inst.FirstPart)];
             const bool twoSided = IsTwoSided(matEntry);
             const uint32_t bin = ComputeBin(matEntry);
             const math::Float3 scales = AxisScalesCpu(inst);
             const float maxScale = MaxAxisScaleCpu(scales);
             const bool nonUniform = IsNonUniformScaleCpu(scales);
             const bool mirrored = Determinant3x3(inst) < 0.0f;
+            const bool swapMirrored =
+                mirrored && ((params.Flags & k_ViewFlagDisableMirroredSwap) == 0u);
+            const bool index32Bit = (part.Flags & k_PartFlagIndex32Bit) != 0u;
 
             for (uint32_t i = 0u; i < chunk.Count; ++i)
             {
@@ -1196,63 +1581,11 @@ namespace
                 }
 
                 const bool skipCone = ((params.Flags & k_ViewFlagDisableConeCull) != 0u) ||
-                                      twoSided ||
-                                      nonUniform ||
-                                      mirrored ||
-                                      (m.ConeCutoff >= 127);
+                                      twoSided || nonUniform || mirrored || (m.ConeCutoff >= 127);
 
-                if (!skipCone)
+                if (!skipCone && IsMeshletConeCulledCpu(inst, m, worldCenter, worldRadius, params))
                 {
-                    const math::Float3 localAxis
-                    {
-                        static_cast<float>(m.ConeAxis[0]) / 127.0f,
-                        static_cast<float>(m.ConeAxis[1]) / 127.0f,
-                        static_cast<float>(m.ConeAxis[2]) / 127.0f,
-                    };
-                    const float axisLenSq = (localAxis.x * localAxis.x) +
-                                            (localAxis.y * localAxis.y) +
-                                            (localAxis.z * localAxis.z);
-
-                    if (axisLenSq > 1.0e-6f)
-                    {
-                        const math::Float3 transformedAxis = TransformVectorCpu(inst, localAxis);
-                        const float tLen = std::sqrt((transformedAxis.x * transformedAxis.x) +
-                                                     (transformedAxis.y * transformedAxis.y) +
-                                                     (transformedAxis.z * transformedAxis.z));
-                        const math::Float3 worldAxis
-                        {
-                            transformedAxis.x / tLen,
-                            transformedAxis.y / tLen,
-                            transformedAxis.z / tLen,
-                        };
-                        const float cutoff = static_cast<float>(m.ConeCutoff) / 127.0f;
-
-                        if ((params.Flags & k_ViewFlagOrthoView) != 0u)
-                        {
-                            const float d = (worldAxis.x * params.CameraOrLightDir[0]) +
-                                            (worldAxis.y * params.CameraOrLightDir[1]) +
-                                            (worldAxis.z * params.CameraOrLightDir[2]);
-
-                            if (d >= cutoff)
-                            {
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                            const float viewDist = std::sqrt((worldCenter.x * worldCenter.x) +
-                                                             (worldCenter.y * worldCenter.y) +
-                                                             (worldCenter.z * worldCenter.z));
-                            const float d = (worldCenter.x * worldAxis.x) +
-                                            (worldCenter.y * worldAxis.y) +
-                                            (worldCenter.z * worldAxis.z);
-
-                            if (d >= ((cutoff * viewDist) + worldRadius))
-                            {
-                                continue;
-                            }
-                        }
-                    }
+                    continue;
                 }
 
                 const uint32_t triCount = m.TriangleCount;
@@ -1262,7 +1595,8 @@ namespace
                     continue;
                 }
 
-                if ((triCount > params.TriangleBudget) || (totalTris > (params.TriangleBudget - triCount)))
+                if ((triCount > params.TriangleBudget) ||
+                    (totalTris > (params.TriangleBudget - triCount)))
                 {
                     ++result.DroppedCount;
                     continue;
@@ -1279,19 +1613,33 @@ namespace
                 ++result.VisibleMeshletCount;
                 result.BinTriangles[bin] += triCount;
                 const uint32_t meshId = scene.PartMeshIds[chunk.PartIndex];
-                const uint32_t sourceBase = m.FirstTriangle;
 
                 for (uint32_t t = 0u; t < triCount; ++t)
                 {
-                    result.TrianglesPerBin[bin].push_back(CanonicalTriangle
-                    {
-                        .MeshId = meshId,
-                        .InstanceId = inst.InstanceId,
-                        .SourceTriangle = sourceBase + t,
-                    });
-                }
+                    uint32_t l0 = 0u;
+                    uint32_t l1 = 0u;
+                    uint32_t l2 = 0u;
+                    vy::cook::UnpackMeshletTriangle(
+                        scene.CpuMeshletTriangles[part.MeshletTriBase + m.FirstTriangle + t],
+                        l0,
+                        l1,
+                        l2);
 
-                (void)part;
+                    if (swapMirrored)
+                    {
+                        std::swap(l1, l2);
+                    }
+
+                    const uint32_t v0 = LoadMeshletVertexCpu(
+                        scene.MeshletVerticesWords, part.MeshletVertexBase + m.VertexOffset + l0, index32Bit);
+                    const uint32_t v1 = LoadMeshletVertexCpu(
+                        scene.MeshletVerticesWords, part.MeshletVertexBase + m.VertexOffset + l1, index32Bit);
+                    const uint32_t v2 = LoadMeshletVertexCpu(
+                        scene.MeshletVerticesWords, part.MeshletVertexBase + m.VertexOffset + l2, index32Bit);
+
+                    result.TrianglesPerBin[bin].push_back(
+                        MakeCanonicalTriangle(meshId, inst.InstanceId, chunk.PartIndex, v0, v1, v2));
+                }
             }
         }
 
@@ -1303,31 +1651,56 @@ namespace
         return result;
     }
 
-    std::array<std::vector<CanonicalTriangle>, k_BinCount> ExtractGpuSortedTriangles(
+    std::array<std::vector<CanonicalTriangle>, k_BinCount> BuildStaticLod0Triangles(
         const SceneData& scene,
-        const MeshletRunOutput& gpu)
+        const MeshDrawViewParams& params)
     {
         std::array<std::vector<CanonicalTriangle>, k_BinCount> result;
-        const uint32_t visibleCount = std::min(gpu.Counters[k_CounterVisibleMeshletCount],
-                                               static_cast<uint32_t>(gpu.VisibleMeshlets.size()));
 
-        for (uint32_t s = 0u; s < visibleCount; ++s)
+        for (uint32_t instIdx = 0u; instIdx < params.InstanceCount; ++instIdx)
         {
-            const VisibleMeshletRecord& rec = gpu.VisibleMeshlets[s];
-            const uint32_t bin = rec.BinAndPart >> 16u;
-            const uint32_t partIdx = rec.BinAndPart & 0xFFFFu;
-            const InstanceRecord& inst = scene.Instances[rec.InstanceIndex];
-            const vy::cook::RuntimeMeshletRecord& m = scene.CpuMeshlets[rec.MeshletIndex];
-            const uint32_t meshId = scene.PartMeshIds[partIdx];
+            const InstanceRecord& inst = scene.Instances[instIdx];
+            const bool mirrored = Determinant3x3(inst) < 0.0f;
+            const bool swapMirrored =
+                mirrored && ((params.Flags & k_ViewFlagDisableMirroredSwap) == 0u);
 
-            for (uint32_t t = 0u; t < m.TriangleCount; ++t)
+            for (uint32_t lp = 0u; lp < inst.PartCount; ++lp)
             {
-                result[bin].push_back(CanonicalTriangle
+                const uint32_t partIdx = inst.FirstPart + lp;
+                const MeshPartRecord& part = scene.Parts[partIdx];
+                const MeshLodRecord& lod = scene.Lods[part.FirstLod];
+                const uint32_t matEntry = scene.MaterialTable[inst.FirstMaterial + lp];
+                const uint32_t bin = ComputeBin(matEntry);
+                const uint32_t meshId = scene.PartMeshIds[partIdx];
+                const bool index32Bit = (part.Flags & k_PartFlagIndex32Bit) != 0u;
+
+                for (uint32_t i = 0u; i < lod.IndexCount; i += 3u)
                 {
-                    .MeshId = meshId,
-                    .InstanceId = inst.InstanceId,
-                    .SourceTriangle = m.FirstTriangle + t,
-                });
+                    uint32_t v0 = 0u;
+                    uint32_t v1 = 0u;
+                    uint32_t v2 = 0u;
+
+                    if (index32Bit)
+                    {
+                        v0 = scene.StaticIndices32[part.IndexBase + lod.FirstIndex + i + 0u];
+                        v1 = scene.StaticIndices32[part.IndexBase + lod.FirstIndex + i + 1u];
+                        v2 = scene.StaticIndices32[part.IndexBase + lod.FirstIndex + i + 2u];
+                    }
+                    else
+                    {
+                        v0 = scene.StaticIndices16[part.IndexBase + lod.FirstIndex + i + 0u];
+                        v1 = scene.StaticIndices16[part.IndexBase + lod.FirstIndex + i + 1u];
+                        v2 = scene.StaticIndices16[part.IndexBase + lod.FirstIndex + i + 2u];
+                    }
+
+                    if (swapMirrored)
+                    {
+                        std::swap(v1, v2);
+                    }
+
+                    result[bin].push_back(
+                        MakeCanonicalTriangle(meshId, inst.InstanceId, partIdx, v0, v1, v2));
+                }
             }
         }
 
@@ -1337,6 +1710,131 @@ namespace
         }
 
         return result;
+    }
+
+    bool DecodeGpuIndexTriangles(const SceneData& scene,
+                                 const MeshletRunOutput& gpu,
+                                 std::array<std::vector<CanonicalTriangle>, k_BinCount>& out_tris,
+                                 std::string_view label)
+    {
+        for (uint32_t b = 0u; b < k_BinCount; ++b)
+        {
+            out_tris[b].clear();
+        }
+
+        const uint32_t visibleCount = std::min(gpu.Counters[k_CounterVisibleMeshletCount],
+                                               static_cast<uint32_t>(gpu.VisibleMeshlets.size()));
+
+        for (uint32_t b = 0u; b < k_BinCount; ++b)
+        {
+            const uint32_t argBase = b * 5u;
+            const uint32_t indexCount = gpu.DrawArgs[argBase + 0u];
+            const uint32_t firstIndex = gpu.DrawArgs[argBase + 2u];
+
+            if ((indexCount % 3u) != 0u)
+            {
+                std::cerr << std::format("[FAIL] {}: bin {} indexCount {} not divisible by 3\n",
+                                         label,
+                                         b,
+                                         indexCount);
+                return false;
+            }
+
+            if ((static_cast<uint64_t>(firstIndex) + static_cast<uint64_t>(indexCount)) >
+                gpu.Indices.size())
+            {
+                std::cerr << std::format("[FAIL] {}: bin {} indices [{}, {}) exceed buffer size {}\n",
+                                         label,
+                                         b,
+                                         firstIndex,
+                                         firstIndex + indexCount,
+                                         gpu.Indices.size());
+                return false;
+            }
+
+            out_tris[b].reserve(indexCount / 3u);
+
+            for (uint32_t i = 0u; i < indexCount; i += 3u)
+            {
+                const uint32_t w0 = gpu.Indices[firstIndex + i + 0u];
+                const uint32_t w1 = gpu.Indices[firstIndex + i + 1u];
+                const uint32_t w2 = gpu.Indices[firstIndex + i + 2u];
+                const uint32_t slot0 = w0 >> 6u;
+                const uint32_t slot1 = w1 >> 6u;
+                const uint32_t slot2 = w2 >> 6u;
+
+                if (slot0 != slot1 || slot0 != slot2 || slot0 >= visibleCount)
+                {
+                    std::cerr << std::format(
+                        "[FAIL] {}: bin {} tri {} invalid visible slots ({}, {}, {}) / {}\n",
+                        label,
+                        b,
+                        i / 3u,
+                        slot0,
+                        slot1,
+                        slot2,
+                        visibleCount);
+                    return false;
+                }
+
+                const VisibleMeshletRecord& rec = gpu.VisibleMeshlets[slot0];
+                const uint32_t recBin = rec.BinAndPart >> k_BinShift;
+                const uint32_t partIdx = rec.BinAndPart & k_PartIndexMask;
+
+                if (recBin != b || partIdx >= scene.Parts.size() ||
+                    rec.InstanceIndex >= scene.Instances.size() ||
+                    rec.MeshletIndex >= scene.CpuMeshlets.size())
+                {
+                    std::cerr << std::format(
+                        "[FAIL] {}: bin {} slot {} corrupt record (bin={}, part={}, inst={}, ml={})\n",
+                        label,
+                        b,
+                        slot0,
+                        recBin,
+                        partIdx,
+                        rec.InstanceIndex,
+                        rec.MeshletIndex);
+                    return false;
+                }
+
+                const MeshPartRecord& part = scene.Parts[partIdx];
+                const InstanceRecord& inst = scene.Instances[rec.InstanceIndex];
+                const vy::cook::RuntimeMeshletRecord& ml = scene.CpuMeshlets[rec.MeshletIndex];
+                const bool index32Bit = (part.Flags & k_PartFlagIndex32Bit) != 0u;
+                const uint32_t l0 = w0 & 63u;
+                const uint32_t l1 = w1 & 63u;
+                const uint32_t l2 = w2 & 63u;
+
+                if (l0 >= ml.VertexCount || l1 >= ml.VertexCount || l2 >= ml.VertexCount)
+                {
+                    std::cerr << std::format(
+                        "[FAIL] {}: bin {} slot {} local verts ({}, {}, {}) >= {}\n",
+                        label,
+                        b,
+                        slot0,
+                        l0,
+                        l1,
+                        l2,
+                        ml.VertexCount);
+                    return false;
+                }
+
+                const uint32_t v0 = LoadMeshletVertexCpu(
+                    scene.MeshletVerticesWords, part.MeshletVertexBase + ml.VertexOffset + l0, index32Bit);
+                const uint32_t v1 = LoadMeshletVertexCpu(
+                    scene.MeshletVerticesWords, part.MeshletVertexBase + ml.VertexOffset + l1, index32Bit);
+                const uint32_t v2 = LoadMeshletVertexCpu(
+                    scene.MeshletVerticesWords, part.MeshletVertexBase + ml.VertexOffset + l2, index32Bit);
+                const uint32_t meshId = scene.PartMeshIds[partIdx];
+
+                out_tris[b].push_back(
+                    MakeCanonicalTriangle(meshId, inst.InstanceId, partIdx, v0, v1, v2));
+            }
+
+            std::ranges::sort(out_tris[b]);
+        }
+
+        return true;
     }
 
     int32_t CompareTriangleSets(const std::array<std::vector<CanonicalTriangle>, k_BinCount>& cpu,
@@ -1368,7 +1866,7 @@ namespace
 
         for (size_t i = 0u; i < count; ++i)
         {
-            if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0)
+            if (std::bit_cast<uint32_t>(a[i]) != std::bit_cast<uint32_t>(b[i]))
             {
                 ++mismatches;
             }
@@ -1395,9 +1893,34 @@ namespace
         info.Usage = usage;
         info.Size = padded.size();
         info.Name = name;
-        rhi::ResourceFuture<GraphicsResource> future = resources.CreateBuffer(info, std::span{ &initial, 1u });
+        rhi::ResourceFuture<GraphicsResource> future =
+            resources.CreateBuffer(info, std::span{ &initial, 1u });
         (void)resources.Wait(future, k_TimeoutNs);
         return future;
+    }
+
+    std::optional<GraphicsResource> CreateReadbackBuffer(ResourceContext& resources,
+                                                         uint64_t bytes,
+                                                         std::string_view name)
+    {
+        if (bytes == 0u)
+        {
+            return GraphicsResource{};
+        }
+
+        BufferCreateInfo rbInfo{};
+        rbInfo.Domain = ResourceDomain::GPUToCPU;
+        rbInfo.Usage = BufferUsageBits::TransferDestination;
+        rbInfo.Size = bytes;
+        rbInfo.Name = name;
+        auto rbReply = resources.CreateBuffer(rbInfo, {});
+
+        if (resources.Wait(rbReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return std::nullopt;
+        }
+
+        return rbReply.Get();
     }
 
     void DestroyBuffer(ResourceContext& resources, GraphicsResource& resource)
@@ -1408,78 +1931,6 @@ namespace
                 resources.Wait(resources.DestroyResource(resource), k_TimeoutNs);
             resource = GraphicsResource{};
         }
-    }
-
-    void DestroySceneBuffers(ResourceContext& resources, GpuSceneBuffers& gpu)
-    {
-        auto destroyIfReady = [&resources](rhi::ResourceFuture<GraphicsResource>& future)
-        {
-            if (future.State() == rhi::FutureState::Created || future.State() == rhi::FutureState::Complete)
-            {
-                GraphicsResource res = future.Get();
-                DestroyBuffer(resources, res);
-            }
-        };
-
-        destroyIfReady(gpu.ViewParams);
-        destroyIfReady(gpu.Parts);
-        destroyIfReady(gpu.Lods);
-        destroyIfReady(gpu.Instances);
-        destroyIfReady(gpu.MaterialTable);
-        destroyIfReady(gpu.MeshletsHeap);
-        destroyIfReady(gpu.PositionsHeap);
-        destroyIfReady(gpu.MeshletVerticesHeap);
-        destroyIfReady(gpu.MeshletTrianglesHeap);
-        destroyIfReady(gpu.StaticIndices16);
-        destroyIfReady(gpu.IndexedParams);
-    }
-
-    std::optional<GpuSceneBuffers> UploadScene(ResourceContext& resources,
-                                               const SceneData& scene,
-                                               const MeshDrawViewParams& params,
-                                               std::span<const IndexedDrawParams> indexed_params)
-    {
-        constexpr BufferUsageBits k_Srv =
-            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV | BufferUsageBits::MeshShaderSRV;
-
-        GpuSceneBuffers gpu{};
-        gpu.ViewParams = UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams");
-        gpu.Parts = UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts");
-        gpu.Lods = UploadBuffer(resources, std::as_bytes(std::span{ scene.Lods }), k_Srv, "Lods");
-        gpu.Instances = UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances");
-        gpu.MaterialTable = UploadBuffer(resources, std::as_bytes(std::span{ scene.MaterialTable }), k_Srv, "Materials");
-        gpu.MeshletsHeap = UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletsWords }), k_Srv, "Meshlets");
-        gpu.PositionsHeap = UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions");
-        gpu.MeshletVerticesHeap = UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletVerticesWords }), k_Srv, "MeshletVerts");
-        gpu.MeshletTrianglesHeap = UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletTrianglesWords }), k_Srv, "MeshletTris");
-        gpu.StaticIndices16 = UploadBuffer(resources,
-                                           std::as_bytes(std::span{ scene.StaticIndices16 }),
-                                           BufferUsageBits::IndexInput,
-                                           "StaticIndices16");
-        gpu.IndexedParams = UploadBuffer(resources,
-                                         std::as_bytes(indexed_params),
-                                         k_Srv,
-                                         "IndexedParams");
-
-        const bool ok =
-            (resources.Wait(gpu.ViewParams, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.Parts, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.Lods, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.Instances, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.MaterialTable, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.MeshletsHeap, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.PositionsHeap, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.MeshletVerticesHeap, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.MeshletTrianglesHeap, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.StaticIndices16, k_TimeoutNs) == rhi::FutureState::Complete) &&
-            (resources.Wait(gpu.IndexedParams, k_TimeoutNs) == rhi::FutureState::Complete);
-
-        if (!ok)
-        {
-            return std::nullopt;
-        }
-
-        return gpu;
     }
 
     bool TickUntilAllRan(loom::Graph& graph, ResourceContext& resources, int32_t pass_count)
@@ -1497,7 +1948,8 @@ namespace
                 return true;
             }
 
-            if (result.Status == loom::TickStatus::Failed || result.Status == loom::TickStatus::TargetNotReady)
+            if (result.Status == loom::TickStatus::Failed ||
+                result.Status == loom::TickStatus::TargetNotReady)
             {
                 std::cerr << "Tick failed\n" << graph.ExplainLastTick();
                 return false;
@@ -1530,15 +1982,366 @@ namespace
         }
     }
 
+    double ComputeMedian(std::vector<double>& values) noexcept
+    {
+        if (values.empty())
+        {
+            return 0.0;
+        }
+
+        std::ranges::sort(values);
+        const size_t mid = values.size() / 2u;
+
+        if ((values.size() % 2u) == 1u)
+        {
+            return values[mid];
+        }
+
+        return (values[mid - 1u] + values[mid]) * 0.5;
+    }
+
+    std::optional<TimingSummary> CollectTimings(loom::Graph& graph,
+                                                ResourceContext& resources,
+                                                int32_t pass_count,
+                                                int32_t warmup_frames,
+                                                int32_t measure_frames,
+                                                std::span<const std::string> pass_names)
+    {
+        for (int32_t w = 0; w < warmup_frames; ++w)
+        {
+            (void)graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
+
+            if (!TickUntilAllRan(graph, resources, pass_count))
+            {
+                return std::nullopt;
+            }
+        }
+
+        foundation::DenseHashMap<uint64_t, std::string> hashToName;
+
+        for (const std::string& name : pass_names)
+        {
+            hashToName.insert_or_assign(rhi::HashGpuTimerName(name), name);
+        }
+
+        std::vector<double> topSamples;
+        topSamples.reserve(static_cast<size_t>(measure_frames));
+        std::vector<uint64_t> scopeOrder;
+        foundation::DenseHashMap<uint64_t, std::vector<double>> scopeSamples;
+
+        uint64_t lastSubmission = 0u;
+        bool haveSubmission = false;
+        const int32_t maxTicks = measure_frames + 32;
+
+        for (int32_t tick = 0;
+             tick < maxTicks && static_cast<int32_t>(topSamples.size()) < measure_frames;
+             ++tick)
+        {
+            (void)graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
+
+            if (!TickUntilAllRan(graph, resources, pass_count))
+            {
+                return std::nullopt;
+            }
+
+            const std::optional<rhi::GpuTimingBlock> block = graph.LatestTimings();
+
+            if (!block.has_value() || (haveSubmission && block->Submission == lastSubmission))
+            {
+                continue;
+            }
+
+            haveSubmission = true;
+            lastSubmission = block->Submission;
+            topSamples.push_back(block->TopLevelNanoseconds * 1.0e-6);
+
+            for (const rhi::GpuTiming& scope : block->Timings)
+            {
+                auto it = scopeSamples.find(scope.Hash);
+
+                if (it == scopeSamples.end())
+                {
+                    scopeOrder.push_back(scope.Hash);
+                    std::vector<double> samples;
+                    samples.reserve(static_cast<size_t>(measure_frames));
+                    samples.push_back(scope.Nanoseconds * 1.0e-6);
+                    scopeSamples.insert_or_assign(scope.Hash, std::move(samples));
+                }
+                else
+                {
+                    it->second.push_back(scope.Nanoseconds * 1.0e-6);
+                }
+            }
+        }
+
+        if (topSamples.empty())
+        {
+            return std::nullopt;
+        }
+
+        TimingSummary summary{};
+        summary.SampleCount = static_cast<int32_t>(topSamples.size());
+        summary.TopLevelMedianMs = ComputeMedian(topSamples);
+        summary.Scopes.reserve(scopeOrder.size());
+
+        for (const uint64_t hash : scopeOrder)
+        {
+            auto nameIt = hashToName.find(hash);
+            const std::string name = (nameIt != hashToName.end())
+                                         ? nameIt->second
+                                         : std::format("0x{:016x}", hash);
+            auto samplesIt = scopeSamples.find(hash);
+            summary.Scopes.push_back(ScopeMedian
+            {
+                .Name = name,
+                .MedianMs = ComputeMedian(samplesIt->second),
+            });
+        }
+
+        return summary;
+    }
+
+    void ImportMeshDrawSceneBuffers(loom::GraphBuilder& builder, const SceneData& scene)
+    {
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_ViewParamsKey,
+            .ByteSize = static_cast<int64_t>(sizeof(MeshDrawViewParams)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_PartsKey,
+            .ByteSize = ClampedBufferBytes(scene.Parts.size(), sizeof(MeshPartRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_LodsKey,
+            .ByteSize = ClampedBufferBytes(scene.Lods.size(), sizeof(MeshLodRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_InstancesKey,
+            .ByteSize = ClampedBufferBytes(scene.Instances.size(), sizeof(InstanceRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_MaterialTableKey,
+            .ByteSize = ClampedBufferBytes(scene.MaterialTable.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_MeshletsHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.MeshletsWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_PositionsHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.PositionsWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_MeshletVerticesHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.MeshletVerticesWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_MeshletTrianglesHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.MeshletTrianglesWords.size(), sizeof(uint32_t)),
+        });
+    }
+
+    void DeclareFrameBuffer(loom::GraphBuilder& builder,
+                            loom::ResourceKey<loom::Buffer> key,
+                            uint64_t bytes)
+    {
+        builder.Declare(loom::BufferDeclaration
+        {
+            .Key = key,
+            .Lifetime = loom::ResourceLifetime::Frame,
+            .Size = loom::SizeSource::Bytes(static_cast<int64_t>(bytes)),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
+    }
+
+    void DeclareDepthImage(loom::GraphBuilder& builder, int32_t width, int32_t height)
+    {
+        builder.Declare(loom::ImageDeclaration
+        {
+            .Key = k_DepthKey,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Format = lodestone::TextureFormat::Depth32Float,
+            .Extent = loom::ExtentSource::Fixed(width, height, 1),
+            .Mips = loom::MipSource::One(),
+            .Layers = loom::LayerSource::Fixed(1),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
+    }
+
+    void SupplyMeshDrawSceneBuffers(loom::Graph& graph,
+                                    ResourceContext& resources,
+                                    const SceneData& scene,
+                                    const MeshDrawViewParams& params)
+    {
+        constexpr BufferUsageBits k_Srv =
+            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV |
+            BufferUsageBits::MeshShaderSRV;
+        graph.Supply(k_ViewParamsKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
+        graph.Supply(k_PartsKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts"));
+        graph.Supply(k_LodsKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ scene.Lods }), k_Srv, "Lods"));
+        graph.Supply(k_InstancesKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances"));
+        graph.Supply(
+            k_MaterialTableKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.MaterialTable }), k_Srv, "Materials"));
+        graph.Supply(
+            k_MeshletsHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletsWords }), k_Srv, "Meshlets"));
+        graph.Supply(
+            k_PositionsHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions"));
+        graph.Supply(
+            k_MeshletVerticesHeapKey,
+            UploadBuffer(
+                resources, std::as_bytes(std::span{ scene.MeshletVerticesWords }), k_Srv, "MeshletVerts"));
+        graph.Supply(
+            k_MeshletTrianglesHeapKey,
+            UploadBuffer(
+                resources, std::as_bytes(std::span{ scene.MeshletTrianglesWords }), k_Srv, "MeshletTris"));
+    }
+
+    void DestroyMeshDrawSceneBuffers(loom::Graph& graph, ResourceContext& resources)
+    {
+        std::array<GraphicsResource, 9> ownedImports
+        {
+            graph.BufferOf(k_ViewParamsKey),
+            graph.BufferOf(k_PartsKey),
+            graph.BufferOf(k_LodsKey),
+            graph.BufferOf(k_InstancesKey),
+            graph.BufferOf(k_MaterialTableKey),
+            graph.BufferOf(k_MeshletsHeapKey),
+            graph.BufferOf(k_PositionsHeapKey),
+            graph.BufferOf(k_MeshletVerticesHeapKey),
+            graph.BufferOf(k_MeshletTrianglesHeapKey),
+        };
+
+        for (GraphicsResource& res : ownedImports)
+        {
+            DestroyBuffer(resources, res);
+        }
+    }
+
+    void AddMeshDrawComputePasses(loom::SequenceBuilder& seq,
+                                  int32_t inst_groups_x,
+                                  int32_t inst_groups_y,
+                                  std::span<const loom::PassKey, 5> pass_keys)
+    {
+        const auto buildClear = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("MeshDrawKernels", "ClearCountersCS");
+            pass.Bind("Counters", k_CountersKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("DispatchArgs", k_DispatchArgsKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(32, 1, 1);
+        };
+        seq.AddDispatch(pass_keys[0], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildClear);
+
+        const auto buildPass1 = [inst_groups_x, inst_groups_y](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("MeshDrawKernels", "CullInstancesCS");
+            pass.Bind("ViewParams", k_ViewParamsKey);
+            pass.Bind("Parts", k_PartsKey);
+            pass.Bind("Lods", k_LodsKey);
+            pass.Bind("Instances", k_InstancesKey);
+            pass.Bind("Counters", k_CountersKey);
+            pass.Bind("Chunks", k_ChunksKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(inst_groups_x * 64, inst_groups_y, 1);
+        };
+        seq.AddDispatch(pass_keys[1], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPass1);
+
+        const auto buildPrep = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("MeshDrawKernels", "PrepMeshletArgsCS");
+            pass.Bind("ViewParams", k_ViewParamsKey);
+            pass.Bind("Counters", k_CountersKey);
+            pass.Bind("DispatchArgs", k_DispatchArgsKey);
+            pass.DispatchThreads(1, 1, 1);
+        };
+        seq.AddDispatch(pass_keys[2], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPrep);
+
+        const auto buildPass2 = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("MeshDrawKernels", "CullMeshletsCS");
+            pass.Bind("ViewParams", k_ViewParamsKey);
+            pass.Bind("Instances", k_InstancesKey);
+            pass.Bind("MaterialTable", k_MaterialTableKey);
+            pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
+            pass.Bind("Counters", k_CountersKey);
+            pass.Bind("Chunks", k_ChunksKey);
+            pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchIndirect(k_DispatchArgsKey, 0);
+        };
+        seq.AddDispatch(pass_keys[3], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPass2);
+
+        const auto buildPass3 = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("MeshDrawKernels", "BuildDrawArgsCS");
+            pass.Bind("ViewParams", k_ViewParamsKey);
+            pass.Bind("Counters", k_CountersKey);
+            pass.Bind("DispatchArgs", k_DispatchArgsKey);
+            pass.Bind("DrawArgs", k_DrawArgsKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(1, 1, 1);
+        };
+        seq.AddDispatch(pass_keys[4], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPass3);
+    }
+
+    std::vector<DrawGroup> BuildDrawGroups(const IndexedDrawList& draw_list,
+                                           std::vector<IndexedDrawParams>& out_flat_params)
+    {
+        out_flat_params.clear();
+        out_flat_params.reserve(draw_list.Entries.size());
+        std::vector<DrawGroup> groups;
+
+        for (uint32_t i = 0u; i < static_cast<uint32_t>(draw_list.Entries.size()); ++i)
+        {
+            const IndexedDrawEntry& entry = draw_list.Entries[i];
+            out_flat_params.push_back(entry.Params);
+
+            if (!groups.empty() &&
+                groups.back().PartIndex == entry.Params.PartIndex &&
+                groups.back().LodIndex == entry.LodIndex &&
+                groups.back().Cull == entry.Cull)
+            {
+                ++groups.back().InstanceCount;
+            }
+            else
+            {
+                groups.push_back(DrawGroup
+                {
+                    .PartIndex = entry.Params.PartIndex,
+                    .LodIndex = entry.LodIndex,
+                    .FirstInstance = i,
+                    .InstanceCount = 1u,
+                    .Cull = entry.Cull,
+                });
+            }
+        }
+
+        return groups;
+    }
+
     MeshletRunOutput RunMeshletsGraph(HeadlessBoot& boot,
                                       const SceneData& scene,
                                       const MeshDrawViewParams& params,
                                       uint32_t max_chunks,
                                       uint32_t max_visible,
                                       uint32_t max_indices,
-                                      bool copy_compute_outputs,
-                                      bool copy_depth,
-                                      bool enable_timestamps)
+                                      const RunOptions& options)
     {
         MeshletRunOutput out{};
         ResourceContext& resources = boot.Gpu.Resources();
@@ -1546,37 +2349,39 @@ namespace
         const bootstrap::DeviceFilter filter = boot.Device.Filter();
 
         const uint64_t countersBytes = k_CounterWordCount * sizeof(uint32_t);
-        const uint64_t chunksBytes = std::max<uint64_t>(16u, static_cast<uint64_t>(max_chunks) * sizeof(ChunkRecord));
+        const uint64_t chunksBytes =
+            std::max<uint64_t>(16u, static_cast<uint64_t>(max_chunks) * sizeof(ChunkRecord));
         const uint64_t visibleBytes =
             std::max<uint64_t>(16u, static_cast<uint64_t>(max_visible) * sizeof(VisibleMeshletRecord));
         const uint64_t dispatchArgsBytes = k_DispatchArgWordCount * sizeof(uint32_t);
         const uint64_t drawArgsBytes = k_DrawArgWordCount * sizeof(uint32_t);
-        const uint64_t indicesBytes = std::max<uint64_t>(4u, static_cast<uint64_t>(max_indices) * sizeof(uint32_t));
-        const uint64_t depthBytes = static_cast<uint64_t>(k_DepthSize) * k_DepthSize * sizeof(float);
+        const uint64_t indicesBytes =
+            std::max<uint64_t>(4u, static_cast<uint64_t>(max_indices) * sizeof(uint32_t));
+        const uint64_t depthBytes = static_cast<uint64_t>(options.DepthWidth) *
+                                    static_cast<uint64_t>(options.DepthHeight) * sizeof(float);
 
-        const uint64_t readbackTotal = (copy_compute_outputs ? (countersBytes + dispatchArgsBytes + drawArgsBytes + visibleBytes + indicesBytes) : 0u) +
-                                       (copy_depth ? depthBytes : 0u);
+        uint64_t readbackTotal = options.CopyDepth ? depthBytes : 0u;
 
-        GraphicsResource readback{};
-
-        if (readbackTotal > 0u)
+        if (options.ComputeReadback == ComputeReadbackMode::CountersOnly)
         {
-            BufferCreateInfo rbInfo{};
-            rbInfo.Domain = ResourceDomain::GPUToCPU;
-            rbInfo.Usage = BufferUsageBits::TransferDestination;
-            rbInfo.Size = readbackTotal;
-            rbInfo.Name = "MeshletsReadback";
-            auto rbReply = resources.CreateBuffer(rbInfo, {});
-
-            if (resources.Wait(rbReply, k_TimeoutNs) != rhi::FutureState::Complete)
-            {
-                out.ValidationOrSinkErrors = 1u;
-                return out;
-            }
-
-            readback = rbReply.Get();
+            readbackTotal += countersBytes;
+        }
+        else if (options.ComputeReadback == ComputeReadbackMode::Full)
+        {
+            readbackTotal +=
+                countersBytes + dispatchArgsBytes + drawArgsBytes + visibleBytes + indicesBytes;
         }
 
+        const std::optional<GraphicsResource> readbackOpt =
+            CreateReadbackBuffer(resources, readbackTotal, "MeshletsReadback");
+
+        if (!readbackOpt.has_value())
+        {
+            out.ValidationOrSinkErrors = 1u;
+            return out;
+        }
+
+        GraphicsResource readback = *readbackOpt;
         CopyRequest copy
         {
             .Readback = readback,
@@ -1586,8 +2391,10 @@ namespace
             .VisibleBytes = visibleBytes,
             .IndicesBytes = indicesBytes,
             .DepthBytes = depthBytes,
-            .CopyComputeOutputs = copy_compute_outputs,
-            .CopyDepth = copy_depth,
+            .DepthWidth = options.DepthWidth,
+            .DepthHeight = options.DepthHeight,
+            .ComputeReadback = options.ComputeReadback,
+            .CopyDepth = options.CopyDepth,
             .CountersKey = k_CountersKey,
             .DispatchArgsKey = k_DispatchArgsKey,
             .DrawArgsKey = k_DrawArgsKey,
@@ -1597,119 +2404,68 @@ namespace
         };
 
         loom::GraphBuilder builder{ "MeshletDraw.Graph", "MeshletDraw.Shaders" };
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_ViewParamsKey, .ByteSize = sizeof(MeshDrawViewParams) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PartsKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Parts) * static_cast<int64_t>(sizeof(MeshPartRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_LodsKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Lods) * static_cast<int64_t>(sizeof(MeshLodRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_InstancesKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Instances) * static_cast<int64_t>(sizeof(InstanceRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MaterialTableKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MaterialTable) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletsHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletsWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PositionsHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.PositionsWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletVerticesHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletVerticesWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletTrianglesHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletTrianglesWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-
-        auto declareBuf = [&builder](loom::ResourceKey<loom::Buffer> key, uint64_t bytes)
-        {
-            builder.Declare(loom::BufferDeclaration
-            {
-                .Key = key,
-                .Lifetime = loom::ResourceLifetime::Frame,
-                .Size = loom::SizeSource::Bytes(static_cast<int64_t>(bytes)),
-                .Cpu = loom::CpuAccess::None,
-                .HistoryDepth = 0,
-                .NoHistoryAction = loom::OnNoHistory::Invalid,
-            });
-        };
-
-        declareBuf(k_CountersKey, countersBytes);
-        declareBuf(k_ChunksKey, chunksBytes);
-        declareBuf(k_VisibleMeshletsKey, visibleBytes);
-        declareBuf(k_DispatchArgsKey, dispatchArgsBytes);
-        declareBuf(k_DrawArgsKey, drawArgsBytes);
-        declareBuf(k_IndicesKey, indicesBytes);
-
-        builder.Declare(loom::ImageDeclaration
-        {
-            .Key = k_DepthKey,
-            .Lifetime = loom::ResourceLifetime::Persistent,
-            .Format = lodestone::TextureFormat::Depth32Float,
-            .Extent = loom::ExtentSource::Fixed(k_DepthSize, k_DepthSize, 1),
-            .Mips = loom::MipSource::One(),
-            .Layers = loom::LayerSource::Fixed(1),
-            .Cpu = loom::CpuAccess::None,
-            .HistoryDepth = 0,
-            .NoHistoryAction = loom::OnNoHistory::Invalid,
-        });
+        ImportMeshDrawSceneBuffers(builder, scene);
+        DeclareFrameBuffer(builder, k_CountersKey, countersBytes);
+        DeclareFrameBuffer(builder, k_ChunksKey, chunksBytes);
+        DeclareFrameBuffer(builder, k_VisibleMeshletsKey, visibleBytes);
+        DeclareFrameBuffer(builder, k_DispatchArgsKey, dispatchArgsBytes);
+        DeclareFrameBuffer(builder, k_DrawArgsKey, drawArgsBytes);
+        DeclareFrameBuffer(builder, k_IndicesKey, indicesBytes);
+        DeclareDepthImage(builder, options.DepthWidth, options.DepthHeight);
 
         const int32_t instanceGroups =
             std::max(1, (static_cast<int32_t>(scene.Instances.size()) + 63) / 64);
         const int32_t instGroupsX = std::min(instanceGroups, static_cast<int32_t>(k_MaxDispatchX));
-        const int32_t instGroupsY = (instanceGroups + static_cast<int32_t>(k_MaxDispatchX) - 1) / static_cast<int32_t>(k_MaxDispatchX);
+        const int32_t instGroupsY =
+            (instanceGroups + static_cast<int32_t>(k_MaxDispatchX) - 1) /
+            static_cast<int32_t>(k_MaxDispatchX);
 
-        constexpr loom::PassKey k_ClearPass{ "MeshDraw.Clear" };
-        constexpr loom::PassKey k_Pass1{ "MeshDraw.Pass1Instances" };
-        constexpr loom::PassKey k_PrepArgs{ "MeshDraw.PrepPass2Args" };
-        constexpr loom::PassKey k_Pass2{ "MeshDraw.Pass2Meshlets" };
-        constexpr loom::PassKey k_Pass3{ "MeshDraw.Pass3Arguments" };
+        static constexpr std::array<loom::PassKey, 5> k_ComputeKeys
+        {
+            loom::PassKey{ "MeshDraw.Clear" },
+            loom::PassKey{ "MeshDraw.Pass1Instances" },
+            loom::PassKey{ "MeshDraw.PrepPass2Args" },
+            loom::PassKey{ "MeshDraw.Pass2Meshlets" },
+            loom::PassKey{ "MeshDraw.Pass3Arguments" },
+        };
         constexpr loom::PassKey k_Pass4{ "MeshDraw.Pass4Indices" };
         constexpr loom::PassKey k_ReadPass{ "MeshDraw.Readback" };
+        static constexpr std::array<loom::PassKey, k_BinCount> k_BinPassKeys
+        {
+            loom::PassKey{ "MeshDraw.Bin0" },  loom::PassKey{ "MeshDraw.Bin1" },
+            loom::PassKey{ "MeshDraw.Bin2" },  loom::PassKey{ "MeshDraw.Bin3" },
+            loom::PassKey{ "MeshDraw.Bin4" },  loom::PassKey{ "MeshDraw.Bin5" },
+            loom::PassKey{ "MeshDraw.Bin6" },  loom::PassKey{ "MeshDraw.Bin7" },
+            loom::PassKey{ "MeshDraw.Bin8" },  loom::PassKey{ "MeshDraw.Bin9" },
+            loom::PassKey{ "MeshDraw.Bin10" }, loom::PassKey{ "MeshDraw.Bin11" },
+        };
 
-        const int32_t totalPasses = 6 + static_cast<int32_t>(k_BinCount) + ((readbackTotal > 0u) ? 1 : 0);
+        std::vector<std::string> passNames;
+
+        for (const loom::PassKey& key : k_ComputeKeys)
+        {
+            passNames.emplace_back(key.Name);
+        }
+
+        passNames.emplace_back(k_Pass4.Name);
+
+        for (const loom::PassKey& binKey : k_BinPassKeys)
+        {
+            passNames.emplace_back(binKey.Name);
+        }
+
+        if (readbackTotal > 0u)
+        {
+            passNames.emplace_back(k_ReadPass.Name);
+        }
+
+        const int32_t totalPasses = static_cast<int32_t>(passNames.size());
 
         const auto steps = [&](loom::SequenceBuilder& seq)
         {
-            seq.AddDispatch(k_ClearPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "ClearCountersCS");
-                pass.Bind("Counters", k_CountersKey, loom::AccessModifier::WriteOnly);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(32, 1, 1);
-            });
+            AddMeshDrawComputePasses(seq, instGroupsX, instGroupsY, k_ComputeKeys);
 
-            seq.AddDispatch(k_Pass1, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [instGroupsX, instGroupsY](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "CullInstancesCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Parts", k_PartsKey);
-                pass.Bind("Lods", k_LodsKey);
-                pass.Bind("Instances", k_InstancesKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("Chunks", k_ChunksKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(instGroupsX * 64, instGroupsY, 1);
-            });
-
-            seq.AddDispatch(k_PrepArgs, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "PrepMeshletArgsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey);
-                pass.DispatchThreads(1, 1, 1);
-            });
-
-            seq.AddDispatch(k_Pass2, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "CullMeshletsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Instances", k_InstancesKey);
-                pass.Bind("MaterialTable", k_MaterialTableKey);
-                pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("Chunks", k_ChunksKey);
-                pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchIndirect(k_DispatchArgsKey, 0);
-            });
-
-            seq.AddDispatch(k_Pass3, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "BuildDrawArgsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey);
-                pass.Bind("DrawArgs", k_DrawArgsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(1, 1, 1);
-            });
-
-            seq.AddDispatch(k_Pass4, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
+            const auto buildPass4 = [](loom::DispatchBuilder& pass)
             {
                 pass.Shader("MeshDrawKernels", "WriteIndicesCS");
                 pass.Bind("ViewParams", k_ViewParamsKey);
@@ -1721,24 +2477,15 @@ namespace
                 pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey);
                 pass.Bind("Indices", k_IndicesKey, loom::AccessModifier::WriteOnly);
                 pass.DispatchIndirect(k_DispatchArgsKey, 12);
-            });
-
-            static constexpr std::array<loom::PassKey, k_BinCount> k_BinPassKeys
-            {
-                loom::PassKey{ "MeshDraw.Bin0" }, loom::PassKey{ "MeshDraw.Bin1" },
-                loom::PassKey{ "MeshDraw.Bin2" }, loom::PassKey{ "MeshDraw.Bin3" },
-                loom::PassKey{ "MeshDraw.Bin4" }, loom::PassKey{ "MeshDraw.Bin5" },
-                loom::PassKey{ "MeshDraw.Bin6" }, loom::PassKey{ "MeshDraw.Bin7" },
-                loom::PassKey{ "MeshDraw.Bin8" }, loom::PassKey{ "MeshDraw.Bin9" },
-                loom::PassKey{ "MeshDraw.Bin10" }, loom::PassKey{ "MeshDraw.Bin11" },
             };
+            seq.AddDispatch(k_Pass4, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPass4);
 
             for (uint32_t bin = 0u; bin < k_BinCount; ++bin)
             {
                 const bool twoSided = (bin & 1u) != 0u;
                 const bool firstBin = (bin == 0u);
-                const loom::PassKey binKey = k_BinPassKeys[bin];
-                seq.AddDraw(binKey, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [bin, twoSided, firstBin](loom::DrawBuilder& pass)
+                const int64_t argOffset = static_cast<int64_t>(bin) * 20;
+                const auto buildBin = [argOffset, twoSided, firstBin](loom::DrawBuilder& pass)
                 {
                     pass.Shaders("MeshDrawRaster", "MeshletDepthVS", "");
                     pass.Bind("ViewParams", k_ViewParamsKey);
@@ -1759,30 +2506,40 @@ namespace
                                loom::CompareOp::GreaterOrEqual,
                                loom::DepthWrite::Enabled);
                     pass.IndexBuffer(k_IndicesKey, loom::IndexType::UInt32);
-                    pass.DrawIndirect(k_DrawArgsKey, static_cast<int64_t>(bin * 20u));
-                });
+                    pass.DrawIndirect(k_DrawArgsKey, argOffset);
+                };
+                seq.AddDraw(
+                    k_BinPassKeys[bin], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildBin);
             }
 
             if (readbackTotal > 0u)
             {
-                seq.AddRecord(k_ReadPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [&copy, copy_compute_outputs, copy_depth](loom::RecordBuilder& pass)
+                const auto buildRead = [&copy, &options](loom::RecordBuilder& pass)
                 {
-                    if (copy_compute_outputs)
+                    if (options.ComputeReadback == ComputeReadbackMode::CountersOnly)
+                    {
+                        pass.Uses(k_CountersKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
+                    }
+                    else if (options.ComputeReadback == ComputeReadbackMode::Full)
                     {
                         pass.Uses(k_CountersKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
                         pass.Uses(k_DispatchArgsKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
                         pass.Uses(k_DrawArgsKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
-                        pass.Uses(k_VisibleMeshletsKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
+                        pass.Uses(k_VisibleMeshletsKey,
+                                  loom::ResourceAccess::Read,
+                                  loom::BufferUse::TransferSource);
                         pass.Uses(k_IndicesKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
                     }
 
-                    if (copy_depth)
+                    if (options.CopyDepth)
                     {
                         pass.Uses(k_DepthKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
                     }
 
-                    pass.Record(Delegate<void(loom::RecordContext&)>::Create<CopyRequest, &CopyRequest::Record>(&copy));
-                });
+                    pass.Record(
+                        Delegate<void(loom::RecordContext&)>::Create<CopyRequest, &CopyRequest::Record>(&copy));
+                };
+                seq.AddRecord(k_ReadPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildRead);
             }
         };
 
@@ -1815,13 +2572,12 @@ namespace
             .Resources = resources,
             .Device = device,
             .FrameSlots = k_FrameSlots,
-            .Timestamps = enable_timestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
+            .Timestamps = options.EnableTimestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
             .Aliasing = loom::MemoryAliasing::On,
             .Sink = sink,
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
         };
-
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
 
         if (!realized.has_value())
@@ -1832,59 +2588,33 @@ namespace
             return out;
         }
 
-        constexpr BufferUsageBits k_Srv =
-            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV | BufferUsageBits::MeshShaderSRV;
         std::unique_ptr<loom::Graph> graph = std::move(*realized);
-        graph->Supply(k_ViewParamsKey, UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
-        graph->Supply(k_PartsKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts"));
-        graph->Supply(k_LodsKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Lods }), k_Srv, "Lods"));
-        graph->Supply(k_InstancesKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances"));
-        graph->Supply(k_MaterialTableKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MaterialTable }), k_Srv, "Materials"));
-        graph->Supply(k_MeshletsHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletsWords }), k_Srv, "Meshlets"));
-        graph->Supply(k_PositionsHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions"));
-        graph->Supply(k_MeshletVerticesHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletVerticesWords }), k_Srv, "MeshletVerts"));
-        graph->Supply(k_MeshletTrianglesHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletTrianglesWords }), k_Srv, "MeshletTris"));
+        SupplyMeshDrawSceneBuffers(*graph, resources, scene, params);
 
         while (!graph->Ready())
         {
             std::this_thread::yield();
         }
 
-        const bool ran = TickUntilAllRan(*graph, resources, totalPasses);
+        bool ran = false;
 
-        if (enable_timestamps && ran)
+        if (options.EnableTimestamps)
         {
-            for (int32_t f = 0; f < 4; ++f)
-            {
-                (void)graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
-                (void)TickUntilAllRan(*graph, resources, totalPasses);
-                out.Timings = graph->LatestTimings();
-
-                if (out.Timings.has_value())
-                {
-                    break;
-                }
-            }
+            out.Timings = CollectTimings(*graph,
+                                         resources,
+                                         totalPasses,
+                                         options.WarmupFrames,
+                                         options.MeasureFrames,
+                                         passNames);
+            ran = out.Timings.has_value();
+        }
+        else
+        {
+            ran = TickUntilAllRan(*graph, resources, totalPasses);
         }
 
-        std::array<GraphicsResource, 9> ownedImports
-        {
-            graph->BufferOf(k_ViewParamsKey),
-            graph->BufferOf(k_PartsKey),
-            graph->BufferOf(k_LodsKey),
-            graph->BufferOf(k_InstancesKey),
-            graph->BufferOf(k_MaterialTableKey),
-            graph->BufferOf(k_MeshletsHeapKey),
-            graph->BufferOf(k_PositionsHeapKey),
-            graph->BufferOf(k_MeshletVerticesHeapKey),
-            graph->BufferOf(k_MeshletTrianglesHeapKey),
-        };
+        DestroyMeshDrawSceneBuffers(*graph, resources);
         graph.reset();
-
-        for (GraphicsResource& res : ownedImports)
-        {
-            DestroyBuffer(resources, res);
-        }
         out.ValidationOrSinkErrors = static_cast<uint32_t>(sink.ErrorCount());
 
         if (!ran || out.ValidationOrSinkErrors != 0u)
@@ -1908,7 +2638,12 @@ namespace
             const std::byte* base = static_cast<const std::byte*>(mapReply.Get());
             size_t cursor = 0u;
 
-            if (copy_compute_outputs)
+            if (options.ComputeReadback == ComputeReadbackMode::CountersOnly)
+            {
+                std::memcpy(out.Counters.data(), base + cursor, countersBytes);
+                cursor += static_cast<size_t>(countersBytes);
+            }
+            else if (options.ComputeReadback == ComputeReadbackMode::Full)
             {
                 std::memcpy(out.Counters.data(), base + cursor, countersBytes);
                 cursor += static_cast<size_t>(countersBytes);
@@ -1916,19 +2651,18 @@ namespace
                 cursor += static_cast<size_t>(dispatchArgsBytes);
                 std::memcpy(out.DrawArgs.data(), base + cursor, drawArgsBytes);
                 cursor += static_cast<size_t>(drawArgsBytes);
-
                 out.VisibleMeshlets.resize(max_visible);
                 std::memcpy(out.VisibleMeshlets.data(), base + cursor, visibleBytes);
                 cursor += static_cast<size_t>(visibleBytes);
-
                 out.Indices.resize(max_indices);
                 std::memcpy(out.Indices.data(), base + cursor, indicesBytes);
                 cursor += static_cast<size_t>(indicesBytes);
             }
 
-            if (copy_depth)
+            if (options.CopyDepth)
             {
-                out.DepthPixels.resize(static_cast<size_t>(k_DepthSize) * k_DepthSize);
+                out.DepthPixels.resize(static_cast<size_t>(options.DepthWidth) *
+                                       static_cast<size_t>(options.DepthHeight));
                 std::memcpy(out.DepthPixels.data(), base + cursor, depthBytes);
             }
 
@@ -1944,116 +2678,99 @@ namespace
     IndexedRunOutput RunIndexedGraph(HeadlessBoot& boot,
                                      const SceneData& scene,
                                      const MeshDrawViewParams& params,
-                                     std::span<const IndexedDrawParams> draw_list,
-                                     bool enable_timestamps)
+                                     const IndexedDrawList& draw_list,
+                                     const RunOptions& options)
     {
         IndexedRunOutput out{};
         ResourceContext& resources = boot.Gpu.Resources();
         const rhi::Device& device = *boot.Device.Rhi().GetDevice();
         const bootstrap::DeviceFilter filter = boot.Device.Filter();
 
-        const uint64_t depthBytes = static_cast<uint64_t>(k_DepthSize) * k_DepthSize * sizeof(float);
-        BufferCreateInfo rbInfo{};
-        rbInfo.Domain = ResourceDomain::GPUToCPU;
-        rbInfo.Usage = BufferUsageBits::TransferDestination;
-        rbInfo.Size = depthBytes;
-        rbInfo.Name = "IndexedReadback";
-        auto rbReply = resources.CreateBuffer(rbInfo, {});
+        const uint64_t depthBytes = static_cast<uint64_t>(options.DepthWidth) *
+                                    static_cast<uint64_t>(options.DepthHeight) * sizeof(float);
+        const std::optional<GraphicsResource> readbackOpt =
+            CreateReadbackBuffer(resources, options.CopyDepth ? depthBytes : 0u, "IndexedReadback");
 
-        if (resources.Wait(rbReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        if (!readbackOpt.has_value())
         {
             out.ValidationOrSinkErrors = 1u;
             return out;
         }
 
-        GraphicsResource readback = rbReply.Get();
-
+        GraphicsResource readback = *readbackOpt;
         CopyRequest copy
         {
             .Readback = readback,
             .DepthBytes = depthBytes,
-            .CopyComputeOutputs = false,
-            .CopyDepth = true,
+            .DepthWidth = options.DepthWidth,
+            .DepthHeight = options.DepthHeight,
+            .ComputeReadback = ComputeReadbackMode::None,
+            .CopyDepth = options.CopyDepth,
             .DepthKey = k_DepthKey,
         };
 
+        std::vector<IndexedDrawParams> flatParams;
+        const std::vector<DrawGroup> groups = BuildDrawGroups(draw_list, flatParams);
+
         loom::GraphBuilder builder{ "IndexedDraw.Graph", "IndexedDraw.Shaders" };
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_ViewParamsKey, .ByteSize = sizeof(MeshDrawViewParams) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PartsKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Parts) * static_cast<int64_t>(sizeof(MeshPartRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_InstancesKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Instances) * static_cast<int64_t>(sizeof(InstanceRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PositionsHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.PositionsWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_StaticIndices16Key, .ByteSize = std::max<int64_t>(16, std::ssize(scene.StaticIndices16) * static_cast<int64_t>(sizeof(uint16_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_IndexedParamsKey, .ByteSize = std::max<int64_t>(16, std::ssize(draw_list) * static_cast<int64_t>(sizeof(IndexedDrawParams))) });
-
-        builder.Declare(loom::ImageDeclaration
+        builder.Import(loom::BufferImportDeclaration
         {
-            .Key = k_DepthKey,
-            .Lifetime = loom::ResourceLifetime::Persistent,
-            .Format = lodestone::TextureFormat::Depth32Float,
-            .Extent = loom::ExtentSource::Fixed(k_DepthSize, k_DepthSize, 1),
-            .Mips = loom::MipSource::One(),
-            .Layers = loom::LayerSource::Fixed(1),
-            .Cpu = loom::CpuAccess::None,
-            .HistoryDepth = 0,
-            .NoHistoryAction = loom::OnNoHistory::Invalid,
+            .Key = k_ViewParamsKey,
+            .ByteSize = static_cast<int64_t>(sizeof(MeshDrawViewParams)),
         });
-
-        // Group consecutive draws sharing (part, lod, cull) into one instanced DrawIndexed pass.
-        struct DrawGroup
+        builder.Import(loom::BufferImportDeclaration
         {
-            uint32_t PartIndex{ 0u };
-            uint32_t LodIndex{ 0u };
-            uint32_t FirstInstance{ 0u };
-            uint32_t InstanceCount{ 0u };
-            loom::CullMode Cull{ loom::CullMode::Back };
-        };
-
-        std::vector<DrawGroup> groups;
-
-        for (uint32_t i = 0u; i < static_cast<uint32_t>(draw_list.size()); ++i)
+            .Key = k_PartsKey,
+            .ByteSize = ClampedBufferBytes(scene.Parts.size(), sizeof(MeshPartRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
         {
-            const IndexedDrawParams& d = draw_list[i];
-            const InstanceRecord& inst = scene.Instances[d.InstanceIndex];
-            const MeshPartRecord& part = scene.Parts[d.PartIndex];
-            const uint32_t matEntry = scene.MaterialTable[inst.FirstMaterial + (d.PartIndex - inst.FirstPart)];
-            const bool twoSided = IsTwoSided(matEntry);
-            const bool mirrored = Determinant3x3(inst) < 0.0f;
-            const loom::CullMode cull = twoSided ? loom::CullMode::None
-                                                 : (mirrored ? loom::CullMode::Front : loom::CullMode::Back);
+            .Key = k_InstancesKey,
+            .ByteSize = ClampedBufferBytes(scene.Instances.size(), sizeof(InstanceRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_PositionsHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.PositionsWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_StaticIndices16Key,
+            .ByteSize = ClampedBufferBytes(scene.StaticIndices16.size(), sizeof(uint16_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_StaticIndices32Key,
+            .ByteSize = ClampedBufferBytes(scene.StaticIndices32.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_IndexedParamsKey,
+            .ByteSize = ClampedBufferBytes(flatParams.size(), sizeof(IndexedDrawParams)),
+        });
+        DeclareDepthImage(builder, options.DepthWidth, options.DepthHeight);
 
-            const uint32_t chosenLod = ((params.Flags & k_ViewFlagForceLod) != 0u)
-                                           ? std::min(params.ForcedLod, part.LodCount - 1u)
-                                           : 0u;
-
-            if (!groups.empty() &&
-                groups.back().PartIndex == d.PartIndex &&
-                groups.back().LodIndex == chosenLod &&
-                groups.back().Cull == cull)
-            {
-                ++groups.back().InstanceCount;
-            }
-            else
-            {
-                groups.push_back(DrawGroup
-                {
-                    .PartIndex = d.PartIndex,
-                    .LodIndex = chosenLod,
-                    .FirstInstance = i,
-                    .InstanceCount = 1u,
-                    .Cull = cull,
-                });
-            }
-        }
-
-        std::vector<std::string> groupNames;
-        groupNames.reserve(groups.size());
+        std::vector<std::string> passNames;
+        passNames.reserve(groups.size() + (options.CopyDepth ? 1u : 0u));
 
         for (size_t i = 0u; i < groups.size(); ++i)
         {
-            groupNames.push_back(std::format("Indexed.G{}", i));
+            passNames.push_back(std::format("Indexed.G{}", i));
         }
 
-        const int32_t totalPasses = static_cast<int32_t>(groups.size()) + 1;
+        if (options.CopyDepth)
+        {
+            passNames.emplace_back("Indexed.Readback");
+        }
+
+        const int32_t totalPasses = static_cast<int32_t>(passNames.size());
+
+        if (totalPasses == 0)
+        {
+            DestroyBuffer(resources, readback);
+            out.Ok = true;
+            return out;
+        }
 
         const auto steps = [&](loom::SequenceBuilder& seq)
         {
@@ -2063,9 +2780,10 @@ namespace
                 const MeshPartRecord& part = scene.Parts[g.PartIndex];
                 const MeshLodRecord& lod = scene.Lods[part.FirstLod + g.LodIndex];
                 const bool first = (i == 0u);
-                const loom::PassKey key = loom::PassKey::FromName(builder, groupNames[i]);
+                const bool index32Bit = (part.Flags & k_PartFlagIndex32Bit) != 0u;
+                const loom::PassKey key = loom::PassKey::FromName(builder, passNames[i]);
 
-                seq.AddDraw(key, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [g, part, lod, first](loom::DrawBuilder& pass)
+                const auto buildDraw = [g, part, lod, first, index32Bit](loom::DrawBuilder& pass)
                 {
                     pass.Shaders("MeshDrawRaster", "IndexedDepthVS", "");
                     pass.Bind("ViewParams", k_ViewParamsKey);
@@ -2083,23 +2801,38 @@ namespace
                                loom::AttachmentStore::Store,
                                loom::CompareOp::GreaterOrEqual,
                                loom::DepthWrite::Enabled);
-                    pass.IndexBuffer(k_StaticIndices16Key, loom::IndexType::UInt16);
+
+                    if (index32Bit)
+                    {
+                        pass.IndexBuffer(k_StaticIndices32Key, loom::IndexType::UInt32);
+                    }
+                    else
+                    {
+                        pass.IndexBuffer(k_StaticIndices16Key, loom::IndexType::UInt16);
+                    }
+
                     pass.DrawIndexed(static_cast<int32_t>(lod.IndexCount),
                                      static_cast<int32_t>(g.InstanceCount),
                                      static_cast<int32_t>(part.IndexBase + lod.FirstIndex),
                                      0,
                                      static_cast<int32_t>(g.FirstInstance));
-                });
+                };
+                seq.AddDraw(key, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildDraw);
             }
 
-            seq.AddRecord(loom::PassKey{ "Indexed.Readback" },
-                          loom::RunPolicy::EveryFrame,
-                          loom::QueueAffinity::Graphics,
-                          [&copy](loom::RecordBuilder& pass)
-                          {
-                              pass.Uses(k_DepthKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
-                              pass.Record(Delegate<void(loom::RecordContext&)>::Create<CopyRequest, &CopyRequest::Record>(&copy));
-                          });
+            if (options.CopyDepth)
+            {
+                const auto buildRead = [&copy](loom::RecordBuilder& pass)
+                {
+                    pass.Uses(k_DepthKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+                    pass.Record(
+                        Delegate<void(loom::RecordContext&)>::Create<CopyRequest, &CopyRequest::Record>(&copy));
+                };
+                seq.AddRecord(loom::PassKey{ "Indexed.Readback" },
+                              loom::RunPolicy::EveryFrame,
+                              loom::QueueAffinity::Graphics,
+                              buildRead);
+            }
         };
 
         builder.AddSequence(k_StepsKey, steps);
@@ -2115,7 +2848,6 @@ namespace
             .Capabilities = filter.Capabilities,
             .ForcedPaths = {},
         };
-
         std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
 
         if (!compiled.has_value())
@@ -2131,13 +2863,12 @@ namespace
             .Resources = resources,
             .Device = device,
             .FrameSlots = k_FrameSlots,
-            .Timestamps = enable_timestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
+            .Timestamps = options.EnableTimestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
             .Aliasing = loom::MemoryAliasing::On,
             .Sink = sink,
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
         };
-
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
 
         if (!realized.has_value())
@@ -2148,44 +2879,61 @@ namespace
         }
 
         constexpr BufferUsageBits k_Srv =
-            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV | BufferUsageBits::MeshShaderSRV;
+            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV |
+            BufferUsageBits::MeshShaderSRV;
         std::unique_ptr<loom::Graph> graph = std::move(*realized);
-        graph->Supply(k_ViewParamsKey, UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
-        graph->Supply(k_PartsKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts"));
-        graph->Supply(k_InstancesKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances"));
-        graph->Supply(k_PositionsHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions"));
-        graph->Supply(k_StaticIndices16Key, UploadBuffer(resources, std::as_bytes(std::span{ scene.StaticIndices16 }), BufferUsageBits::IndexInput, "StaticIndices16"));
-        graph->Supply(k_IndexedParamsKey, UploadBuffer(resources, std::as_bytes(draw_list), k_Srv, "IndexedParams"));
+        graph->Supply(k_ViewParamsKey,
+                      UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
+        graph->Supply(k_PartsKey,
+                      UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts"));
+        graph->Supply(k_InstancesKey,
+                      UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances"));
+        graph->Supply(
+            k_PositionsHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions"));
+        graph->Supply(k_StaticIndices16Key,
+                      UploadBuffer(resources,
+                                   std::as_bytes(std::span{ scene.StaticIndices16 }),
+                                   BufferUsageBits::IndexInput,
+                                   "StaticIndices16"));
+        graph->Supply(k_StaticIndices32Key,
+                      UploadBuffer(resources,
+                                   std::as_bytes(std::span{ scene.StaticIndices32 }),
+                                   BufferUsageBits::IndexInput,
+                                   "StaticIndices32"));
+        graph->Supply(k_IndexedParamsKey,
+                      UploadBuffer(resources, std::as_bytes(std::span{ flatParams }), k_Srv, "IndexedParams"));
 
         while (!graph->Ready())
         {
             std::this_thread::yield();
         }
 
-        const bool ran = TickUntilAllRan(*graph, resources, totalPasses);
+        bool ran = false;
 
-        if (enable_timestamps && ran)
+        if (options.EnableTimestamps)
         {
-            for (int32_t f = 0; f < 4; ++f)
-            {
-                (void)graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
-                (void)TickUntilAllRan(*graph, resources, totalPasses);
-                out.Timings = graph->LatestTimings();
-
-                if (out.Timings.has_value())
-                {
-                    break;
-                }
-            }
+            out.Timings = CollectTimings(*graph,
+                                         resources,
+                                         totalPasses,
+                                         options.WarmupFrames,
+                                         options.MeasureFrames,
+                                         passNames);
+            ran = out.Timings.has_value();
+        }
+        else
+        {
+            ran = TickUntilAllRan(*graph, resources, totalPasses);
         }
 
-        std::array<GraphicsResource, 6> ownedImports
+        std::array<GraphicsResource, 7> ownedImports
         {
             graph->BufferOf(k_ViewParamsKey),
             graph->BufferOf(k_PartsKey),
             graph->BufferOf(k_InstancesKey),
             graph->BufferOf(k_PositionsHeapKey),
             graph->BufferOf(k_StaticIndices16Key),
+            graph->BufferOf(k_StaticIndices32Key),
             graph->BufferOf(k_IndexedParamsKey),
         };
         graph.reset();
@@ -2194,6 +2942,7 @@ namespace
         {
             DestroyBuffer(resources, res);
         }
+
         out.ValidationOrSinkErrors = static_cast<uint32_t>(sink.ErrorCount());
 
         if (!ran || out.ValidationOrSinkErrors != 0u)
@@ -2203,18 +2952,26 @@ namespace
             return out;
         }
 
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(readback, depthBytes, 0u);
-
-        if (resources.Wait(mapReply, k_TimeoutNs) == rhi::FutureState::Complete)
+        if (options.CopyDepth)
         {
-            out.DepthPixels.resize(static_cast<size_t>(k_DepthSize) * k_DepthSize);
+            rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(readback, depthBytes, 0u);
+
+            if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
+            {
+                DestroyBuffer(resources, readback);
+                out.ValidationOrSinkErrors = 1u;
+                return out;
+            }
+
+            out.DepthPixels.resize(static_cast<size_t>(options.DepthWidth) *
+                                   static_cast<size_t>(options.DepthHeight));
             std::memcpy(out.DepthPixels.data(), mapReply.Get(), depthBytes);
             [[maybe_unused]] const rhi::FutureState unmapped =
                 resources.Wait(resources.UnmapBuffer(readback, depthBytes, 0u), k_TimeoutNs);
-            out.Ok = true;
         }
 
         DestroyBuffer(resources, readback);
+        out.Ok = true;
         return out;
     }
 
@@ -2223,7 +2980,7 @@ namespace
                                            const MeshDrawViewParams& params,
                                            uint32_t max_chunks,
                                            uint32_t max_visible,
-                                           bool enable_timestamps)
+                                           const RunOptions& options)
     {
         MeshShaderRunOutput out{};
         ResourceContext& resources = boot.Gpu.Resources();
@@ -2231,115 +2988,79 @@ namespace
         const bootstrap::DeviceFilter filter = boot.Device.Filter();
 
         const uint64_t countersBytes = k_CounterWordCount * sizeof(uint32_t);
-        const uint64_t chunksBytes = std::max<uint64_t>(16u, static_cast<uint64_t>(max_chunks) * sizeof(ChunkRecord));
+        const uint64_t chunksBytes =
+            std::max<uint64_t>(16u, static_cast<uint64_t>(max_chunks) * sizeof(ChunkRecord));
         const uint64_t visibleBytes =
             std::max<uint64_t>(16u, static_cast<uint64_t>(max_visible) * sizeof(VisibleMeshletRecord));
         const uint64_t dispatchArgsBytes = k_DispatchArgWordCount * sizeof(uint32_t);
         const uint64_t drawArgsBytes = k_DrawArgWordCount * sizeof(uint32_t);
 
-        loom::GraphBuilder builder{ "MeshShaderDraw.Graph", "MeshShaderDraw.Shaders" };
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_ViewParamsKey, .ByteSize = sizeof(MeshDrawViewParams) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PartsKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Parts) * static_cast<int64_t>(sizeof(MeshPartRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_LodsKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Lods) * static_cast<int64_t>(sizeof(MeshLodRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_InstancesKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.Instances) * static_cast<int64_t>(sizeof(InstanceRecord))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MaterialTableKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MaterialTable) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletsHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletsWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_PositionsHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.PositionsWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletVerticesHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletVerticesWords) * static_cast<int64_t>(sizeof(uint32_t))) });
-        builder.Import(loom::BufferImportDeclaration{ .Key = k_MeshletTrianglesHeapKey, .ByteSize = std::max<int64_t>(16, std::ssize(scene.MeshletTrianglesWords) * static_cast<int64_t>(sizeof(uint32_t))) });
+        const bool readCounters = (options.ComputeReadback == ComputeReadbackMode::CountersOnly);
+        const std::optional<GraphicsResource> readbackOpt =
+            CreateReadbackBuffer(resources, readCounters ? countersBytes : 0u, "MeshShaderCountersReadback");
 
-        auto declareBuf = [&builder](loom::ResourceKey<loom::Buffer> key, uint64_t bytes)
+        if (!readbackOpt.has_value())
         {
-            builder.Declare(loom::BufferDeclaration
-            {
-                .Key = key,
-                .Lifetime = loom::ResourceLifetime::Frame,
-                .Size = loom::SizeSource::Bytes(static_cast<int64_t>(bytes)),
-                .Cpu = loom::CpuAccess::None,
-                .HistoryDepth = 0,
-                .NoHistoryAction = loom::OnNoHistory::Invalid,
-            });
+            out.ValidationOrSinkErrors = 1u;
+            return out;
+        }
+
+        GraphicsResource readback = *readbackOpt;
+        CopyRequest copy
+        {
+            .Readback = readback,
+            .CountersBytes = countersBytes,
+            .ComputeReadback = readCounters ? ComputeReadbackMode::CountersOnly : ComputeReadbackMode::None,
+            .CopyDepth = false,
+            .CountersKey = k_CountersKey,
         };
 
-        declareBuf(k_CountersKey, countersBytes);
-        declareBuf(k_ChunksKey, chunksBytes);
-        declareBuf(k_VisibleMeshletsKey, visibleBytes);
-        declareBuf(k_DispatchArgsKey, dispatchArgsBytes);
-        declareBuf(k_DrawArgsKey, drawArgsBytes);
-
-        builder.Declare(loom::ImageDeclaration
-        {
-            .Key = k_DepthKey,
-            .Lifetime = loom::ResourceLifetime::Persistent,
-            .Format = lodestone::TextureFormat::Depth32Float,
-            .Extent = loom::ExtentSource::Fixed(k_DepthSize, k_DepthSize, 1),
-            .Mips = loom::MipSource::One(),
-            .Layers = loom::LayerSource::Fixed(1),
-            .Cpu = loom::CpuAccess::None,
-            .HistoryDepth = 0,
-            .NoHistoryAction = loom::OnNoHistory::Invalid,
-        });
+        loom::GraphBuilder builder{ "MeshShaderDraw.Graph", "MeshShaderDraw.Shaders" };
+        ImportMeshDrawSceneBuffers(builder, scene);
+        DeclareFrameBuffer(builder, k_CountersKey, countersBytes);
+        DeclareFrameBuffer(builder, k_ChunksKey, chunksBytes);
+        DeclareFrameBuffer(builder, k_VisibleMeshletsKey, visibleBytes);
+        DeclareFrameBuffer(builder, k_DispatchArgsKey, dispatchArgsBytes);
+        DeclareFrameBuffer(builder, k_DrawArgsKey, drawArgsBytes);
+        DeclareDepthImage(builder, options.DepthWidth, options.DepthHeight);
 
         const int32_t instanceGroups =
             std::max(1, (static_cast<int32_t>(scene.Instances.size()) + 63) / 64);
         const int32_t instGroupsX = std::min(instanceGroups, static_cast<int32_t>(k_MaxDispatchX));
-        const int32_t instGroupsY = (instanceGroups + static_cast<int32_t>(k_MaxDispatchX) - 1) / static_cast<int32_t>(k_MaxDispatchX);
+        const int32_t instGroupsY =
+            (instanceGroups + static_cast<int32_t>(k_MaxDispatchX) - 1) /
+            static_cast<int32_t>(k_MaxDispatchX);
+
+        static constexpr std::array<loom::PassKey, 5> k_ComputeKeys
+        {
+            loom::PassKey{ "MS.Clear" },
+            loom::PassKey{ "MS.Pass1" },
+            loom::PassKey{ "MS.PrepArgs" },
+            loom::PassKey{ "MS.Pass2" },
+            loom::PassKey{ "MS.Pass3" },
+        };
+
+        std::vector<std::string> passNames;
+
+        for (const loom::PassKey& key : k_ComputeKeys)
+        {
+            passNames.emplace_back(key.Name);
+        }
+
+        passNames.emplace_back("MS.Draw");
+
+        if (readCounters)
+        {
+            passNames.emplace_back("MS.Readback");
+        }
+
+        const int32_t totalPasses = static_cast<int32_t>(passNames.size());
 
         const auto steps = [&](loom::SequenceBuilder& seq)
         {
-            seq.AddDispatch(loom::PassKey{ "MS.Clear" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "ClearCountersCS");
-                pass.Bind("Counters", k_CountersKey, loom::AccessModifier::WriteOnly);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(32, 1, 1);
-            });
+            AddMeshDrawComputePasses(seq, instGroupsX, instGroupsY, k_ComputeKeys);
 
-            seq.AddDispatch(loom::PassKey{ "MS.Pass1" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [instGroupsX, instGroupsY](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "CullInstancesCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Parts", k_PartsKey);
-                pass.Bind("Lods", k_LodsKey);
-                pass.Bind("Instances", k_InstancesKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("Chunks", k_ChunksKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(instGroupsX * 64, instGroupsY, 1);
-            });
-
-            seq.AddDispatch(loom::PassKey{ "MS.PrepArgs" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "PrepMeshletArgsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey);
-                pass.DispatchThreads(1, 1, 1);
-            });
-
-            seq.AddDispatch(loom::PassKey{ "MS.Pass2" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "CullMeshletsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Instances", k_InstancesKey);
-                pass.Bind("MaterialTable", k_MaterialTableKey);
-                pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("Chunks", k_ChunksKey);
-                pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchIndirect(k_DispatchArgsKey, 0);
-            });
-
-            seq.AddDispatch(loom::PassKey{ "MS.Pass3" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("MeshDrawKernels", "BuildDrawArgsCS");
-                pass.Bind("ViewParams", k_ViewParamsKey);
-                pass.Bind("Counters", k_CountersKey);
-                pass.Bind("DispatchArgs", k_DispatchArgsKey);
-                pass.Bind("DrawArgs", k_DrawArgsKey, loom::AccessModifier::WriteOnly);
-                pass.DispatchThreads(1, 1, 1);
-            });
-
-            seq.AddDraw(loom::PassKey{ "MS.Draw" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, [](loom::DrawBuilder& pass)
+            const auto buildDraw = [](loom::DrawBuilder& pass)
             {
                 pass.MeshShaders("MeshDrawRaster", "", "MeshletDrawMS", "");
                 pass.Bind("ViewParams", k_ViewParamsKey);
@@ -2362,7 +3083,23 @@ namespace
                            loom::CompareOp::GreaterOrEqual,
                            loom::DepthWrite::Enabled);
                 pass.DrawMeshTasksIndirect(k_DispatchArgsKey, 24);
-            });
+            };
+            seq.AddDraw(
+                loom::PassKey{ "MS.Draw" }, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildDraw);
+
+            if (readCounters)
+            {
+                const auto buildRead = [&copy](loom::RecordBuilder& pass)
+                {
+                    pass.Uses(k_CountersKey, loom::ResourceAccess::Read, loom::BufferUse::TransferSource);
+                    pass.Record(
+                        Delegate<void(loom::RecordContext&)>::Create<CopyRequest, &CopyRequest::Record>(&copy));
+                };
+                seq.AddRecord(loom::PassKey{ "MS.Readback" },
+                              loom::RunPolicy::EveryFrame,
+                              loom::QueueAffinity::Graphics,
+                              buildRead);
+            }
         };
 
         builder.AddSequence(k_StepsKey, steps);
@@ -2378,12 +3115,12 @@ namespace
             .Capabilities = filter.Capabilities,
             .ForcedPaths = {},
         };
-
         std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
 
         if (!compiled.has_value())
         {
             PrintDiagnostics(sink);
+            DestroyBuffer(resources, readback);
             out.ValidationOrSinkErrors = static_cast<uint32_t>(std::max<int32_t>(1, sink.ErrorCount()));
             return out;
         }
@@ -2393,107 +3130,472 @@ namespace
             .Resources = resources,
             .Device = device,
             .FrameSlots = k_FrameSlots,
-            .Timestamps = enable_timestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
+            .Timestamps = options.EnableTimestamps ? loom::PassTimestamps::On : loom::PassTimestamps::Off,
             .Aliasing = loom::MemoryAliasing::On,
             .Sink = sink,
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
         };
-
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
 
         if (!realized.has_value())
         {
+            DestroyBuffer(resources, readback);
             out.ValidationOrSinkErrors = 1u;
             return out;
         }
 
-        constexpr BufferUsageBits k_Srv =
-            BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV | BufferUsageBits::MeshShaderSRV;
         std::unique_ptr<loom::Graph> graph = std::move(*realized);
-        graph->Supply(k_ViewParamsKey, UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
-        graph->Supply(k_PartsKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "Parts"));
-        graph->Supply(k_LodsKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Lods }), k_Srv, "Lods"));
-        graph->Supply(k_InstancesKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "Instances"));
-        graph->Supply(k_MaterialTableKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MaterialTable }), k_Srv, "Materials"));
-        graph->Supply(k_MeshletsHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletsWords }), k_Srv, "Meshlets"));
-        graph->Supply(k_PositionsHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "Positions"));
-        graph->Supply(k_MeshletVerticesHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletVerticesWords }), k_Srv, "MeshletVerts"));
-        graph->Supply(k_MeshletTrianglesHeapKey, UploadBuffer(resources, std::as_bytes(std::span{ scene.MeshletTrianglesWords }), k_Srv, "MeshletTris"));
+        SupplyMeshDrawSceneBuffers(*graph, resources, scene, params);
 
         while (!graph->Ready())
         {
             std::this_thread::yield();
         }
 
-        const bool ran = TickUntilAllRan(*graph, resources, 6);
+        bool ran = false;
 
-        if (enable_timestamps && ran)
+        if (options.EnableTimestamps)
         {
-            for (int32_t f = 0; f < 4; ++f)
-            {
-                (void)graph->WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs));
-                (void)TickUntilAllRan(*graph, resources, 6);
-                out.Timings = graph->LatestTimings();
+            out.Timings = CollectTimings(*graph,
+                                         resources,
+                                         totalPasses,
+                                         options.WarmupFrames,
+                                         options.MeasureFrames,
+                                         passNames);
+            ran = out.Timings.has_value();
+        }
+        else
+        {
+            ran = TickUntilAllRan(*graph, resources, totalPasses);
+        }
 
-                if (out.Timings.has_value())
-                {
-                    break;
-                }
+        DestroyMeshDrawSceneBuffers(*graph, resources);
+        graph.reset();
+        out.ValidationOrSinkErrors = static_cast<uint32_t>(sink.ErrorCount());
+
+        if (ran && out.ValidationOrSinkErrors == 0u && readCounters)
+        {
+            rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(readback, countersBytes, 0u);
+
+            if (resources.Wait(mapReply, k_TimeoutNs) == rhi::FutureState::Complete)
+            {
+                std::memcpy(out.Counters.data(), mapReply.Get(), countersBytes);
+                [[maybe_unused]] const rhi::FutureState unmapped =
+                    resources.Wait(resources.UnmapBuffer(readback, countersBytes, 0u), k_TimeoutNs);
+            }
+            else
+            {
+                out.ValidationOrSinkErrors = 1u;
             }
         }
 
-        std::array<GraphicsResource, 9> ownedImports
-        {
-            graph->BufferOf(k_ViewParamsKey),
-            graph->BufferOf(k_PartsKey),
-            graph->BufferOf(k_LodsKey),
-            graph->BufferOf(k_InstancesKey),
-            graph->BufferOf(k_MaterialTableKey),
-            graph->BufferOf(k_MeshletsHeapKey),
-            graph->BufferOf(k_PositionsHeapKey),
-            graph->BufferOf(k_MeshletVerticesHeapKey),
-            graph->BufferOf(k_MeshletTrianglesHeapKey),
-        };
-        graph.reset();
-
-        for (GraphicsResource& res : ownedImports)
-        {
-            DestroyBuffer(resources, res);
-        }
-        out.ValidationOrSinkErrors = static_cast<uint32_t>(sink.ErrorCount());
+        DestroyBuffer(resources, readback);
         out.Ok = ran && (out.ValidationOrSinkErrors == 0u);
         return out;
     }
 
-    std::vector<IndexedDrawParams> BuildIndexedDrawList(const SceneData& scene,
-                                                        const MeshDrawViewParams& params)
+    IndexedDrawList BuildIndexedDrawList(const SceneData& scene, const MeshDrawViewParams& params)
     {
-        std::vector<IndexedDrawParams> list;
+        IndexedDrawList list{};
 
-        for (uint32_t i = 0u; i < params.InstanceCount; ++i)
+        for (uint32_t instIdx = 0u; instIdx < params.InstanceCount; ++instIdx)
         {
-            const InstanceRecord& inst = scene.Instances[i];
+            const InstanceRecord& inst = scene.Instances[instIdx];
+            const math::Float3 scales = AxisScalesCpu(inst);
+            const float maxScale = MaxAxisScaleCpu(scales);
+            const math::Float3 worldCenter = TransformPointCpu(inst, inst.LocalSphere);
+            const float worldRadius = inst.LocalSphere[3] * maxScale;
+
+            if (!IsSphereInsideFrustumCpu(params, worldCenter, worldRadius))
+            {
+                continue;
+            }
+
+            const float dist = std::max(std::sqrt((worldCenter.x * worldCenter.x) +
+                                                  (worldCenter.y * worldCenter.y) +
+                                                  (worldCenter.z * worldCenter.z)) -
+                                            worldRadius,
+                                        0.001f);
+            const bool mirrored = Determinant3x3(inst) < 0.0f;
 
             for (uint32_t lp = 0u; lp < inst.PartCount; ++lp)
             {
-                list.push_back(IndexedDrawParams
+                const uint32_t partIdx = inst.FirstPart + lp;
+                const MeshPartRecord& part = scene.Parts[partIdx];
+
+                if (part.LodCount == 0u)
                 {
-                    .InstanceIndex = i,
-                    .PartIndex = inst.FirstPart + lp,
+                    continue;
+                }
+
+                const uint32_t chosenLod = SelectPartLodCpu(scene, part, maxScale, dist, params);
+                const MeshLodRecord& lod = scene.Lods[part.FirstLod + chosenLod];
+                const uint32_t matEntry = scene.MaterialTable[inst.FirstMaterial + lp];
+                const bool twoSided = IsTwoSided(matEntry);
+                const loom::CullMode cull =
+                    twoSided ? loom::CullMode::None
+                             : (mirrored ? loom::CullMode::Front : loom::CullMode::Back);
+
+                list.Entries.push_back(IndexedDrawEntry
+                {
+                    .Params = IndexedDrawParams{ .InstanceIndex = instIdx, .PartIndex = partIdx },
+                    .LodIndex = chosenLod,
+                    .Cull = cull,
                 });
+                list.TotalTriangles += lod.IndexCount / 3u;
             }
         }
+
+        // Sort so consecutive entries sharing (part, lod, cull) batch into one instanced DrawIndexed pass.
+        std::ranges::sort(list.Entries, [](const IndexedDrawEntry& a, const IndexedDrawEntry& b)
+        {
+            if (a.Params.PartIndex != b.Params.PartIndex)
+            {
+                return a.Params.PartIndex < b.Params.PartIndex;
+            }
+
+            if (a.LodIndex != b.LodIndex)
+            {
+                return a.LodIndex < b.LodIndex;
+            }
+
+            if (a.Cull != b.Cull)
+            {
+                return static_cast<uint8_t>(a.Cull) < static_cast<uint8_t>(b.Cull);
+            }
+
+            return a.Params.InstanceIndex < b.Params.InstanceIndex;
+        });
 
         return list;
     }
 
-    int32_t RunChecks(HeadlessBoot& boot)
+    uint64_t SumBinTriangles(const std::array<uint32_t, k_CounterWordCount>& counters) noexcept
+    {
+        uint64_t total = 0u;
+
+        for (uint32_t b = 0u; b < k_BinCount; ++b)
+        {
+            total += counters[k_CounterBinTrianglesBase + b];
+        }
+
+        return total;
+    }
+
+    int32_t RunChecks1To4(HeadlessBoot& boot, const SceneData& scene)
     {
         int32_t failures = 0;
-        ResourceContext& resources = boot.Gpu.Resources();
 
-        // Build base multi-class scene with mixed scales (including mirrored and non-uniform).
+        MeshDrawViewParams baseParams{};
+        FillCameraViewParams(baseParams,
+                             math::Float3{ 0.0f, 0.0f, 0.0f },
+                             math::Float3{ 0.0f, 0.0f, -8.0f },
+                             1.0f,
+                             1.0f,
+                             0.1f,
+                             k_CheckDepthSize);
+        baseParams.InstanceCount = static_cast<uint32_t>(scene.Instances.size());
+        baseParams.MaxChunks = 1024u;
+        baseParams.MaxVisibleMeshlets = 4096u;
+        baseParams.TriangleBudget = k_DefaultTriangleBudget;
+
+        // Check 1: CPU vs GPU decoded Indices triangle sets per bin with culling on.
+        {
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::Full, .CopyDepth = true };
+            const CpuReferenceResult cpu = RunCpuReference(scene, baseParams);
+            const MeshletRunOutput gpuOut = RunMeshletsGraph(
+                boot, scene, baseParams, baseParams.MaxChunks, baseParams.MaxVisibleMeshlets, 100000u, opts);
+
+            std::array<std::vector<CanonicalTriangle>, k_BinCount> gpuTris;
+            const bool decoded = gpuOut.Ok && DecodeGpuIndexTriangles(scene, gpuOut, gpuTris, "Check 1");
+            const int32_t triErr =
+                decoded ? CompareTriangleSets(cpu.TrianglesPerBin, gpuTris, "Check 1") : 1;
+            const bool ok = decoded && (triErr == 0) &&
+                            (gpuOut.Counters[k_CounterDroppedCount] == 0u) && (cpu.DroppedCount == 0u);
+            std::cout << std::format(
+                "[Check 1] CPU vs GPU decoded Indices: {} visible meshlets, dropped={}, {}\n",
+                gpuOut.Counters[k_CounterVisibleMeshletCount],
+                gpuOut.Counters[k_CounterDroppedCount],
+                ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        // Check 2: All culling off, decoded Indices match static LOD 0 index buffer triangles.
+        {
+            MeshDrawViewParams params = baseParams;
+            params.Flags = k_ViewFlagDisableFrustumCull | k_ViewFlagDisableConeCull | k_ViewFlagForceLod;
+            params.ForcedLod = 0u;
+
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::Full };
+            const MeshletRunOutput gpuOut = RunMeshletsGraph(
+                boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, opts);
+
+            std::array<std::vector<CanonicalTriangle>, k_BinCount> gpuTris;
+            const bool decoded = gpuOut.Ok && DecodeGpuIndexTriangles(scene, gpuOut, gpuTris, "Check 2");
+            const auto staticTris = BuildStaticLod0Triangles(scene, params);
+            const int32_t triErr = decoded ? CompareTriangleSets(staticTris, gpuTris, "Check 2") : 1;
+            const bool ok = decoded && (triErr == 0) && (gpuOut.Counters[k_CounterDroppedCount] == 0u);
+            std::cout << std::format("[Check 2] Culling off decoded Indices vs static LOD0: {} tris, {}\n",
+                                     SumBinTriangles(gpuOut.Counters),
+                                     ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        // Check 3 & 4b: Depth parity Indexed vs Meshlets (and mirrored swap fault).
+        {
+            MeshDrawViewParams params = baseParams;
+            params.Flags = k_ViewFlagForceLod;
+            params.ForcedLod = 0u;
+
+            const RunOptions depthOpts{ .CopyDepth = true };
+            const IndexedDrawList drawList = BuildIndexedDrawList(scene, params);
+            const IndexedRunOutput idxOut = RunIndexedGraph(boot, scene, params, drawList, depthOpts);
+            const MeshletRunOutput meshOut = RunMeshletsGraph(
+                boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, depthOpts);
+
+            const int32_t mismatches = CountDepthMismatches(idxOut.DepthPixels, meshOut.DepthPixels);
+            const bool ok = idxOut.Ok && meshOut.Ok && (mismatches == 0);
+            std::cout << std::format(
+                "[Check 3] Depth parity Indexed vs Meshlets (culling ON): {} mismatched pixels, {}\n",
+                mismatches,
+                ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+
+            MeshDrawViewParams faultParams = params;
+            faultParams.Flags |= k_ViewFlagDisableMirroredSwap;
+            const MeshletRunOutput faultOut = RunMeshletsGraph(
+                boot, scene, faultParams, faultParams.MaxChunks, faultParams.MaxVisibleMeshlets, 100000u, depthOpts);
+            const int32_t faultMismatches = CountDepthMismatches(idxOut.DepthPixels, faultOut.DepthPixels);
+            const bool faultCaught = faultOut.Ok && (faultMismatches > 0);
+            std::cout << std::format(
+                "[Check 4b] Planted fault (DisableMirroredSwap): {} mismatched pixels, {}\n",
+                faultMismatches,
+                faultCaught ? "PASS (fault caught)" : "FAIL");
+            failures += faultCaught ? 0 : 1;
+        }
+
+        // Check 4a: Planted fault - 1,000-triangle budget reports Dropped > 0 with 0 errors.
+        {
+            MeshDrawViewParams params = baseParams;
+            params.TriangleBudget = 1000u;
+
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::Full };
+            const MeshletRunOutput gpuOut =
+                RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 3000u, opts);
+            const bool ok = gpuOut.Ok && (gpuOut.Counters[k_CounterDroppedCount] > 0u) &&
+                            (gpuOut.ValidationOrSinkErrors == 0u);
+            std::cout << std::format("[Check 4a] Planted fault (1000-tri budget): dropped={}, errors={}, {}\n",
+                                     gpuOut.Counters[k_CounterDroppedCount],
+                                     gpuOut.ValidationOrSinkErrors,
+                                     ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        // Check 4c (F9): Planted fault - MaxChunks = 1 reports Dropped > 0 in both GPU and CPU.
+        {
+            MeshDrawViewParams params = baseParams;
+            params.MaxChunks = 1u;
+
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::CountersOnly };
+            const CpuReferenceResult cpu = RunCpuReference(scene, params);
+            const MeshletRunOutput gpuOut = RunMeshletsGraph(
+                boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, opts);
+            const bool ok = gpuOut.Ok && (gpuOut.Counters[k_CounterDroppedCount] > 0u) &&
+                            (cpu.DroppedCount > 0u) && (gpuOut.ValidationOrSinkErrors == 0u);
+            std::cout << std::format(
+                "[Check 4c] Planted fault (MaxChunks=1): gpuDropped={}, cpuDropped={}, errors={}, {}\n",
+                gpuOut.Counters[k_CounterDroppedCount],
+                cpu.DroppedCount,
+                gpuOut.ValidationOrSinkErrors,
+                ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        return failures;
+    }
+
+    int32_t RunChecks5And6(HeadlessBoot& boot)
+    {
+        int32_t failures = 0;
+
+        // Check 5a: 1-meshlet scene.
+        {
+            SceneData oneScene{};
+            const std::optional<PackedMeshMeta> tri =
+                AppendCookedMeshToScene(oneScene, BuildSingleTriangleCooked(), 0u);
+
+            if (!tri.has_value())
+            {
+                return 1;
+            }
+
+            oneScene.MaterialTable.push_back(PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
+            oneScene.Instances.push_back(
+                MakeInstance(*tri, math::Float3{ 0.0f, 0.0f, -3.0f }, math::Float3{ 1.0f, 1.0f, 1.0f }, 0u, 0u));
+
+            MeshDrawViewParams params{};
+            FillCameraViewParams(params,
+                                 math::Float3{ 0.0f, 0.0f, 0.0f },
+                                 math::Float3{ 0.0f, 0.0f, -3.0f },
+                                 1.0f,
+                                 1.0f,
+                                 0.1f,
+                                 k_CheckDepthSize);
+            params.InstanceCount = 1u;
+            params.MaxChunks = 16u;
+            params.MaxVisibleMeshlets = 16u;
+            params.TriangleBudget = k_DefaultTriangleBudget;
+
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::Full };
+            const CpuReferenceResult cpu = RunCpuReference(oneScene, params);
+            const MeshletRunOutput gpuOut = RunMeshletsGraph(
+                boot, oneScene, params, params.MaxChunks, params.MaxVisibleMeshlets, 32u, opts);
+
+            std::array<std::vector<CanonicalTriangle>, k_BinCount> gpuTris;
+            const bool decoded = gpuOut.Ok && DecodeGpuIndexTriangles(oneScene, gpuOut, gpuTris, "Check 5a");
+            const bool ok = decoded &&
+                            (gpuOut.Counters[k_CounterVisibleMeshletCount] == 1u) &&
+                            (gpuOut.Counters[k_CounterDroppedCount] == 0u) &&
+                            (CompareTriangleSets(cpu.TrianglesPerBin, gpuTris, "Check 5a") == 0);
+            std::cout << std::format("[Check 5a] 1-meshlet scene: visible={}, dropped={}, {}\n",
+                                     gpuOut.Counters[k_CounterVisibleMeshletCount],
+                                     gpuOut.Counters[k_CounterDroppedCount],
+                                     ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        // Check 5b: > 65,535 visible meshlets (2D dispatch + exact decoded Indices match).
+        {
+            constexpr uint32_t k_ManyInstances = 66048u;
+            SceneData bigScene{};
+            const std::optional<PackedMeshMeta> tri =
+                AppendCookedMeshToScene(bigScene, BuildSingleTriangleCooked(), 0u);
+
+            if (!tri.has_value())
+            {
+                return 1;
+            }
+
+            bigScene.MaterialTable.reserve(k_ManyInstances);
+            bigScene.Instances.reserve(k_ManyInstances);
+
+            for (uint32_t i = 0u; i < k_ManyInstances; ++i)
+            {
+                bigScene.MaterialTable.push_back(
+                    PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, true));
+                const uint32_t col = i % 256u;
+                const uint32_t row = i / 256u;
+                const float x = (static_cast<float>(col) - 128.0f) * 0.02f;
+                const float y = (static_cast<float>(row) - 128.0f) * 0.02f;
+                bigScene.Instances.push_back(MakeInstance(
+                    *tri, math::Float3{ x, y, -10.0f }, math::Float3{ 1.0f, 1.0f, 1.0f }, i, i));
+            }
+
+            MeshDrawViewParams params{};
+            FillCameraViewParams(params,
+                                 math::Float3{ 0.0f, 0.0f, 0.0f },
+                                 math::Float3{ 0.0f, 0.0f, -10.0f },
+                                 1.2f,
+                                 1.0f,
+                                 0.1f,
+                                 k_CheckDepthSize);
+            params.InstanceCount = k_ManyInstances;
+            params.MaxChunks = k_ManyInstances;
+            params.MaxVisibleMeshlets = k_MaxVisibleMeshletsLimit;
+            params.TriangleBudget = 10'000'000u;
+            params.Flags = k_ViewFlagDisableFrustumCull | k_ViewFlagDisableConeCull;
+
+            const RunOptions opts{ .ComputeReadback = ComputeReadbackMode::Full };
+            const CpuReferenceResult cpu = RunCpuReference(bigScene, params);
+            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot,
+                                                             bigScene,
+                                                             params,
+                                                             params.MaxChunks,
+                                                             params.MaxVisibleMeshlets,
+                                                             k_ManyInstances * 3u,
+                                                             opts);
+
+            std::array<std::vector<CanonicalTriangle>, k_BinCount> gpuTris;
+            const bool decoded = gpuOut.Ok && DecodeGpuIndexTriangles(bigScene, gpuOut, gpuTris, "Check 5b");
+            const bool ok = decoded &&
+                            (gpuOut.Counters[k_CounterVisibleMeshletCount] == k_ManyInstances) &&
+                            (gpuOut.Counters[k_CounterDroppedCount] == 0u) &&
+                            (gpuOut.DispatchArgs[4] > 1u) &&
+                            (cpu.VisibleMeshletCount == k_ManyInstances) &&
+                            (CompareTriangleSets(cpu.TrianglesPerBin, gpuTris, "Check 5b") == 0);
+            std::cout << std::format(
+                "[Check 5b] >65535 visible meshlets: visible={}, dispatchY={}, dropped={}, {}\n",
+                gpuOut.Counters[k_CounterVisibleMeshletCount],
+                gpuOut.DispatchArgs[4],
+                gpuOut.Counters[k_CounterDroppedCount],
+                ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        // Check 6 (Test Gap #2): Two-part mesh mixing 16-bit and >65,536-vertex 32-bit parts.
+        {
+            SceneData mixedScene{};
+            const std::optional<PackedMeshMeta> mixed =
+                AppendCookedMeshToScene(mixedScene, BuildMixed16And32BitTwoPartCooked(), 0u);
+
+            if (!mixed.has_value())
+            {
+                return 1;
+            }
+
+            mixedScene.MaterialTable.push_back(
+                PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, true));
+            mixedScene.MaterialTable.push_back(
+                PackMaterialEntry(vy::cook::MaterialClass::UnlitOpaque, true));
+            mixedScene.Instances.push_back(MakeInstance(
+                *mixed, math::Float3{ 0.0f, 0.0f, -4.0f }, math::Float3{ 1.0f, 1.0f, 1.0f }, 0u, 0u));
+
+            MeshDrawViewParams params{};
+            FillCameraViewParams(params,
+                                 math::Float3{ 0.0f, 0.0f, 0.0f },
+                                 math::Float3{ 0.0f, 0.0f, -4.0f },
+                                 1.0f,
+                                 1.0f,
+                                 0.1f,
+                                 k_CheckDepthSize);
+            params.InstanceCount = 1u;
+            params.MaxChunks = 16u;
+            params.MaxVisibleMeshlets = 16u;
+            params.TriangleBudget = k_DefaultTriangleBudget;
+
+            const RunOptions fullDepthOpts
+            {
+                .ComputeReadback = ComputeReadbackMode::Full,
+                .CopyDepth = true,
+            };
+            const RunOptions depthOpts{ .CopyDepth = true };
+            const CpuReferenceResult cpu = RunCpuReference(mixedScene, params);
+            const IndexedDrawList drawList = BuildIndexedDrawList(mixedScene, params);
+            const IndexedRunOutput idxOut = RunIndexedGraph(boot, mixedScene, params, drawList, depthOpts);
+            const MeshletRunOutput meshOut = RunMeshletsGraph(
+                boot, mixedScene, params, params.MaxChunks, params.MaxVisibleMeshlets, 64u, fullDepthOpts);
+
+            std::array<std::vector<CanonicalTriangle>, k_BinCount> gpuTris;
+            const bool decoded = meshOut.Ok && DecodeGpuIndexTriangles(mixedScene, meshOut, gpuTris, "Check 6");
+            const int32_t triErr =
+                decoded ? CompareTriangleSets(cpu.TrianglesPerBin, gpuTris, "Check 6") : 1;
+            const int32_t depthMismatches = CountDepthMismatches(idxOut.DepthPixels, meshOut.DepthPixels);
+            const bool ok = idxOut.Ok && decoded && (triErr == 0) && (depthMismatches == 0) &&
+                            (meshOut.Counters[k_CounterDroppedCount] == 0u);
+            std::cout << std::format(
+                "[Check 6] Mixed 16/32-bit two-part mesh: visible={}, depthMismatches={}, {}\n",
+                meshOut.Counters[k_CounterVisibleMeshletCount],
+                depthMismatches,
+                ok ? "PASS" : "FAIL");
+            failures += ok ? 0 : 1;
+        }
+
+        return failures;
+    }
+
+    int32_t RunChecks(HeadlessBoot& boot)
+    {
         SceneData scene{};
         const std::optional<PackedMeshMeta> sphere =
             AppendCookedMeshToScene(scene, BuildGeneratedSphereCooked(12, 16), 0u);
@@ -2517,257 +3619,34 @@ namespace
         {
             const uint32_t matEntry = PackMaterialEntry(classes[i % 6u], (i % 2u) == 1u);
             scene.MaterialTable.push_back(matEntry);
-            const float x = (static_cast<float>(i % 4u) - 1.5f) * 2.5f;
-            const float y = (static_cast<float>(i / 4u) - 1.0f) * 2.5f;
+            const uint32_t col = i % 4u;
+            const uint32_t row = i / 4u;
+            const float x = (static_cast<float>(col) - 1.5f) * 2.5f;
+            const float y = (static_cast<float>(row) - 1.0f) * 2.5f;
             const float z = -6.0f - (static_cast<float>(i % 3u) * 1.5f);
 
             math::Float3 scale{ 1.0f, 1.0f, 1.0f };
 
             if (i == 2u)
             {
-                scale = math::Float3{ -1.0f, 1.0f, 1.0f }; // mirrored
+                scale = math::Float3{ -1.0f, 1.0f, 1.0f };
             }
             else if (i == 5u)
             {
-                scale = math::Float3{ 1.3f, 0.7f, 1.0f }; // non-uniform
+                scale = math::Float3{ 1.3f, 0.7f, 1.0f };
             }
 
-            scene.Instances.push_back(MakeInstance(0u,
-                                                   *sphere,
-                                                   math::Float3{ x, y, z },
-                                                   scale,
-                                                   i,
-                                                   i));
+            scene.Instances.push_back(MakeInstance(*sphere, math::Float3{ x, y, z }, scale, i, i));
         }
 
-        // Check 1: CPU vs GPU sorted triangles per bin with culling on.
-        {
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params,
-                                 math::Float3{ 0.0f, 0.0f, 0.0f },
-                                 math::Float3{ 0.0f, 0.0f, -8.0f },
-                                 1.0f,
-                                 1.0f,
-                                 0.1f,
-                                 k_DepthSize);
-            params.InstanceCount = static_cast<uint32_t>(scene.Instances.size());
-            params.MaxChunks = 1024u;
-            params.MaxVisibleMeshlets = 4096u;
-            params.TriangleBudget = k_DefaultTriangleBudget;
-
-            const CpuReferenceResult cpu = RunCpuReference(scene, params);
-            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, true, true, false);
-
-            if (!gpuOut.Ok)
-            {
-                std::cerr << "[FAIL] Check 1: GPU run failed\n";
-                ++failures;
-            }
-            else
-            {
-                const int32_t triErr = CompareTriangleSets(cpu.TrianglesPerBin, ExtractGpuSortedTriangles(scene, gpuOut), "Check 1");
-                const bool droppedZero = (gpuOut.Counters[k_CounterDroppedCount] == 0u) && (cpu.DroppedCount == 0u);
-                std::cout << std::format("[Check 1] CPU vs GPU sorted triangles: {} visible meshlets, dropped={}, {}\n",
-                                         gpuOut.Counters[k_CounterVisibleMeshletCount],
-                                         gpuOut.Counters[k_CounterDroppedCount],
-                                         (triErr == 0 && droppedZero) ? "PASS" : "FAIL");
-                failures += triErr + (droppedZero ? 0 : 1);
-            }
-        }
-
-        // Check 2: All culling off, triangles match static index buffer at same LOD (LOD 0).
-        {
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params,
-                                 math::Float3{ 0.0f, 0.0f, 0.0f },
-                                 math::Float3{ 0.0f, 0.0f, -8.0f },
-                                 1.0f,
-                                 1.0f,
-                                 0.1f,
-                                 k_DepthSize);
-            params.InstanceCount = static_cast<uint32_t>(scene.Instances.size());
-            params.MaxChunks = 1024u;
-            params.MaxVisibleMeshlets = 4096u;
-            params.TriangleBudget = k_DefaultTriangleBudget;
-            params.Flags = k_ViewFlagDisableFrustumCull | k_ViewFlagDisableConeCull | k_ViewFlagForceLod;
-            params.ForcedLod = 0u;
-
-            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, true, false, false);
-
-            uint64_t expectedStaticTris = 0u;
-
-            for (const InstanceRecord& inst : scene.Instances)
-            {
-                const MeshPartRecord& part = scene.Parts[inst.FirstPart];
-                const MeshLodRecord& lod = scene.Lods[part.FirstLod];
-                expectedStaticTris += lod.IndexCount / 3u;
-            }
-
-            uint64_t gotTris = 0u;
-
-            for (uint32_t b = 0u; b < k_BinCount; ++b)
-            {
-                gotTris += gpuOut.Counters[k_CounterBinTrianglesBase + b];
-            }
-
-            const bool ok = gpuOut.Ok && (gotTris == expectedStaticTris) && (gpuOut.Counters[k_CounterDroppedCount] == 0u);
-            std::cout << std::format("[Check 2] Culling off vs static LOD0: got={} tris, expected={} tris, {}\n",
-                                     gotTris,
-                                     expectedStaticTris,
-                                     ok ? "PASS" : "FAIL");
-            failures += ok ? 0 : 1;
-        }
-
-        // Check 3 & 4b: Pixel-for-pixel depth parity Indexed vs Meshlets (and mirrored swap fault).
-        {
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params,
-                                 math::Float3{ 0.0f, 0.0f, 0.0f },
-                                 math::Float3{ 0.0f, 0.0f, -8.0f },
-                                 1.0f,
-                                 1.0f,
-                                 0.1f,
-                                 k_DepthSize);
-            params.InstanceCount = static_cast<uint32_t>(scene.Instances.size());
-            params.MaxChunks = 1024u;
-            params.MaxVisibleMeshlets = 4096u;
-            params.TriangleBudget = k_DefaultTriangleBudget;
-            params.Flags = k_ViewFlagForceLod; // culling ON (frustum + cone)
-            params.ForcedLod = 0u;
-
-            const std::vector<IndexedDrawParams> drawList = BuildIndexedDrawList(scene, params);
-            const IndexedRunOutput idxOut = RunIndexedGraph(boot, scene, params, drawList, false);
-            const MeshletRunOutput meshOut = RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 100000u, false, true, false);
-
-            const int32_t mismatches = CountDepthMismatches(idxOut.DepthPixels, meshOut.DepthPixels);
-            const bool ok = idxOut.Ok && meshOut.Ok && (mismatches == 0);
-            std::cout << std::format("[Check 3] Depth parity Indexed vs Meshlets (culling ON): {} mismatched pixels, {}\n",
-                                     mismatches,
-                                     ok ? "PASS" : "FAIL");
-            failures += ok ? 0 : 1;
-
-            // Check 4b: Planted fault - disable mirrored swap on scene containing mirrored instance.
-            MeshDrawViewParams faultParams = params;
-            faultParams.Flags |= k_ViewFlagDisableMirroredSwap;
-            const MeshletRunOutput faultOut = RunMeshletsGraph(boot, scene, faultParams, faultParams.MaxChunks, faultParams.MaxVisibleMeshlets, 100000u, false, true, false);
-
-            const int32_t faultMismatches = CountDepthMismatches(idxOut.DepthPixels, faultOut.DepthPixels);
-            const bool faultCaught = faultOut.Ok && (faultMismatches > 0);
-            std::cout << std::format("[Check 4b] Planted fault (DisableMirroredSwap): {} mismatched pixels, {}\n",
-                                     faultMismatches,
-                                     faultCaught ? "PASS (fault caught)" : "FAIL");
-            failures += faultCaught ? 0 : 1;
-        }
-
-        // Check 4a: Planted fault - 1,000-triangle budget reports Dropped > 0 with 0 validation errors.
-        {
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params,
-                                 math::Float3{ 0.0f, 0.0f, 0.0f },
-                                 math::Float3{ 0.0f, 0.0f, -8.0f },
-                                 1.0f,
-                                 1.0f,
-                                 0.1f,
-                                 k_DepthSize);
-            params.InstanceCount = static_cast<uint32_t>(scene.Instances.size());
-            params.MaxChunks = 1024u;
-            params.MaxVisibleMeshlets = 4096u;
-            params.TriangleBudget = 1000u;
-
-            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 3000u, true, false, false);
-
-            const bool ok = gpuOut.Ok && (gpuOut.Counters[k_CounterDroppedCount] > 0u) && (gpuOut.ValidationOrSinkErrors == 0u);
-            std::cout << std::format("[Check 4a] Planted fault (1000-tri budget): dropped={}, errors={}, {}\n",
-                                     gpuOut.Counters[k_CounterDroppedCount],
-                                     gpuOut.ValidationOrSinkErrors,
-                                     ok ? "PASS" : "FAIL");
-            failures += ok ? 0 : 1;
-        }
-
-        // Check 5a: 1-meshlet scene.
-        {
-            SceneData oneScene{};
-            const std::optional<PackedMeshMeta> tri = AppendCookedMeshToScene(oneScene, BuildSingleTriangleCooked(), 0u);
-
-            if (!tri.has_value())
-            {
-                return 1;
-            }
-
-            oneScene.MaterialTable.push_back(PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
-            oneScene.Instances.push_back(MakeInstance(0u, *tri, math::Float3{ 0.0f, 0.0f, -3.0f }, math::Float3{ 1.0f, 1.0f, 1.0f }, 0u, 0u));
-
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params, math::Float3{ 0.0f, 0.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, -3.0f }, 1.0f, 1.0f, 0.1f, k_DepthSize);
-            params.InstanceCount = 1u;
-            params.MaxChunks = 16u;
-            params.MaxVisibleMeshlets = 16u;
-            params.TriangleBudget = k_DefaultTriangleBudget;
-
-            const CpuReferenceResult cpu = RunCpuReference(oneScene, params);
-            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot, oneScene, params, params.MaxChunks, params.MaxVisibleMeshlets, 32u, true, false, false);
-
-            const bool ok = gpuOut.Ok &&
-                            (gpuOut.Counters[k_CounterVisibleMeshletCount] == 1u) &&
-                            (gpuOut.Counters[k_CounterDroppedCount] == 0u) &&
-                            (CompareTriangleSets(cpu.TrianglesPerBin, ExtractGpuSortedTriangles(oneScene, gpuOut), "Check 5a") == 0);
-            std::cout << std::format("[Check 5a] 1-meshlet scene: visible={}, dropped={}, {}\n",
-                                     gpuOut.Counters[k_CounterVisibleMeshletCount],
-                                     gpuOut.Counters[k_CounterDroppedCount],
-                                     ok ? "PASS" : "FAIL");
-            failures += ok ? 0 : 1;
-        }
-
-        // Check 5b: > 65,535 visible meshlets (2D dispatch, 10M triangle budget).
-        {
-            constexpr uint32_t k_ManyInstances = 66048u; // 66,048 visible meshlets -> Y = 65 groups
-            SceneData bigScene{};
-            const std::optional<PackedMeshMeta> tri = AppendCookedMeshToScene(bigScene, BuildSingleTriangleCooked(), 0u);
-
-            if (!tri.has_value())
-            {
-                return 1;
-            }
-
-            bigScene.MaterialTable.reserve(k_ManyInstances);
-            bigScene.Instances.reserve(k_ManyInstances);
-
-            for (uint32_t i = 0u; i < k_ManyInstances; ++i)
-            {
-                bigScene.MaterialTable.push_back(PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, true));
-                const float x = (static_cast<float>(i % 256u) - 128.0f) * 0.02f;
-                const float y = (static_cast<float>(i / 256u) - 128.0f) * 0.02f;
-                bigScene.Instances.push_back(MakeInstance(0u, *tri, math::Float3{ x, y, -10.0f }, math::Float3{ 1.0f, 1.0f, 1.0f }, i, i));
-            }
-
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params, math::Float3{ 0.0f, 0.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, -10.0f }, 1.2f, 1.0f, 0.1f, k_DepthSize);
-            params.InstanceCount = k_ManyInstances;
-            params.MaxChunks = k_ManyInstances;
-            params.MaxVisibleMeshlets = k_MaxVisibleMeshletsLimit;
-            params.TriangleBudget = 10'000'000u;
-            params.Flags = k_ViewFlagDisableFrustumCull | k_ViewFlagDisableConeCull;
-
-            const CpuReferenceResult cpu = RunCpuReference(bigScene, params);
-            const MeshletRunOutput gpuOut = RunMeshletsGraph(boot, bigScene, params, params.MaxChunks, params.MaxVisibleMeshlets, k_ManyInstances * 3u, true, false, false);
-
-            const bool ok = gpuOut.Ok &&
-                            (gpuOut.Counters[k_CounterVisibleMeshletCount] == k_ManyInstances) &&
-                            (gpuOut.Counters[k_CounterDroppedCount] == 0u) &&
-                            (gpuOut.DispatchArgs[4] > 1u) &&
-                            (cpu.VisibleMeshletCount == k_ManyInstances);
-            std::cout << std::format("[Check 5b] >65535 visible meshlets: visible={}, dispatchY={}, dropped={}, {}\n",
-                                     gpuOut.Counters[k_CounterVisibleMeshletCount],
-                                     gpuOut.DispatchArgs[4],
-                                     gpuOut.Counters[k_CounterDroppedCount],
-                                     ok ? "PASS" : "FAIL");
-            failures += ok ? 0 : 1;
-        }
-
-        return failures;
+        return RunChecks1To4(boot, scene) + RunChecks5And6(boot);
     }
 
-    void PrintTimings(std::string_view label, const std::optional<rhi::GpuTimingBlock>& timings)
+    void PrintTimings(std::string_view label,
+                      const std::optional<TimingSummary>& timings,
+                      uint64_t triangles_drawn,
+                      std::optional<uint32_t> visible_meshlets,
+                      std::optional<uint32_t> dropped)
     {
         if (!timings.has_value())
         {
@@ -2775,24 +3654,146 @@ namespace
             return;
         }
 
-        double totalMs = static_cast<double>(timings->TopLevelNanoseconds) * 1.0e-6;
-        std::cout << std::format("  {}: topLevel={:.4f} ms ({} scopes)\n",
-                                 label,
-                                 totalMs,
-                                 timings->Timings.size());
+        if (visible_meshlets.has_value() && dropped.has_value())
+        {
+            std::cout << std::format(
+                "  {}: median({}f) topLevel={:.4f} ms, tris={}, visibleMeshlets={}, dropped={}\n",
+                label,
+                timings->SampleCount,
+                timings->TopLevelMedianMs,
+                triangles_drawn,
+                *visible_meshlets,
+                *dropped);
+        }
+        else
+        {
+            std::cout << std::format("  {}: median({}f) topLevel={:.4f} ms, tris={}\n",
+                                     label,
+                                     timings->SampleCount,
+                                     timings->TopLevelMedianMs,
+                                     triangles_drawn);
+        }
+
+        for (const ScopeMedian& scope : timings->Scopes)
+        {
+            std::cout << std::format("    - {}: {:.4f} ms\n", scope.Name, scope.MedianMs);
+        }
+    }
+
+    int32_t RunBenchRow(HeadlessBoot& boot,
+                        const SceneData& scene,
+                        const MeshDrawViewParams& params,
+                        std::string_view cfg_name,
+                        std::string_view mode_label,
+                        uint32_t tris_per_instance,
+                        bool supports_mesh_shader)
+    {
+        const RunOptions indexedBenchOpts
+        {
+            .DepthWidth = k_BenchWidth,
+            .DepthHeight = k_BenchHeight,
+            .ComputeReadback = ComputeReadbackMode::None,
+            .CopyDepth = false,
+            .EnableTimestamps = true,
+            .WarmupFrames = k_BenchWarmupFrames,
+            .MeasureFrames = k_BenchMeasureFrames,
+        };
+        const RunOptions meshletBenchOpts
+        {
+            .DepthWidth = k_BenchWidth,
+            .DepthHeight = k_BenchHeight,
+            .ComputeReadback = ComputeReadbackMode::CountersOnly,
+            .CopyDepth = false,
+            .EnableTimestamps = true,
+            .WarmupFrames = k_BenchWarmupFrames,
+            .MeasureFrames = k_BenchMeasureFrames,
+        };
+
+        int32_t failures = 0;
+        const IndexedDrawList drawList = BuildIndexedDrawList(scene, params);
+        std::cout << std::format("\n[Bench {} / {}] instances={} sourceTris={}\n",
+                                 cfg_name,
+                                 mode_label,
+                                 params.InstanceCount,
+                                 static_cast<uint64_t>(params.InstanceCount) * tris_per_instance);
+
+        const IndexedRunOutput idxOut = RunIndexedGraph(boot, scene, params, drawList, indexedBenchOpts);
+        PrintTimings("Indexed", idxOut.Timings, drawList.TotalTriangles, std::nullopt, std::nullopt);
+
+        if (!idxOut.Ok)
+        {
+            std::cerr << std::format("[FAIL] Bench {} / {} Indexed failed\n", cfg_name, mode_label);
+            ++failures;
+        }
+
+        const MeshletRunOutput meshOut = RunMeshletsGraph(boot,
+                                                          scene,
+                                                          params,
+                                                          params.MaxChunks,
+                                                          params.MaxVisibleMeshlets,
+                                                          12'000'000u * 3u,
+                                                          meshletBenchOpts);
+        const uint32_t meshDropped = meshOut.Counters[k_CounterDroppedCount];
+        PrintTimings("Meshlets",
+                     meshOut.Timings,
+                     SumBinTriangles(meshOut.Counters),
+                     meshOut.Counters[k_CounterVisibleMeshletCount],
+                     meshDropped);
+
+        if (!meshOut.Ok || meshDropped > 0u)
+        {
+            std::cerr << std::format("[FAIL] Bench {} / {} Meshlets failed (ok={}, dropped={})\n",
+                                     cfg_name,
+                                     mode_label,
+                                     meshOut.Ok,
+                                     meshDropped);
+            ++failures;
+        }
+
+        if (supports_mesh_shader)
+        {
+            const MeshShaderRunOutput msOut = RunMeshShaderGraph(
+                boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, meshletBenchOpts);
+            const uint32_t msDropped = msOut.Counters[k_CounterDroppedCount];
+            PrintTimings("MeshShaders",
+                         msOut.Timings,
+                         SumBinTriangles(msOut.Counters),
+                         msOut.Counters[k_CounterVisibleMeshletCount],
+                         msDropped);
+
+            if (!msOut.Ok || msDropped > 0u)
+            {
+                std::cerr << std::format("[FAIL] Bench {} / {} MeshShaders failed (ok={}, dropped={})\n",
+                                         cfg_name,
+                                         mode_label,
+                                         msOut.Ok,
+                                         msDropped);
+                ++failures;
+            }
+        }
+        else
+        {
+            std::cout << "  MeshShaders: n/a (device does not support MeshShader)\n";
+        }
+
+        return failures;
     }
 
     int32_t RunMeasurements(HeadlessBoot& boot, bool supports_mesh_shader)
     {
-        ResourceContext& resources = boot.Gpu.Resources();
 #ifdef NDEBUG
         constexpr std::string_view k_Config = "Release/RelWithDebInfo";
 #else
         constexpr std::string_view k_Config = "Debug";
 #endif
-        std::cout << std::format("\n=== Measurements (build={}, generated meshes - NO winner picked) ===\n", k_Config);
+        std::cout << std::format(
+            "\n=== Measurements (build={}, {}x{}, warmup={}, median={}f, generated meshes) ===\n",
+            k_Config,
+            k_BenchWidth,
+            k_BenchHeight,
+            k_BenchWarmupFrames,
+            k_BenchMeasureFrames);
         std::cout << "Note: GPU times use Loom PassTimestamps::On (widens barriers per Loom README).\n";
-        std::cout << "Note: VS invocations/triangle = n/a (Loom public API does not expose pipeline-statistics scopes).\n";
 
         SceneData baseMeshScene{};
         const std::optional<PackedMeshMeta> sphere =
@@ -2804,6 +3805,7 @@ namespace
         }
 
         const uint32_t trisPerInstance = baseMeshScene.Lods[0].IndexCount / 3u;
+        const float benchAspect = static_cast<float>(k_BenchWidth) / static_cast<float>(k_BenchHeight);
 
         struct BenchConfig
         {
@@ -2820,59 +3822,75 @@ namespace
             BenchConfig{ "10M-far", 10'000'000u, 180.0f },
         };
 
+        struct BenchMode
+        {
+            std::string_view Label;
+            uint32_t Flags;
+        };
+
+        const std::array<BenchMode, 2> modes
+        {
+            BenchMode{ "cull+lod", 0u },
+            BenchMode
+            {
+                "nocull-lod0",
+                k_ViewFlagDisableFrustumCull | k_ViewFlagDisableConeCull | k_ViewFlagForceLod,
+            },
+        };
+
+        int32_t failures = 0;
+
         for (const BenchConfig& cfg : configs)
         {
             const uint32_t instanceCount = std::max(1u, cfg.TargetTris / trisPerInstance);
             SceneData scene = baseMeshScene;
-            scene.MaterialTable.assign(instanceCount, PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
+            scene.MaterialTable.assign(
+                instanceCount, PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
             scene.Instances.reserve(instanceCount);
-            const uint32_t gridSide = static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<double>(instanceCount))));
+            const uint32_t gridSide =
+                static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<double>(instanceCount))));
 
             for (uint32_t i = 0u; i < instanceCount; ++i)
             {
-                const float x = (static_cast<float>(i % gridSide) - (static_cast<float>(gridSide) * 0.5f)) * 2.5f;
-                const float y = (static_cast<float>(i / gridSide) - (static_cast<float>(gridSide) * 0.5f)) * 2.5f;
-                scene.Instances.push_back(MakeInstance(0u, *sphere, math::Float3{ x, y, -cfg.CameraDist }, math::Float3{ 1.0f, 1.0f, 1.0f }, i, i));
+                const uint32_t col = i % gridSide;
+                const uint32_t row = i / gridSide;
+                const float x = (static_cast<float>(col) - (static_cast<float>(gridSide) * 0.5f)) * 2.5f;
+                const float y = (static_cast<float>(row) - (static_cast<float>(gridSide) * 0.5f)) * 2.5f;
+                scene.Instances.push_back(MakeInstance(
+                    *sphere, math::Float3{ x, y, -cfg.CameraDist }, math::Float3{ 1.0f, 1.0f, 1.0f }, i, i));
             }
 
-            MeshDrawViewParams params{};
-            FillCameraViewParams(params, math::Float3{ 0.0f, 0.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, -cfg.CameraDist }, 1.0f, 1.0f, 0.1f, k_DepthSize);
-            params.InstanceCount = instanceCount;
-            params.MaxChunks = instanceCount * 2u;
-            params.MaxVisibleMeshlets = k_MaxVisibleMeshletsLimit;
-            params.TriangleBudget = 12'000'000u;
-
-            const std::vector<IndexedDrawParams> drawList = BuildIndexedDrawList(scene, params);
-            std::cout << std::format("\n[Bench {}] instances={} sourceTris={}\n",
-                                     cfg.Name,
-                                     instanceCount,
-                                     static_cast<uint64_t>(instanceCount) * trisPerInstance);
-
-            const IndexedRunOutput idxOut = RunIndexedGraph(boot, scene, params, drawList, true);
-            PrintTimings("Indexed", idxOut.Timings);
-
-            const MeshletRunOutput meshOut = RunMeshletsGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, 12'000'000u * 3u, false, false, true);
-            PrintTimings("Meshlets", meshOut.Timings);
-
-            if (supports_mesh_shader)
+            for (const BenchMode& mode : modes)
             {
-                const MeshShaderRunOutput msOut = RunMeshShaderGraph(boot, scene, params, params.MaxChunks, params.MaxVisibleMeshlets, true);
-                PrintTimings("MeshShaders", msOut.Timings);
-            }
-            else
-            {
-                std::cout << "  MeshShaders: n/a (device does not support MeshShader)\n";
+                MeshDrawViewParams params{};
+                FillCameraViewParams(params,
+                                     math::Float3{ 0.0f, 0.0f, 0.0f },
+                                     math::Float3{ 0.0f, 0.0f, -cfg.CameraDist },
+                                     1.0f,
+                                     benchAspect,
+                                     0.1f,
+                                     k_BenchHeight);
+                params.InstanceCount = instanceCount;
+                params.MaxChunks = instanceCount * 2u;
+                params.MaxVisibleMeshlets = k_MaxVisibleMeshletsLimit;
+                params.TriangleBudget = 12'000'000u;
+                params.Flags = mode.Flags;
+                params.ForcedLod = 0u;
+
+                failures += RunBenchRow(
+                    boot, scene, params, cfg.Name, mode.Label, trisPerInstance, supports_mesh_shader);
             }
         }
 
-        return 0;
+        return failures;
     }
 
     std::vector<bootstrap::Need> TestNeeds()
     {
         std::vector<bootstrap::Need> needs;
         needs.append_range(bootstrap::ShaderObjectNeeds());
-        needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Wanted));
+        needs.push_back(bootstrap::NeutralNeed(
+            bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Wanted));
         return needs;
     }
 } // namespace

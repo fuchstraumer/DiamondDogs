@@ -86,7 +86,7 @@ public struct VisibleMeshletRecord
 {
     public uint InstanceIndex;
     public uint MeshletIndex;       // global meshlet index in MeshletsHeap
-    public uint BinAndPart;         // (bin << 16) | (partIndex & 0xFFFF)
+    public uint BinAndPart;         // (bin << 28) | (partIndex & 0x0FFFFFFF)
     public uint FirstTriangleInBin;
 };
 

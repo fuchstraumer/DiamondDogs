@@ -1134,3 +1134,155 @@ TEST(RuntimeMeshTest, F10_StepOverrideRefusesNonPowerOfTwoAndRoundTripsPowerOfTw
     std::error_code ec;
     std::filesystem::remove_all(tempDir, ec);
 }
+
+TEST(RuntimeMeshTest, Mixed16And32BitTwoPartMeshRoundTripsBothStreams)
+{
+    constexpr int32_t k_SmallVerts = 16;
+    constexpr int32_t k_LargeVerts = 70000;
+
+    vy::cook::CookedMesh mesh{};
+    mesh.Vertices.resize(static_cast<size_t>(k_SmallVerts) + static_cast<size_t>(k_LargeVerts));
+
+    for (int32_t i = 0; i < k_SmallVerts; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(k_SmallVerts);
+        mesh.Vertices[static_cast<size_t>(i)] = vy::cook::CanonicalVertex
+        {
+            .Position = math::Float3{ -2.0f + t, 0.25f * static_cast<float>(i % 4), 0.0f },
+            .Normal = math::Float3{ 0.0f, 0.0f, 1.0f },
+            .Tangent = math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f },
+            .Uv0 = math::Float2{ t, 0.5f },
+        };
+    }
+
+    for (int32_t i = 0; i < k_LargeVerts; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(k_LargeVerts);
+        const size_t dstIdx = static_cast<size_t>(k_SmallVerts) + static_cast<size_t>(i);
+        mesh.Vertices[dstIdx] = vy::cook::CanonicalVertex
+        {
+            .Position = math::Float3{ 1.0f + t, 0.5f * std::sin(t * 6.0f), 0.1f * static_cast<float>(i % 3) },
+            .Normal = math::Float3{ 0.0f, 0.0f, 1.0f },
+            .Tangent = math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f },
+            .Uv0 = math::Float2{ t, 0.25f },
+        };
+    }
+
+    // Part 0 (16-bit): two triangles within [0, k_SmallVerts).
+    const std::array<uint32_t, 6> p0Indices{ 0u, 1u, 2u, 2u, 3u, 15u };
+    mesh.Indices.insert(mesh.Indices.end(), p0Indices.begin(), p0Indices.end());
+    mesh.MeshletVertices = { 0u, 1u, 2u, 3u, 15u };
+    mesh.MeshletTriangles = { 0u, 1u, 2u, 2u, 3u, 4u };
+
+    // Part 1 (32-bit): two triangles touching vertices above 65,535 relative to part 1.
+    const uint32_t p1Base = static_cast<uint32_t>(k_SmallVerts);
+    const uint32_t p1Last = p1Base + static_cast<uint32_t>(k_LargeVerts - 1);
+    const uint32_t p1Prev = p1Base + static_cast<uint32_t>(k_LargeVerts - 2);
+    const int32_t p1IndexOffset = static_cast<int32_t>(mesh.Indices.size());
+    const std::array<uint32_t, 6> p1Indices{ p1Base, p1Base + 1u, p1Last, p1Base + 1u, p1Base + 2u, p1Prev };
+    mesh.Indices.insert(mesh.Indices.end(), p1Indices.begin(), p1Indices.end());
+
+    const uint32_t p1MvOffset = static_cast<uint32_t>(mesh.MeshletVertices.size());
+    const uint32_t p1MtOffset = static_cast<uint32_t>(mesh.MeshletTriangles.size());
+    const std::array<uint32_t, 5> p1Mv{ p1Base, p1Base + 1u, p1Last, p1Base + 2u, p1Prev };
+    mesh.MeshletVertices.insert(mesh.MeshletVertices.end(), p1Mv.begin(), p1Mv.end());
+    const std::array<uint8_t, 6> p1Mt{ 0u, 1u, 2u, 1u, 3u, 4u };
+    mesh.MeshletTriangles.insert(mesh.MeshletTriangles.end(), p1Mt.begin(), p1Mt.end());
+
+    mesh.Bounds = vy::cook::ComputeCanonicalBounds(mesh.Vertices);
+    mesh.Meshlets =
+    {
+        vy::cook::CookedMeshlet
+        {
+            .VertexOffset = 0u,
+            .TriangleOffset = 0u,
+            .VertexCount = 5u,
+            .TriangleCount = 2u,
+            .SphereCenter = mesh.Bounds.SphereCenter,
+            .SphereRadius = mesh.Bounds.SphereRadius,
+            .ConeApex = mesh.Bounds.SphereCenter,
+            .ConeAxis = math::Float3{ 0.0f, 0.0f, 1.0f },
+            .ConeCutoff = 1.0f,
+        },
+        vy::cook::CookedMeshlet
+        {
+            .VertexOffset = p1MvOffset,
+            .TriangleOffset = p1MtOffset,
+            .VertexCount = 5u,
+            .TriangleCount = 2u,
+            .SphereCenter = mesh.Bounds.SphereCenter,
+            .SphereRadius = mesh.Bounds.SphereRadius,
+            .ConeApex = mesh.Bounds.SphereCenter,
+            .ConeAxis = math::Float3{ 0.0f, 0.0f, 1.0f },
+            .ConeCutoff = 1.0f,
+        },
+    };
+
+    vy::cook::CookedMeshPart part0{};
+    part0.NodeName = "SmallPart16";
+    part0.MaterialSlotName = "Mat0";
+    part0.MaterialSlotIndex = 0;
+    part0.VertexOffset = 0;
+    part0.VertexCount = k_SmallVerts;
+    part0.Bounds = mesh.Bounds;
+    part0.Lods.push_back(vy::cook::CookedLod
+                         {
+                             .IndexOffset = 0,
+                             .IndexCount = 6,
+                             .SimplificationError = 0.0f,
+                             .MeshletOffset = 0,
+                             .MeshletCount = 1,
+                         });
+
+    vy::cook::CookedMeshPart part1{};
+    part1.NodeName = "LargePart32";
+    part1.MaterialSlotName = "Mat1";
+    part1.MaterialSlotIndex = 1;
+    part1.VertexOffset = k_SmallVerts;
+    part1.VertexCount = k_LargeVerts;
+    part1.Bounds = mesh.Bounds;
+    part1.Lods.push_back(vy::cook::CookedLod
+                         {
+                             .IndexOffset = p1IndexOffset,
+                             .IndexCount = 6,
+                             .SimplificationError = 0.0f,
+                             .MeshletOffset = 1,
+                             .MeshletCount = 1,
+                         });
+
+    mesh.Parts.push_back(std::move(part0));
+    mesh.Parts.push_back(std::move(part1));
+
+    const auto packed = vy::cook::PackRuntimeMesh(
+        mesh,
+        vy::cook::RuntimeMeshPackOptions{
+            .DrawPath = vy::cook::MeshDrawPath::Both,
+            .MaxPositionStep = vy::cook::k_DefaultMaxPositionStep,
+            .StepOverride = 0.0f,
+        });
+    ASSERT_TRUE(packed.has_value());
+
+    const auto parsed = vy::cook::ReadRuntimeMesh(packed->Bytes);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_EQ(parsed->Parts.size(), 2u);
+
+    const uint32_t bit32 = static_cast<uint32_t>(vy::cook::RuntimePartFlags::Index32Bit);
+    EXPECT_EQ(parsed->Parts[0].Flags & bit32, 0u);
+    EXPECT_NE(parsed->Parts[1].Flags & bit32, 0u);
+    EXPECT_EQ(parsed->Indices16.size(), 6u);
+    EXPECT_EQ(parsed->Indices32.size(), 6u);
+    EXPECT_EQ(parsed->MeshletVertices16.size(), 5u);
+    EXPECT_EQ(parsed->MeshletVertices32.size(), 5u);
+
+    const auto p0IdxTris = CollectIndexedTriangles(*parsed, parsed->Parts[0], parsed->Lods[parsed->Parts[0].FirstLod]);
+    const auto p0MlTris = CollectMeshletTriangles(*parsed, parsed->Parts[0], parsed->Lods[parsed->Parts[0].FirstLod]);
+    EXPECT_EQ(p0IdxTris, p0MlTris);
+    EXPECT_EQ(p0IdxTris.size(), 2u);
+
+    const auto p1IdxTris = CollectIndexedTriangles(*parsed, parsed->Parts[1], parsed->Lods[parsed->Parts[1].FirstLod]);
+    const auto p1MlTris = CollectMeshletTriangles(*parsed, parsed->Parts[1], parsed->Lods[parsed->Parts[1].FirstLod]);
+    EXPECT_EQ(p1IdxTris, p1MlTris);
+    EXPECT_EQ(p1IdxTris.size(), 2u);
+    EXPECT_TRUE(p1MlTris.contains(MakeOrderedTriangle(0u, 1u, static_cast<uint32_t>(k_LargeVerts - 1))));
+    EXPECT_TRUE(p1MlTris.contains(MakeOrderedTriangle(1u, 2u, static_cast<uint32_t>(k_LargeVerts - 2))));
+}

@@ -3,8 +3,8 @@ import LodestoneAttributes;
 import LodestoneBuffers;
 import ddMeshDecode;
 
-// Headless GPU parity harness for ddMeshDecode.slang. Also serves as the SPIR-V and WGSL cook target
-// for ddMeshDecode so both backends compile through the same uint-word code path.
+// Headless SPIR-V GPU parity harness for ddMeshDecode.slang. WGSL validation requires a Tint-enabled
+// Lodestone build and is not cooked by this native target.
 //
 // Params layout (uint words):
 //   0..2 : Origin.xyz (asfloat)
