@@ -64,7 +64,7 @@ LINE_RULES: tuple[LineRule, ...] = (
     LineRule(
         rule_id="DD-STYLE-M-PREFIX",
         severity="FAIL",
-        pattern=re.compile(r"\bm_[A-Za-z][A-Za-z0-9_]*\b"),
+        pattern=re.compile(r"(?<![.>])\bm_[A-Za-z][A-Za-z0-9_]*\b"),
         message="Forbidden 'm_' member prefix (use camelCase for private members).",
     ),
     LineRule(

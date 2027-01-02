@@ -1,0 +1,799 @@
+#include "AssetKind.hpp"
+#include "ContentTypes.hpp"
+#include "Executor.hpp"
+#include "ExecutorTypes.hpp"
+#include "ImageDataFormats.hpp"
+#include "Ingest.hpp"
+#include "KindRegistry.hpp"
+#include "ParamsBox.hpp"
+#include "RecipeTable.hpp"
+#include "ScratchFolder.hpp"
+#include "SourceKind.hpp"
+#include "SourceTable.hpp"
+#include "ToolKind.hpp"
+#include "ToolTable.hpp"
+#include "async/Scheduler.hpp"
+#include "async/WorkerThreads.hpp"
+#include "math/Math.hpp"
+#include "math/MathStorage.hpp"
+#include "ufbx.h"
+#include "verity/cook/AssetCookRules.hpp"
+#include "verity/cook/BasisEncodeKind.hpp"
+#include "verity/cook/CanonicalMesh.hpp"
+#include "verity/cook/FbxMeshExtractKind.hpp"
+#include "verity/cook/ImageDecodeKind.hpp"
+#include "verity/cook/Ktx2Transcoder.hpp"
+#include "verity/cook/MegapackMeshKind.hpp"
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#if defined(__clang__)
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wall"
+    #pragma clang diagnostic ignored "-Wextra"
+    #pragma clang diagnostic ignored "-Wunused-function"
+    #pragma clang diagnostic ignored "-Wmissing-field-initializers"
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+    #pragma warning(push, 0)
+#endif
+#include "stb_image_write.h"
+#if defined(__clang__)
+    #pragma clang diagnostic pop
+#elif defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
+
+namespace
+{
+struct TempDirGuard
+{
+    std::filesystem::path Path;
+
+    explicit TempDirGuard(std::string_view tag)
+    {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        Path = std::filesystem::temp_directory_path() /
+               ("dd_mesh_extract_" + std::string{ tag } + "_" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::create_directories(Path, ec);
+    }
+
+    ~TempDirGuard()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(Path, ec);
+    }
+
+    TempDirGuard(const TempDirGuard&) = delete;
+    TempDirGuard& operator=(const TempDirGuard&) = delete;
+};
+
+struct IndependentFbxOracle
+{
+    int32_t PartCount{ 0 };
+    int32_t TriangleCount{ 0 };
+};
+
+[[nodiscard]] IndependentFbxOracle CountFbxWithDirectUfbx(const std::filesystem::path& path);
+[[nodiscard]] std::vector<std::byte> EncodePngRgba(int32_t width,
+                                                   int32_t height,
+                                                   std::span<const uint8_t> rgba);
+[[nodiscard]] std::vector<std::byte> MakeSyntheticMegapackV3Quad();
+[[nodiscard]] std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
+                                                    int32_t height,
+                                                    std::span<const uint16_t> pixels);
+[[nodiscard]] cc::ToolDescription MakeToolDesc(const std::filesystem::path& exe_path);
+void PumpRootUntilSettled(cc::Root& root, foundation::Scheduler& scheduler);
+void DrainExecutor(cc::Executor& executor, foundation::Scheduler& scheduler);
+} // namespace
+
+TEST(MeshAndTextureExtractTest, FbxExtractMatchesDirectUfbxOracleOnMultiMaterialAndNestedFixtures)
+{
+    const std::array<std::string_view, 3> fixtures
+    {
+        "blender_suzanne_multimaterial_7400_binary.fbx",
+        "blender_279_nested_meshes_7400_binary.fbx",
+        "max_pbr_metal_rough_material_7700_ascii.fbx",
+    };
+
+    TempDirGuard temp{ "fbx_oracle" };
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::AssetKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    cc::ToolTable tools;
+    const auto importerKey = tools.Add(MakeToolDesc(VERITY_MESH_IMPORTER_PATH));
+    ASSERT_TRUE(importerKey.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    for (const std::string_view fixtureName : fixtures)
+    {
+        const std::filesystem::path fbxPath = std::filesystem::path{ VERITY_UFBX_DATA_DIR } / fixtureName;
+        ASSERT_TRUE(std::filesystem::exists(fbxPath)) << fbxPath.string();
+
+        const IndependentFbxOracle oracle = CountFbxWithDirectUfbx(fbxPath);
+        ASSERT_GT(oracle.PartCount, 0);
+        ASSERT_GT(oracle.TriangleCount, 0);
+
+        const auto srcKey = sources.Add(fbxPath);
+        ASSERT_TRUE(srcKey.has_value());
+
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::MakeToolNode(*importerKey));
+        graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::FbxMeshExtractKind::Name },
+                                  .Params = cc::ParamsBox::Make(vy::cook::FbxMeshExtractParams{}),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Importer" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value()) << fixtureName;
+        const cc::RecipeId extractId = ingested->NodeRecipes[2];
+
+        cc::Root root{ executor };
+        root.Retarget(extractId, cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        ASSERT_EQ(root.View().State, cc::TargetState::Succeeded) << fixtureName;
+
+        const auto taken = root.Take();
+        ASSERT_TRUE(taken.has_value()) << fixtureName;
+        ASSERT_EQ(taken->Outputs.size(), 1u);
+
+        const auto decoded = vy::cook::ReadCanonicalMesh(taken->Outputs[0].ReadBytes());
+        ASSERT_TRUE(decoded.has_value()) << fixtureName;
+        EXPECT_EQ(std::ssize(decoded->Parts), oracle.PartCount) << fixtureName;
+        EXPECT_EQ(static_cast<int32_t>(decoded->Indices.size() / 3u), oracle.TriangleCount) << fixtureName;
+        EXPECT_EQ(vy::cook::ValidateCanonicalMesh(*decoded), vy::cook::CanonicalMeshError::Success);
+    }
+
+    DrainExecutor(executor, scheduler);
+}
+
+TEST(MeshAndTextureExtractTest, CrashingFbxImporterTripsBrokenKindsAndRecoversOnReset)
+{
+    TempDirGuard temp{ "fbx_crash" };
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::AssetKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    cc::ToolTable tools;
+    const auto importerKey = tools.Add(MakeToolDesc(VERITY_MESH_IMPORTER_PATH));
+    ASSERT_TRUE(importerKey.has_value());
+
+    const std::filesystem::path fbxPath =
+        std::filesystem::path{ VERITY_UFBX_DATA_DIR } / "blender_suzanne_multimaterial_7400_binary.fbx";
+    const auto srcKey = sources.Add(fbxPath);
+    ASSERT_TRUE(srcKey.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    for (int32_t crashAttempt = 0; crashAttempt < 3; ++crashAttempt)
+    {
+        vy::cook::FbxMeshExtractParams crashParams{};
+        crashParams.UnitScaleMeters = 1.0f + (0.01f * static_cast<float>(crashAttempt));
+        crashParams.SimulateCrash = true;
+
+        cc::AuthoredGraph crashGraph;
+        crashGraph.Nodes.push_back(cc::MakeToolNode(*importerKey));
+        crashGraph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        crashGraph.Nodes.push_back(cc::AuthoredNode
+                                   {
+                                       .KindName = std::string{ vy::cook::FbxMeshExtractKind::Name },
+                                       .Params = cc::ParamsBox::Make(crashParams),
+                                   });
+        crashGraph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Importer" });
+        crashGraph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+        const auto ingested = cc::Ingest(crashGraph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[2], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Failed);
+    }
+
+    const std::optional<cc::KindId> extractKindId = kinds.Find(vy::cook::FbxMeshExtractKind::Name);
+    ASSERT_TRUE(extractKindId.has_value());
+    const std::vector<cc::KindId> broken = executor.BrokenKinds();
+    ASSERT_NE(std::find(broken.begin(), broken.end(), *extractKindId), broken.end());
+
+    executor.ResetBrokenKind(*extractKindId);
+    EXPECT_TRUE(executor.BrokenKinds().empty());
+
+    cc::AuthoredGraph okGraph;
+    okGraph.Nodes.push_back(cc::MakeToolNode(*importerKey));
+    okGraph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+    okGraph.Nodes.push_back(cc::AuthoredNode
+                            {
+                                .KindName = std::string{ vy::cook::FbxMeshExtractKind::Name },
+                                .Params = cc::ParamsBox::Make(vy::cook::FbxMeshExtractParams{}),
+                            });
+    okGraph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Importer" });
+    okGraph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+    const auto okIngested = cc::Ingest(okGraph, kinds, recipes);
+    ASSERT_TRUE(okIngested.has_value());
+
+    {
+        cc::Root okRoot{ executor };
+        okRoot.Retarget(okIngested->NodeRecipes[2], cc::Transience::Committed);
+        PumpRootUntilSettled(okRoot, scheduler);
+        EXPECT_EQ(okRoot.View().State, cc::TargetState::Succeeded);
+    }
+
+    DrainExecutor(executor, scheduler);
+}
+
+TEST(MeshAndTextureExtractTest, PngDecodeToKtx2AndTranscodeMatchesSyntheticOracleWithinRmse)
+{
+    TempDirGuard temp{ "ktx2_rmse" };
+    constexpr int32_t k_Size = 32;
+    std::vector<uint8_t> rgba(static_cast<size_t>(k_Size * k_Size * 4));
+
+    for (int32_t y = 0; y < k_Size; ++y)
+    {
+        for (int32_t x = 0; x < k_Size; ++x)
+        {
+            const size_t idx = static_cast<size_t>(((y * k_Size) + x) * 4);
+            rgba[idx] = static_cast<uint8_t>((x * 255) / (k_Size - 1));
+            rgba[idx + 1u] = static_cast<uint8_t>((y * 255) / (k_Size - 1));
+            rgba[idx + 2u] = 128u;
+            rgba[idx + 3u] = 255u;
+        }
+    }
+
+    const std::vector<std::byte> pngBytes = EncodePngRgba(k_Size, k_Size, rgba);
+    ASSERT_FALSE(pngBytes.empty());
+
+    const std::filesystem::path pngPath = temp.Path / "grad.png";
+    {
+        std::ofstream out{ pngPath, std::ios::binary | std::ios::trunc };
+        out.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+    }
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::AssetKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    cc::ToolTable tools;
+    const auto srcKey = sources.Add(pngPath);
+    const auto encoderKey = tools.Add(MakeToolDesc(VERITY_BASIS_ENCODER_PATH));
+    ASSERT_TRUE(srcKey.has_value());
+    ASSERT_TRUE(encoderKey.has_value());
+
+    cc::AuthoredGraph graph;
+    graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+    graph.Nodes.push_back(cc::MakeToolNode(*encoderKey));
+    graph.Nodes.push_back(cc::AuthoredNode
+                          {
+                              .KindName = std::string{ vy::cook::ImageDecodeKind::Name },
+                              .Params = cc::ParamsBox::Make(vy::cook::ImageDecodeParams{}),
+                          });
+
+    vy::cook::BasisEncodeParams encParams{};
+    encParams.Mode = vy::cook::BasisLayerMode::ColorSrgb;
+    encParams.PackLevel = 1u;
+    graph.Nodes.push_back(cc::AuthoredNode
+                          {
+                              .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
+                              .Params = cc::ParamsBox::Make(encParams),
+                          });
+    graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Contents", 2u, "Source" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Tool", 3u, "Encoder" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 2u, "Image", 3u, "Source" });
+
+    cc::RecipeTable recipes;
+    const auto ingested = cc::Ingest(graph, kinds, recipes);
+    ASSERT_TRUE(ingested.has_value());
+
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    std::vector<std::byte> ktx2Copy;
+    {
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[3], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+        const auto taken = root.Take();
+        ASSERT_TRUE(taken.has_value());
+        ASSERT_EQ(taken->Outputs.size(), 1u);
+        const std::span<const std::byte> bytes = taken->Outputs[0].ReadBytes();
+        ktx2Copy.assign(bytes.begin(), bytes.end());
+    }
+
+    DrainExecutor(executor, scheduler);
+
+    const auto bc7 = vy::cook::TranscodeKtx2ToGpuBlocks(ktx2Copy, vy::cook::TranscodeTargetFormat::Bc7Srgb);
+    ASSERT_TRUE(bc7.has_value());
+    EXPECT_EQ(bc7->Width, k_Size);
+    EXPECT_EQ(bc7->Height, k_Size);
+    EXPECT_EQ(bc7->ComponentFormat, ImageComponentFormats::BC7);
+    EXPECT_TRUE(bc7->IsSrgb);
+    ASSERT_GE(bc7->Mips.size(), 5u);
+    EXPECT_EQ(bc7->Mips[0].Bytes.size(), static_cast<size_t>((k_Size / 4) * (k_Size / 4) * 16));
+
+    const auto rgbaDecoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(ktx2Copy, vy::cook::TranscodeTargetFormat::Rgba8Srgb);
+    ASSERT_TRUE(rgbaDecoded.has_value());
+    ASSERT_EQ(rgbaDecoded->Mips[0].Bytes.size(), rgba.size());
+
+    double sqErr = 0.0;
+
+    for (size_t i = 0u; i < rgba.size(); ++i)
+    {
+        const double diff =
+            static_cast<double>(static_cast<uint8_t>(rgbaDecoded->Mips[0].Bytes[i])) -
+            static_cast<double>(rgba[i]);
+        sqErr += (diff * diff);
+    }
+
+    const double rmse = std::sqrt(sqErr / static_cast<double>(rgba.size()));
+    EXPECT_LT(rmse, 4.0);
+
+    const std::array<uint16_t, 16> rawHeights
+    {
+        0u, 4096u, 8192u, 12288u,
+        16384u, 20480u, 24576u, 28672u,
+        32768u, 36864u, 40960u, 45056u,
+        49152u, 53248u, 57344u, 65535u,
+    };
+    const std::vector<std::byte> r16Ktx2 = MakeRawR16Ktx2(4, 4, rawHeights);
+    const auto r16Decoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(r16Ktx2, vy::cook::TranscodeTargetFormat::R16Unorm);
+    ASSERT_TRUE(r16Decoded.has_value());
+    EXPECT_EQ(r16Decoded->ComponentFormat, ImageComponentFormats::R16);
+    ASSERT_EQ(r16Decoded->Mips.size(), 1u);
+    ASSERT_EQ(r16Decoded->Mips[0].Bytes.size(), rawHeights.size() * sizeof(uint16_t));
+    EXPECT_EQ(std::memcmp(r16Decoded->Mips[0].Bytes.data(),
+                          rawHeights.data(),
+                          rawHeights.size() * sizeof(uint16_t)),
+              0);
+}
+
+TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTangentsMatchAnalyticBasis)
+{
+    const std::vector<std::byte> v3Bytes = MakeSyntheticMegapackV3Quad();
+    const auto decoded = vy::cook::DecodeMegapackMeshV3(v3Bytes, "", 1.0f);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->Parts.size(), 1u);
+    EXPECT_EQ(decoded->Parts[0].NodeName, "Rock_Var1");
+    EXPECT_EQ(decoded->Parts[0].MaterialSlotName, "M_Rock");
+    EXPECT_EQ(decoded->Vertices.size(), 4u);
+    EXPECT_EQ(decoded->Indices.size(), 6u);
+
+    std::vector<vy::cook::CanonicalVertex> verts(12);
+    std::vector<uint32_t> indices;
+
+    for (int32_t i = 0; i < 12; ++i)
+    {
+        const float fx = static_cast<float>(i % 4);
+        const float fz = static_cast<float>(i / 4);
+        verts[static_cast<size_t>(i)].Position = math::Float3{ fx, 0.0f, fz };
+        verts[static_cast<size_t>(i)].Normal = math::Float3{ 0.0f, 1.0f, 0.0f };
+        verts[static_cast<size_t>(i)].Tangent = math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
+        verts[static_cast<size_t>(i)].Uv0 = math::Float2{ fx * 0.25f, fz * 0.25f };
+    }
+
+    verts[0].Tangent = math::Float4{ 0.0f, 0.0f, 1.0f, -1.0f };
+
+    for (int32_t r = 0; r < 2; ++r)
+    {
+        for (int32_t c = 0; c < 3; ++c)
+        {
+            const uint32_t v0 = static_cast<uint32_t>((r * 4) + c);
+            const uint32_t v1 = v0 + 1u;
+            const uint32_t v2 = v0 + 4u;
+            const uint32_t v3 = v2 + 1u;
+            indices.insert(indices.end(), { v0, v2, v1, v1, v2, v3 });
+        }
+    }
+
+    vy::cook::ComputeMissingTangentsSimd(verts, indices);
+
+    EXPECT_NEAR(verts[0].Tangent.z, 1.0f, 1.0e-5f);
+    EXPECT_NEAR(verts[0].Tangent.w, -1.0f, 1.0e-5f);
+
+    for (size_t i = 1u; i < verts.size(); ++i)
+    {
+        const math::Vector n = math::ToVector(verts[i].Normal);
+        const math::Vector t = math::ToVector(math::Float3{ verts[i].Tangent.x,
+                                                            verts[i].Tangent.y,
+                                                            verts[i].Tangent.z });
+        EXPECT_NEAR(t.Length<3>(), 1.0f, 1.0e-5f);
+        EXPECT_NEAR(n.Dot<3>(t), 0.0f, 1.0e-5f);
+        EXPECT_NEAR(verts[i].Tangent.x, 1.0f, 1.0e-5f);
+        EXPECT_NEAR(std::fabs(verts[i].Tangent.w), 1.0f, 1.0e-5f);
+    }
+}
+
+namespace
+{
+IndependentFbxOracle CountFbxWithDirectUfbx(const std::filesystem::path& path)
+{
+    ufbx_load_opts opts{};
+    opts.target_axes = ufbx_axes_right_handed_y_up;
+    opts.target_unit_meters = 1.0;
+    opts.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY;
+    opts.ignore_animation = true;
+
+    ufbx_error err{};
+    ufbx_scene* scene = ufbx_load_file(path.string().c_str(), &opts, &err);
+
+    if (scene == nullptr)
+    {
+        return {};
+    }
+
+    IndependentFbxOracle oracle{};
+
+    for (size_t n = 0u; n < scene->nodes.count; ++n)
+    {
+        const ufbx_node* node = scene->nodes.data[n];
+
+        if (node == nullptr || node->mesh == nullptr)
+        {
+            continue;
+        }
+
+        const ufbx_mesh* mesh = node->mesh;
+
+        for (size_t p = 0u; p < mesh->material_parts.count; ++p)
+        {
+            const ufbx_mesh_part& part = mesh->material_parts.data[p];
+
+            if (part.num_triangles == 0u)
+            {
+                continue;
+            }
+
+            ++oracle.PartCount;
+            oracle.TriangleCount += static_cast<int32_t>(part.num_triangles);
+        }
+    }
+
+    ufbx_free_scene(scene);
+    return oracle;
+}
+
+std::vector<std::byte> EncodePngRgba(int32_t width,
+                                     int32_t height,
+                                     std::span<const uint8_t> rgba)
+{
+    std::vector<std::byte> out;
+    const auto writeCallback = [](void* ctx, void* data, int size)
+    {
+        auto* buffer = static_cast<std::vector<std::byte>*>(ctx);
+        const auto* raw = static_cast<const std::byte*>(data);
+        buffer->insert(buffer->end(), raw, raw + size);
+    };
+    const int ok = stbi_write_png_to_func(writeCallback, &out, width, height, 4, rgba.data(), width * 4);
+    return (ok != 0) ? out : std::vector<std::byte>{};
+}
+
+std::vector<std::byte> MakeSyntheticMegapackV3Quad()
+{
+    struct PackedVertex
+    {
+        float Position[3];
+        float Normal[3];
+        float TexCoord[2];
+        float Tangent[4];
+    };
+    struct PackedGroup
+    {
+        uint32_t Depth;
+        float Center[3];
+        float Radius;
+        float Error;
+        uint32_t FirstCluster;
+        uint32_t ClusterCount;
+    };
+    struct PackedCluster
+    {
+        float Center[3];
+        float Radius;
+        int8_t ConeAxis[3];
+        int8_t ConeCutoff;
+        uint32_t RefinedGroup;
+        uint32_t VertexOffset;
+        uint32_t TriangleOffset;
+        uint32_t VertexCount;
+        uint32_t TriangleCount;
+    };
+    struct PackedNode
+    {
+        uint32_t NameOffset;
+        uint32_t FirstPart;
+        uint32_t PartCount;
+        float NodeToWorld[12];
+        float BoundsMin[3];
+        float BoundsMax[3];
+    };
+    struct PackedPart
+    {
+        uint32_t NodeIndex;
+        uint32_t MaterialIndex;
+        uint32_t FirstVertex;
+        uint32_t VertexCount;
+        uint32_t FirstGroup;
+        uint32_t GroupCount;
+        uint32_t FirstCluster;
+        uint32_t ClusterCount;
+        uint32_t FirstVertexReference;
+        uint32_t VertexReferenceCount;
+        uint32_t TriangleByteOffset;
+        uint32_t TriangleByteCount;
+        uint32_t LevelCount;
+        float BoundsMin[3];
+        float BoundsMax[3];
+    };
+    struct PackedMaterial
+    {
+        uint32_t NameOffset;
+    };
+    struct PackedHeader
+    {
+        uint32_t Magic;
+        uint32_t Version;
+        uint32_t VertexCount;
+        uint32_t VertexStride;
+        uint32_t GroupCount;
+        uint32_t ClusterCount;
+        uint32_t VertexReferenceCount;
+        uint32_t TriangleByteCount;
+        uint32_t LevelCount;
+        float BoundsMin[3];
+        float BoundsMax[3];
+        uint32_t NodeCount;
+        uint32_t PartCount;
+        uint32_t MaterialCount;
+        uint32_t StringTableByteCount;
+    };
+
+    const std::string strings = std::string{ "Rock_Var1" } + '\0' + "M_Rock" + '\0';
+    const size_t strPad = (4u - (strings.size() & 3u)) & 3u;
+
+    const std::array<PackedVertex, 4> verts
+    {
+        PackedVertex{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        PackedVertex{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        PackedVertex{ { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        PackedVertex{ { 1.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+    };
+    const std::array<uint32_t, 4> vrefs{ 0u, 1u, 2u, 3u };
+    const std::array<uint8_t, 6> tris{ 0u, 2u, 1u, 1u, 2u, 3u };
+    const size_t triPad = (4u - (tris.size() & 3u)) & 3u;
+
+    const PackedNode node
+    {
+        .NameOffset = 0u,
+        .FirstPart = 0u,
+        .PartCount = 1u,
+        .NodeToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+    };
+    const PackedPart part
+    {
+        .NodeIndex = 0u,
+        .MaterialIndex = 0u,
+        .FirstVertex = 0u,
+        .VertexCount = 4u,
+        .FirstGroup = 0u,
+        .GroupCount = 1u,
+        .FirstCluster = 0u,
+        .ClusterCount = 1u,
+        .FirstVertexReference = 0u,
+        .VertexReferenceCount = 4u,
+        .TriangleByteOffset = 0u,
+        .TriangleByteCount = 6u,
+        .LevelCount = 1u,
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+    };
+    const PackedMaterial mat{ .NameOffset = 10u };
+    const PackedGroup group
+    {
+        .Depth = 0u,
+        .Center = { 0.5f, 0.0f, 0.5f },
+        .Radius = 0.7071f,
+        .Error = 0.0f,
+        .FirstCluster = 0u,
+        .ClusterCount = 1u,
+    };
+    const PackedCluster cluster
+    {
+        .Center = { 0.5f, 0.0f, 0.5f },
+        .Radius = 0.7071f,
+        .ConeAxis = { 0, 127, 0 },
+        .ConeCutoff = 127,
+        .RefinedGroup = 0xFFFFFFFFu,
+        .VertexOffset = 0u,
+        .TriangleOffset = 0u,
+        .VertexCount = 4u,
+        .TriangleCount = 2u,
+    };
+    const PackedHeader header
+    {
+        .Magic = 0x4B50534Du,
+        .Version = 3u,
+        .VertexCount = 4u,
+        .VertexStride = sizeof(PackedVertex),
+        .GroupCount = 1u,
+        .ClusterCount = 1u,
+        .VertexReferenceCount = 4u,
+        .TriangleByteCount = 6u,
+        .LevelCount = 1u,
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+        .NodeCount = 1u,
+        .PartCount = 1u,
+        .MaterialCount = 1u,
+        .StringTableByteCount = static_cast<uint32_t>(strings.size()),
+    };
+
+    std::vector<std::byte> out;
+    const auto appendRaw = [&](const void* ptr, size_t count)
+    {
+        const auto* raw = static_cast<const std::byte*>(ptr);
+        out.insert(out.end(), raw, raw + count);
+    };
+
+    appendRaw(&header, sizeof(header));
+    appendRaw(&node, sizeof(node));
+    appendRaw(&part, sizeof(part));
+    appendRaw(&mat, sizeof(mat));
+    appendRaw(strings.data(), strings.size());
+    out.resize(out.size() + strPad, std::byte{ 0 });
+    appendRaw(verts.data(), sizeof(verts));
+    appendRaw(&group, sizeof(group));
+    appendRaw(&cluster, sizeof(cluster));
+    appendRaw(vrefs.data(), sizeof(vrefs));
+    appendRaw(tris.data(), sizeof(tris));
+    out.resize(out.size() + triPad, std::byte{ 0 });
+    return out;
+}
+
+std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
+                                      int32_t height,
+                                      std::span<const uint16_t> pixels)
+{
+    constexpr std::array<uint8_t, 12> k_Magic
+    {
+        0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u, 0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+    };
+    const size_t dataOffset = 80u + 24u;
+    const size_t dataBytes = pixels.size() * sizeof(uint16_t);
+    std::vector<std::byte> out(dataOffset + dataBytes, std::byte{ 0 });
+
+    const auto putU32 = [&](size_t off, uint32_t v)
+    {
+        out[off] = static_cast<std::byte>(v & 0xFFu);
+        out[off + 1u] = static_cast<std::byte>((v >> 8u) & 0xFFu);
+        out[off + 2u] = static_cast<std::byte>((v >> 16u) & 0xFFu);
+        out[off + 3u] = static_cast<std::byte>((v >> 24u) & 0xFFu);
+    };
+    const auto putU64 = [&](size_t off, uint64_t v)
+    {
+        putU32(off, static_cast<uint32_t>(v & 0xFFFFFFFFull));
+        putU32(off + 4u, static_cast<uint32_t>((v >> 32u) & 0xFFFFFFFFull));
+    };
+
+    for (size_t i = 0u; i < k_Magic.size(); ++i)
+    {
+        out[i] = static_cast<std::byte>(k_Magic[i]);
+    }
+
+    putU32(12u, 70u);
+    putU32(16u, 2u);
+    putU32(20u, static_cast<uint32_t>(width));
+    putU32(24u, static_cast<uint32_t>(height));
+    putU32(40u, 1u);
+    putU32(44u, 0u);
+    putU64(80u, dataOffset);
+    putU64(88u, dataBytes);
+    putU64(96u, dataBytes);
+    std::memcpy(out.data() + dataOffset, pixels.data(), dataBytes);
+    return out;
+}
+
+cc::ToolDescription MakeToolDesc(const std::filesystem::path& exe_path)
+{
+    return cc::ToolDescription
+    {
+        .Folder = exe_path.parent_path(),
+        .Program = exe_path.filename().string(),
+    };
+}
+
+void PumpRootUntilSettled(cc::Root& root, foundation::Scheduler& scheduler)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{ 60 };
+
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        scheduler.Tick();
+        const cc::TargetState state = root.View().State;
+
+        if (state == cc::TargetState::Succeeded || state == cc::TargetState::Failed)
+        {
+            return;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+    }
+}
+
+void DrainExecutor(cc::Executor& executor, foundation::Scheduler& scheduler)
+{
+    executor.Shutdown();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{ 30 };
+
+    while (!executor.Idle() && std::chrono::steady_clock::now() < deadline)
+    {
+        scheduler.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    }
+}
+} // namespace

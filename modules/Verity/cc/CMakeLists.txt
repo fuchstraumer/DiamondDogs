@@ -1,12 +1,86 @@
 set(VERITY_CC_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/AssetCookRules.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/BasisEncodeKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/CanonicalMesh.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/FbxMeshExtractKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/ImageDecodeKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/Ktx2Transcoder.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MegapackMeshKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MeshCookKinds.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/SnapshotCook.hpp"
 )
 
 set(VERITY_CC_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetCookRules.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/BasisEncodeKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/CanonicalMesh.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/FbxMeshExtractKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ImageDecodeKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Ktx2Transcoder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MegapackMeshKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MeshCookKinds.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SnapshotCook.cpp"
 )
+
+if(NOT TARGET ufbx_lib)
+    add_library(ufbx_lib STATIC
+        "${PROJECT_SOURCE_DIR}/third_party/ufbx/ufbx.c"
+    )
+    target_include_directories(ufbx_lib PUBLIC
+        "${PROJECT_SOURCE_DIR}/third_party/ufbx"
+    )
+    set_target_properties(ufbx_lib PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        FOLDER "ThirdParty"
+    )
+    if(MSVC)
+        target_compile_options(ufbx_lib PRIVATE /W0)
+    else()
+        target_compile_options(ufbx_lib PRIVATE -w)
+    endif()
+endif()
+
+if(NOT TARGET meshoptimizer)
+    set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+    set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
+    set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/meshoptimizer"
+                     "${CMAKE_BINARY_DIR}/third_party/meshoptimizer"
+                     EXCLUDE_FROM_ALL)
+    set_target_properties(meshoptimizer PROPERTIES FOLDER "ThirdParty")
+endif()
+
+if(NOT TARGET basisu_transcoder)
+    add_library(basisu_transcoder STATIC
+        "${PROJECT_SOURCE_DIR}/third_party/basis_universal/transcoder/basisu_transcoder.cpp"
+        "${PROJECT_SOURCE_DIR}/third_party/basis_universal/zstd/zstd.c"
+    )
+    target_include_directories(basisu_transcoder PUBLIC
+        "${PROJECT_SOURCE_DIR}/third_party/basis_universal"
+    )
+    target_compile_definitions(basisu_transcoder PUBLIC
+        BASISD_SUPPORT_KTX2=1
+        BASISD_SUPPORT_KTX2_ZSTD=1
+        BASISD_SUPPORT_BC7=1
+        BASISD_SUPPORT_ATC=0
+        BASISD_SUPPORT_PVRTC1=0
+        BASISD_SUPPORT_PVRTC2=0
+        BASISD_SUPPORT_FXT1=0
+        BASISD_SUPPORT_ETC2_EAC_A8=0
+    )
+    set_target_properties(basisu_transcoder PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED YES
+        FOLDER "ThirdParty"
+    )
+    if(MSVC)
+        target_compile_options(basisu_transcoder PRIVATE /W0)
+    else()
+        target_compile_options(basisu_transcoder PRIVATE -w)
+    endif()
+endif()
 
 add_module(verity_cc
     ${VERITY_CC_HEADERS}
@@ -17,17 +91,33 @@ target_include_directories(verity_cc PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../types/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../Assets/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../ContentCompiler/include"
     "${PROJECT_SOURCE_DIR}/foundation/include"
 )
 
+target_include_directories(verity_cc PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/stb"
+    "${PROJECT_SOURCE_DIR}/third_party/json/include"
+)
+
 target_link_libraries(verity_cc PUBLIC
     verity
+    asset_types
     content_compiler
     foundation
 )
 
+target_link_libraries(verity_cc PRIVATE
+    meshoptimizer
+    basisu_transcoder
+)
+
 set_target_properties(verity_cc PROPERTIES FOLDER "Modules")
+
+if(COMMAND bootstrap_assert_no_rhi)
+    bootstrap_assert_no_rhi(verity_cc)
+endif()
 
 if(NOT TARGET basisu_encoder)
     set(BASISU_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -66,6 +156,36 @@ if(MSVC)
 endif()
 
 set_target_properties(VerityBasisEncoder PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED YES
+    FOLDER "Tools"
+)
+
+add_executable(VerityMeshImporter
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/VerityMeshImporter.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/CanonicalMesh.cpp"
+)
+
+target_link_libraries(VerityMeshImporter PRIVATE
+    ufbx_lib
+    foundation
+)
+
+target_include_directories(VerityMeshImporter PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/foundation/include"
+)
+
+if(MSVC)
+    target_compile_definitions(VerityMeshImporter PRIVATE NOMINMAX)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(VerityMeshImporter PRIVATE /W4 -Wno-missing-field-initializers)
+    else()
+        target_compile_options(VerityMeshImporter PRIVATE /W4)
+    endif()
+endif()
+
+set_target_properties(VerityMeshImporter PROPERTIES
     CXX_STANDARD 23
     CXX_STANDARD_REQUIRED YES
     FOLDER "Tools"

@@ -24,17 +24,21 @@ set(VERITY_TEST_SOURCES
     test_verity_host.cpp
     test_verity_tools.cpp
     test_snapshot_cook.cpp
+    test_mesh_and_texture_extract.cpp
+    test_asset_cook_pipeline.cpp
     test_verity_v1_acceptance.cpp
     test_verity_v2_acceptance.cpp
 )
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity;verity_cc;verity_tools;verity_ui;agent_tools;content_compiler;basisu_encoder;asset_types;world_runtime;world_types")
+    "verity_assets;verity;verity_cc;verity_tools;verity_ui;agent_tools;content_compiler;basisu_transcoder;ufbx_lib;asset_types;world_runtime;world_types")
 
 target_include_directories(verity_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/json/include"
     "${PROJECT_SOURCE_DIR}/third_party/basis_universal"
+    "${PROJECT_SOURCE_DIR}/third_party/ufbx"
+    "${PROJECT_SOURCE_DIR}/third_party/stb"
 )
 
 add_executable(verity_crash_worker
@@ -45,11 +49,13 @@ target_include_directories(verity_crash_worker PRIVATE "${PROJECT_SOURCE_DIR}/th
 set_target_properties(verity_crash_worker PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 set_target_properties(verity_crash_worker PROPERTIES FOLDER "Tests")
 
-add_dependencies(verity_tests VerityCli verity_crash_worker VerityBasisEncoder)
+add_dependencies(verity_tests VerityCli verity_crash_worker VerityBasisEncoder VerityMeshImporter)
 target_compile_definitions(verity_tests PRIVATE
     "VERITY_CLI_PATH=\"$<TARGET_FILE:VerityCli>\""
     "VERITY_CRASH_WORKER_PATH=\"$<TARGET_FILE:verity_crash_worker>\""
     "VERITY_BASIS_ENCODER_PATH=\"$<TARGET_FILE:VerityBasisEncoder>\""
+    "VERITY_MESH_IMPORTER_PATH=\"$<TARGET_FILE:VerityMeshImporter>\""
+    "VERITY_UFBX_DATA_DIR=\"${PROJECT_SOURCE_DIR}/third_party/ufbx/data\""
     "VERITY_PLANET_WORLDS_DIR=\"${PROJECT_SOURCE_DIR}/applications/PlanetGen/descriptor/worlds\"")
 
 dd_add_schema_lock_check(verity_tests
