@@ -67,7 +67,6 @@ if(NOT EMSCRIPTEN)
         io/test_mapped_file.cpp
         io/test_os_primitives.cpp
         net/test_socket.cpp
-        process/test_child_process.cpp
         system/test_memory_info.cpp
         threading/test_atomic128.cpp
         threading/test_cpu_topology.cpp
@@ -77,6 +76,11 @@ if(NOT EMSCRIPTEN)
         utility/test_mimalloc_override.cpp
         utility/test_source_paths.cpp
     )
+    if(WIN32)
+        list(APPEND FOUNDATION_TEST_SOURCES process/test_child_process.cpp)
+    elseif(UNIX)
+        list(APPEND FOUNDATION_TEST_SOURCES process/test_child_process_posix.cpp)
+    endif()
 endif()
 
 # The shared PCH includes DirectXMath.h, which would hide a SIMD include in MathStorage.hpp.
@@ -109,6 +113,13 @@ endif()
 # the child that the ChildProcess tests start. It links foundation for its "parent" mode, which starts a child of its own
 if(WIN32)
     add_executable(child_process_helper "process/child_process_helper.cpp")
+    target_link_libraries(child_process_helper PRIVATE foundation)
+    target_include_directories(child_process_helper PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
+    set_target_properties(child_process_helper PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES FOLDER "Tests/UnitTests")
+    add_dependencies(foundation_tests child_process_helper)
+    target_compile_definitions(foundation_tests PRIVATE "CHILD_PROCESS_HELPER_PATH=\"$<TARGET_FILE:child_process_helper>\"")
+elseif(UNIX AND NOT EMSCRIPTEN)
+    add_executable(child_process_helper "process/child_process_helper_posix.cpp")
     target_link_libraries(child_process_helper PRIVATE foundation)
     target_include_directories(child_process_helper PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
     set_target_properties(child_process_helper PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES FOLDER "Tests/UnitTests")
