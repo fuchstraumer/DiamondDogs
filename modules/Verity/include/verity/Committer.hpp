@@ -38,6 +38,10 @@ struct CommitNotification
 using CommitListenerFn = void (*)(void* user_data, const CommitNotification& notification);
 using WatchWakeFn = void (*)(void* user_data, Revision triggered_revision);
 
+/** @brief Returns true if any entry in watch_set has a different revision in snapshot. */
+[[nodiscard]] bool IsWatchSetChanged(const Snapshot& snapshot,
+                                     std::span<const ReadSetEntry> watch_set) noexcept;
+
 /** @brief Single-writer reactor thread that serializes proposals, validates invariants,
  *  maintains per-proposer undo stacks, publishes immutable snapshots, and wakes STM waiters. */
 class Committer
@@ -161,8 +165,6 @@ private:
                              std::span<const AssetId> modified_assets,
                              std::span<const AssetId> deleted_assets);
     void wakeAllWaitersWithZero();
-    [[nodiscard]] bool isWatchSetAlreadyChanged(const Snapshot& current,
-                                                std::span<const ReadSetEntry> watch_set) const noexcept;
     [[nodiscard]] bool doesCommitMatchWatchSet(std::span<const ReadSetEntry> watch_set,
                                                std::span<const MutationRecord> mutations,
                                                std::span<const AssetId> modified_assets,

@@ -533,23 +533,6 @@ void PopulateReadSetFromSnapshot(const Snapshot& snapshot,
 
     return arr.dump();
 }
-
-[[nodiscard]] bool IsWatchSetChanged(const Snapshot& snapshot,
-                                     std::span<const ReadSetEntry> watch_set) noexcept
-{
-    for (const ReadSetEntry& entry : watch_set)
-    {
-        const std::optional<ObjectRevisionInfo> info = snapshot.RevisionOf(entry.Asset, entry.Object);
-        const uint64_t actual = info.has_value() ? info->Rev.Value : 0u;
-
-        if (actual != entry.ReadRevision.Value)
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
 } // namespace
 
 VerityToolSet::VerityToolSet(VerityHost& _host) :
