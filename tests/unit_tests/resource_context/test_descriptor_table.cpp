@@ -368,7 +368,7 @@ protected:
         {
             transition(vkCmd, *stored_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             recordDispatch(vkCmd, store);
-            transition(vkCmd, *stored_image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            transition(vkCmd, *stored_image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
         }
 
         recordDispatch(vkCmd, read);

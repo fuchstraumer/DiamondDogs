@@ -1,6 +1,8 @@
 #include "DescriptorTable.hpp"
 #include "ResourceTypes.hpp"
+#include "RhiResourceFlags.hpp"
 #include "ShaderManifestFormat.hpp"
+#include "VulkanConversions.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -22,6 +24,8 @@ namespace
 
     [[nodiscard]] VkWriteDescriptorSet MakeWrite(VkDescriptorSet set, uint32_t binding, uint32_t first, uint32_t count,
                                                  VkDescriptorType type, const VkDescriptorImageInfo* infos) noexcept;
+    // an uploaded image rests in this layout, and nothing transitions it again. validation does not report a mismatch
+    [[nodiscard]] VkImageLayout SampledLayout() noexcept;
 }
 
 void DescriptorSlotQueue::Reset(uint32_t first_free, uint32_t capacity)
@@ -166,7 +170,7 @@ void DescriptorTable::Open(const DescriptorFillers& table_fillers)
     fillers = table_fillers;
 
     const VkImageView missing = fillers.Missing[static_cast<size_t>(MissingShape::Flat)];
-    std::vector<VkDescriptorImageInfo> sampled(viewSlots, VkDescriptorImageInfo{ VK_NULL_HANDLE, missing, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+    std::vector<VkDescriptorImageInfo> sampled(viewSlots, VkDescriptorImageInfo{ VK_NULL_HANDLE, missing, SampledLayout() });
     sampled[k_PendingTextureHandle.Index].imageView = fillers.Pending;
     const std::vector<VkDescriptorImageInfo> samplers(samplerSlots, VkDescriptorImageInfo{ fillers.Sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED });
     const std::vector<VkDescriptorImageInfo> storage(viewSlots, VkDescriptorImageInfo{ VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL });
@@ -281,7 +285,7 @@ int64_t DescriptorTable::SamplersInUse() const noexcept
 
 void DescriptorTable::writeSampled(uint32_t slot, VkImageView view) const noexcept
 {
-    const VkDescriptorImageInfo info{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    const VkDescriptorImageInfo info{ VK_NULL_HANDLE, view, SampledLayout() };
     const VkWriteDescriptorSet write = MakeWrite(set, k_ImageBinding, slot, 1u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &info);
     vkUpdateDescriptorSets(device, 1u, &write, 0u, nullptr);
 }
@@ -318,5 +322,10 @@ namespace
             nullptr,
             nullptr
         };
+    }
+
+    VkImageLayout SampledLayout() noexcept
+    {
+        return ImageLayoutFromUsageBits(ImageUsageBits::SampledImage);
     }
 }

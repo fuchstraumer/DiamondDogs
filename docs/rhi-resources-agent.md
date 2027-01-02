@@ -28,7 +28,7 @@ fact stops being true, delete it. The long version with every past round and its
   values from the code.
 - WebGPU: the port agent (see `docs/rhi-agent.md`) wrote the backend. Keep the shared API the same on both backends.
 
-## 3. Current state (2027-01-01)
+## 3. Current state (2027-01-02)
 
 - Memory priority, device fault reports and the 32-byte coroutine frames are committed.
 - Device addresses are committed (841a7487): every storage buffer has one, a multiple of 32, `GpuStage` turns them on, and
@@ -37,7 +37,7 @@ fact stops being true, delete it. The long version with every past round and its
   pointer. Tell her before you run them: she may have other work on the GPU.
 - Callers of `ReferenceResource`: OceanGraph, the content compiler's `GpuBatch`, `ImGuiLoomRenderer`. Loom's `Supply` still
   takes a future. A handle overload was proposed on 2026-11-28, and she has not answered.
-- The descriptor table (bindless step 1) is built and tested, and not committed (2027-01-01). `GpuStage` turns it on, so almost every app has it.
+- The descriptor table (bindless step 1) is committed (`731c7a6b`). `GpuStage` turns it on, so almost every app has it.
   Tested in Debug on `ninja-clang-cl` only: no Release, MSVC, PlanetGen or OceanFft run. `Initialize` takes about 25 ms longer in Debug with
   validation (from test times). Release is not measured.
 
@@ -129,16 +129,19 @@ buffers one at a time. The README ("Maps and readbacks") has the rule: persisten
 - The desktop GPU is an RTX 5080 now (driver 621.47). Results in this file that name a 4080 are older.
 The PlanetGen agent converts its own callers (the author has the prompt): tectonics first, then erosion, then climate. Do not edit them here.
 
-### 4.3 Bindless: step 1 is built (not committed), Loom is next
+### 4.3 Bindless: step 1 is committed, Loom is next
 
 `docs/bindless-design.md` has the design, her 11 decisions, the owners and the steps. The module README ("The descriptor table") has the behaviour.
 
 | Step | State |
 |---|---|
-| 1. Table, slots, fillers (here) | Built 2027-01-01. She reviews and commits |
-| 2, 3. Loom: handles by name, then declared read sets | The brief is ready: `docs/agent-briefs/loom-bindless.md`. **Not sent.** Send it only on her yes, and only when the Loom agent's session is open |
+| 1. Table, slots, fillers (here) | Committed (`731c7a6b`) |
+| 2, 3. Loom: handles by name, then declared read sets | Brief sent to the Loom agent 2027-01-02: `docs/agent-briefs/loom-bindless.md`. It proposes the step 3 API and the `Tick` wait to her first |
 | 4. Many tiles, evicted and loaded again while frames run (a test here) | Lodestone D5 is done (in its tree, not committed). Can start without Loom |
 | 5. `VK_EXT_descriptor_heap` | Later |
+
+**Storage formats (fixed 2027-01-02, not committed).** Lodestone now records `storage-image-format:<name>` as a capability, and bootstrap makes needs from the names, so
+a shader that always writes `r8` stopped the whole boot. `DevicePlanner.cpp` answers from the format properties (RhiSystem README). A new name in Lodestone's list needs a row there.
 
 Facts that are easy to lose:
 - Lodestone cooks `Sample` through a handle from a buffer or an array since D5. Still refused: a handle passed to a function that is not inlined, and a
@@ -174,8 +177,8 @@ Break one of these and something fails far from the change.
 - **Name a buffer or an image between its create and its memory bind.** Only then can a device fault report name a live resource:
   the validation layer wraps handles, so the driver has to supply the name. The VMA creates use `DONT_BIND` for this.
 - **Every VMA allocation states a priority, and Normal is 0.5.** A 0 means "page this out first" for a dedicated allocation or a heap.
-- **A descriptor slot goes back only in `destroyEntityResources`,** before the view is destroyed. The worker alone calls `DescriptorTable`. Never swap the
-  descriptor of a live slot: a frame in flight can read it. Change the handle instead.
+- **A descriptor slot goes back only in `destroyEntityResources`,** before the view is destroyed. The worker alone calls `DescriptorTable`. Its sampled layout comes from
+  `ImageLayoutOfUsage`, as the uploads do: no validation reports a mismatch. Never swap the descriptor of a live slot: a frame in flight can read it. Change the handle instead.
 - **A future slot holds a resource or a mapped pointer,** in the same bytes, and the slot stays one cache line.
 - Every message resolves its `GraphicsResource` through a resolve function, which compares the entity version and the
   Vulkan handle.

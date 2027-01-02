@@ -6,6 +6,7 @@
 #include "ShaderManifestDevice.hpp"
 #include "VulkanCapabilityTable.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <format>
@@ -35,6 +36,42 @@ namespace
         "VkPhysicalDeviceVulkan12Features",
         "VkPhysicalDeviceVulkan13Features",
         "VkPhysicalDeviceVulkan14Features",
+    };
+
+    struct StorageFormat
+    {
+        std::string_view CapabilityName;
+        VkFormat Format{ VK_FORMAT_UNDEFINED };
+    };
+
+    // the capability names that Lodestone records for storage image formats that Vulkan does not guarantee
+    constexpr std::array<StorageFormat, 25> k_StorageFormats
+    {
+        StorageFormat{ "storage-image-format:r8unorm", VK_FORMAT_R8_UNORM },
+        StorageFormat{ "storage-image-format:r8snorm", VK_FORMAT_R8_SNORM },
+        StorageFormat{ "storage-image-format:r8uint", VK_FORMAT_R8_UINT },
+        StorageFormat{ "storage-image-format:r8sint", VK_FORMAT_R8_SINT },
+        StorageFormat{ "storage-image-format:rg8unorm", VK_FORMAT_R8G8_UNORM },
+        StorageFormat{ "storage-image-format:rg8snorm", VK_FORMAT_R8G8_SNORM },
+        StorageFormat{ "storage-image-format:rg8uint", VK_FORMAT_R8G8_UINT },
+        StorageFormat{ "storage-image-format:rg8sint", VK_FORMAT_R8G8_SINT },
+        StorageFormat{ "storage-image-format:r16unorm", VK_FORMAT_R16_UNORM },
+        StorageFormat{ "storage-image-format:r16snorm", VK_FORMAT_R16_SNORM },
+        StorageFormat{ "storage-image-format:r16uint", VK_FORMAT_R16_UINT },
+        StorageFormat{ "storage-image-format:r16sint", VK_FORMAT_R16_SINT },
+        StorageFormat{ "storage-image-format:r16float", VK_FORMAT_R16_SFLOAT },
+        StorageFormat{ "storage-image-format:rg16unorm", VK_FORMAT_R16G16_UNORM },
+        StorageFormat{ "storage-image-format:rg16snorm", VK_FORMAT_R16G16_SNORM },
+        StorageFormat{ "storage-image-format:rg16uint", VK_FORMAT_R16G16_UINT },
+        StorageFormat{ "storage-image-format:rg16sint", VK_FORMAT_R16G16_SINT },
+        StorageFormat{ "storage-image-format:rg16float", VK_FORMAT_R16G16_SFLOAT },
+        StorageFormat{ "storage-image-format:rgba16unorm", VK_FORMAT_R16G16B16A16_UNORM },
+        StorageFormat{ "storage-image-format:rgba16snorm", VK_FORMAT_R16G16B16A16_SNORM },
+        StorageFormat{ "storage-image-format:rgb10a2unorm", VK_FORMAT_A2B10G10R10_UNORM_PACK32 },
+        StorageFormat{ "storage-image-format:rgb10a2uint", VK_FORMAT_A2B10G10R10_UINT_PACK32 },
+        StorageFormat{ "storage-image-format:rg11b10ufloat", VK_FORMAT_B10G11R11_UFLOAT_PACK32 },
+        StorageFormat{ "storage-image-format:r64uint", VK_FORMAT_R64_UINT },
+        StorageFormat{ "storage-image-format:r64sint", VK_FORMAT_R64_SINT },
     };
 
     // the order in which PlanCapability tries the enables of one capability
@@ -95,6 +132,10 @@ namespace
                                         std::span<const rhi::DeviceNeed> needs,
                                         std::span<const std::string_view> declined);
     [[nodiscard]] bool PlanCapability(rhi::DevicePlan& plan, const DeviceFacts& facts, std::string_view primary_name);
+    [[nodiscard]] const StorageFormat* FindStorageFormat(std::string_view capability_name) noexcept;
+    [[nodiscard]] bool SupportsStorageFormat(VkPhysicalDevice physical_device, VkFormat format) noexcept;
+    // adds every supported format, asked for or not: format support is a fact of the physical device, and nothing enables it
+    void AddStorageFormats(rhi::DevicePlan& plan, std::span<const std::string_view> declined);
     // the declined names, plus every supported extension that depends on a declined extension, directly or through
     // another extension. RhiSystem adds the dependencies of the planned extensions after planning, so without this a
     // wanted dependent would bring a declined extension back
@@ -172,6 +213,7 @@ namespace rhi
 
         SortUnique(plan.Extensions);
         EnableSupportedFeatures(plan, facts, declined);
+        AddStorageFormats(plan, declined);
         SortUnique(plan.EnabledCapabilities);
         return plan;
     }
@@ -668,7 +710,7 @@ namespace
 
             if (!wanted)
             {
-                const bool known = vulkan::FindCapability(primaryName).has_value();
+                const bool known = vulkan::FindCapability(primaryName).has_value() || FindStorageFormat(primaryName) != nullptr;
 
                 return Unmet(plan, need.Name, known ? "no enable of this capability is supported" :
                                                       "Lodestone's Vulkan capability table has no enable for it");
@@ -680,6 +722,13 @@ namespace
 
     bool PlanCapability(rhi::DevicePlan& plan, const DeviceFacts& facts, std::string_view primary_name)
     {
+        const StorageFormat* storageFormat = FindStorageFormat(primary_name);
+
+        if (storageFormat != nullptr)
+        {
+            return SupportsStorageFormat(plan.PhysicalDevice, storageFormat->Format);
+        }
+
         const std::optional<vulkan::CapabilityEntry> entry = vulkan::FindCapability(primary_name);
 
         if (!entry.has_value())
@@ -708,6 +757,32 @@ namespace
         }
 
         return false;
+    }
+
+    const StorageFormat* FindStorageFormat(std::string_view capability_name) noexcept
+    {
+        const auto found = std::ranges::find(k_StorageFormats, capability_name, &StorageFormat::CapabilityName);
+
+        return found != k_StorageFormats.end() ? &*found : nullptr;
+    }
+
+    bool SupportsStorageFormat(VkPhysicalDevice physical_device, VkFormat format) noexcept
+    {
+        VkFormatProperties properties{};
+
+        vkGetPhysicalDeviceFormatProperties(physical_device, format, &properties);
+        return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0u;
+    }
+
+    void AddStorageFormats(rhi::DevicePlan& plan, std::span<const std::string_view> declined)
+    {
+        for (const StorageFormat& entry : k_StorageFormats)
+        {
+            if (!std::ranges::contains(declined, entry.CapabilityName) && SupportsStorageFormat(plan.PhysicalDevice, entry.Format))
+            {
+                plan.EnabledCapabilities.emplace_back(entry.CapabilityName);
+            }
+        }
     }
 
     std::vector<std::string_view> WithDeclinedDependents(VkPhysicalDevice physical_device,

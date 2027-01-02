@@ -53,6 +53,10 @@ come from the shader bundles, through bootstrap's `GatherDeviceRequirements`.
 6. Each capability: Lodestone's `VulkanCapabilityTable.hpp` lists its enables, and any one is enough. The planner
    tries them in this order: a Vulkan version, a feature of a core struct, a feature of an extension struct, an
    extension, a property. A property (a subgroup operation bit, for example) enables nothing; it only tests.
+7. `storage-image-format:<name>` is a capability too. Lodestone records it for a storage image format that Vulkan does not
+   guarantee (`storage-image-format:rg8unorm`). The planner reads the format properties of the device, and adds every
+   supported format to the enabled set, asked for or not. The feature `shaderStorageImageExtendedFormats` only
+   guarantees support, and enabling it changes nothing.
 
 `StartDevice` takes the best-scored plan (discrete first, then device-local memory) that meets every Required need.
 When none does, it names the first unmet need of the best-scored device.
@@ -111,7 +115,7 @@ disk. `ShaderProgram::CreateFromBinary` takes it as an explicit argument; `nullp
 ### The supports function
 
 `SupportsCapability` and `SupportsCapabilityFn` (the shape of `lodestone::manifest::CapabilitySupportFn`) answer from
-the **enabled** set, never from the physical device. A variant filter that asked the physical device could choose a
+the **enabled** set, never from the physical device (storage image formats are in the set when the device supports them). A variant filter that asked the physical device could choose a
 variant that needs a capability the device was created without. On the RTX 4080, `Float64` is supported, and it
 answers false unless a need asked for it. `Limits()` gives the compute and push constant limits for the same filter.
 

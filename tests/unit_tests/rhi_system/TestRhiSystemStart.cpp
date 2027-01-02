@@ -317,6 +317,67 @@ TEST(RhiSystemStart, StartDeviceCreatesTheDeviceWithTheNeeds)
     EXPECT_GT(system.Limits().MaxWorkgroupMemoryBytes, 0u);
 }
 
+// Lodestone records these names for storage image formats that Vulkan does not guarantee. No need asks for them here
+TEST(RhiSystemStart, TheFilterAnswersForStorageFormatsFromTheDevice)
+{
+    struct FormatCase
+    {
+        std::string_view Name;
+        VkFormat Format{ VK_FORMAT_UNDEFINED };
+    };
+
+    constexpr std::array<FormatCase, 6> k_Cases
+    {
+        FormatCase{ "storage-image-format:r8unorm", VK_FORMAT_R8_UNORM },
+        FormatCase{ "storage-image-format:rg8unorm", VK_FORMAT_R8G8_UNORM },
+        FormatCase{ "storage-image-format:rg16float", VK_FORMAT_R16G16_SFLOAT },
+        FormatCase{ "storage-image-format:rgb10a2unorm", VK_FORMAT_A2B10G10R10_UNORM_PACK32 },
+        FormatCase{ "storage-image-format:rg11b10ufloat", VK_FORMAT_B10G11R11_UFLOAT_PACK32 },
+        FormatCase{ "storage-image-format:r64uint", VK_FORMAT_R64_UINT },
+    };
+    constexpr std::array<std::string_view, 1> k_Declined{ "storage-image-format:r16float" };
+    rhi::RhiSystem system;
+
+    ASSERT_TRUE(StartTestInstance(system));
+
+    const RhiSystemResult started = system.StartDevice(DeviceStartInfo{ .Declined = k_Declined });
+
+    ASSERT_TRUE(started.Succeeded()) << started.Subject << ": " << started.Detail;
+    const VkPhysicalDevice physicalDevice = system.GetDevice()->GetPhysicalDevice().As<VkPhysicalDevice>();
+
+    for (const FormatCase& formatCase : k_Cases)
+    {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, formatCase.Format, &properties);
+        const bool supported = (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0u;
+
+        EXPECT_EQ(system.SupportsCapability(formatCase.Name), supported) << formatCase.Name;
+    }
+
+    // every desktop GPU has this one, so the loop above cannot pass with an empty set
+    EXPECT_TRUE(system.SupportsCapability("storage-image-format:r8unorm"));
+    EXPECT_FALSE(system.SupportsCapability("storage-image-format:r16float"));
+    EXPECT_FALSE(system.SupportsCapability("storage-image-format:notaformat"));
+}
+
+// bootstrap makes a Required need from a name that every variant of a shader has
+TEST(RhiSystemStart, AStorageFormatCanBeARequiredNeed)
+{
+    const std::array<DeviceNeed, 1> supported{ DeviceNeed{ .Name = "storage-image-format:r8unorm", .Level = DeviceNeedLevel::Required } };
+    const std::array<DeviceNeed, 1> unknown{ DeviceNeed{ .Name = "storage-image-format:notaformat", .Level = DeviceNeedLevel::Required } };
+    rhi::RhiSystem system;
+
+    ASSERT_TRUE(StartTestInstance(system));
+
+    const VkPhysicalDevice physicalDevice = FirstPhysicalDevice(system);
+    const DevicePlan met = rhi::PlanDevice(physicalDevice, system.GetVulkanApiVersion(), DeviceStartInfo{ .Capabilities = supported });
+    const DevicePlan unmet = rhi::PlanDevice(physicalDevice, system.GetVulkanApiVersion(), DeviceStartInfo{ .Capabilities = unknown });
+
+    EXPECT_TRUE(met.UnmetNeed.empty()) << met.UnmetNeed << ": " << met.UnmetReason;
+    EXPECT_TRUE(Contains(met.EnabledCapabilities, "storage-image-format:r8unorm"));
+    EXPECT_EQ(unmet.UnmetNeed, "storage-image-format:notaformat");
+}
+
 TEST(RhiSystemStart, StartDeviceNamesTheUnmetNeed)
 {
     const std::array<DeviceNeed, 1> extensions

@@ -779,7 +779,8 @@ shader gets a number, the handle, and not a binding. `GpuStage` turns the table 
   needed. An image has the slot of its own view, and a view from `CreateImageView` has another one. 0 means no slot.
 - **Handles.** `SampledHandle`, `StorageHandle` and `SamplerHandle` turn a slot into the 8 bytes that a shader reads as a
   `DescriptorHandle`. Do not compute one yourself: the index depends on the profile.
-- **Layouts.** A sampled image must be in the layout of `SampledImage`, and a storage image in the layout of a UAV.
+- **Layouts.** A sampled image must be in the layout of `SampledImage` (`ImageLayout::ReadOnly`, where an upload leaves it), and a storage image in
+  the layout of a UAV (`General`). Validation does not report a wrong layout here, GPU-assisted validation included, and NVIDIA ignores it.
 - **No slot** for a view of depth and stencil together. A view with a swizzle has no storage descriptor.
 - **Binding it.** `rhi::bindless::GetDescriptorTable` (`ResourceDescriptorTable.hpp`, Vulkan only) returns the set and its layout. Both live as
   long as the context. The profile `spirv-modern-mutable` reads it at set 3: samplers at binding 0, images at binding 2.
