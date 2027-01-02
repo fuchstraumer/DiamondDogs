@@ -7,6 +7,7 @@
 #include "KindRegistry.hpp"
 #include "ParamsBox.hpp"
 #include "async/Task.hpp"
+#include "reflect/Describe.hpp"
 #include <algorithm>
 #include <cassert>
 #include <expected>
@@ -16,6 +17,10 @@
 #include <span>
 #include <string>
 #include <utility>
+
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<noise::Basis>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<noise::CellularMetric>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<noise::CellularOutput>());
 
 namespace
 {

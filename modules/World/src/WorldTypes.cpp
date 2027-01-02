@@ -1,9 +1,12 @@
 #include "world/WorldTypes.hpp"
 #include "math/Math.hpp"
+#include "reflect/Describe.hpp"
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<world::PrimitiveShape>());
 
 namespace
 {

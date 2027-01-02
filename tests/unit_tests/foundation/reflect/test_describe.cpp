@@ -117,6 +117,13 @@ namespace desctest
         Fast,
     };
 
+    enum class MissingCaseEnum : uint8_t
+    {
+        Invalid = 0,
+        X,
+        Y,
+    };
+
     template<typename T>
     std::string TextOf(const T& value)
     {
@@ -413,6 +420,17 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<desctest::MissingCaseEnum>
+    {
+        static constexpr std::string_view Name = "desctest.MissingCaseEnum";
+        static constexpr std::array<EnumCase<desctest::MissingCaseEnum>, 2> Cases
+        {
+            EnumCase<desctest::MissingCaseEnum>{ "Invalid", desctest::MissingCaseEnum::Invalid },
+            EnumCase<desctest::MissingCaseEnum>{ "X", desctest::MissingCaseEnum::X },
+        };
+    };
+
+    template<>
     struct Describe<desctest::DuplicateCases>
     {
         static constexpr std::string_view Name = "desctest.DuplicateCases";
@@ -447,6 +465,12 @@ namespace
 
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());
+
+    static_assert(foundation::reflect::NamedCount<desctest::UniqueCases>() == 3);
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<desctest::UniqueCases>());
+    static_assert(foundation::reflect::NamedCount<desctest::MissingCaseEnum>() == 3);
+    static_assert(std::size(Describe<desctest::MissingCaseEnum>::Cases) == 2);
+    static_assert(!foundation::reflect::EnumCasesCoverEnumerators<desctest::MissingCaseEnum>());
 
     static_assert(foundation::reflect::MemberCount<desctest::NoMetadata>() == 2);
     static_assert(foundation::reflect::DescribesEveryMember<desctest::NoMetadata>);

@@ -2,10 +2,13 @@
 #include "ToolResult.reflect.hpp"
 #include "content/EncodeErased.hpp"
 #include "content/JsonSink.hpp"
+#include "reflect/Describe.hpp"
 #include "reflect/TypeInfo.hpp"
 #include <string>
 #include <string_view>
 #include <utility>
+
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<agent::ToolResultCode>());
 
 namespace agent
 {

@@ -194,6 +194,55 @@ namespace foundation::reflect
             }
         }
 
+        template<auto V>
+        consteval bool IsNamedEnumerator() noexcept
+        {
+#if defined(__clang__)
+            constexpr std::string_view signature = __PRETTY_FUNCTION__;
+            constexpr std::string_view marker = "V = ";
+            const size_t start = signature.find(marker);
+            const size_t end = signature.rfind(']');
+
+            if (start == std::string_view::npos || end == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const std::string_view valueText = signature.substr(start + marker.size(),
+                                                                end - (start + marker.size()));
+
+            return !valueText.empty() && valueText.front() != '(';
+#elif defined(_MSC_VER)
+            constexpr std::string_view signature = __FUNCSIG__;
+            constexpr std::string_view suffix = ">(void)";
+            const size_t end = signature.rfind(suffix);
+
+            if (end == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const size_t start = signature.rfind('<', end);
+
+            if (start == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const std::string_view valueText = signature.substr(start + 1, end - (start + 1));
+
+            return !valueText.empty() && valueText.front() != '(';
+#else
+            return false;
+#endif
+        }
+
+        template<typename E, size_t... Values>
+        consteval size_t NamedCountInSequence(std::index_sequence<Values...>) noexcept
+        {
+            return (static_cast<size_t>(IsNamedEnumerator<static_cast<E>(Values)>()) + ...);
+        }
+
         constexpr bool NamesAreUnique(std::span<const std::string_view> names) noexcept
         {
             for (size_t index = 0; index < names.size(); ++index)
@@ -357,6 +406,39 @@ namespace foundation::reflect
                           "Describe<T>: field count + UndescribedMembers exceeds struct member count");
 #endif
         }
+    }
+
+    /** @brief Default exclusive upper bound probed by NamedCount<E>(). */
+    inline constexpr size_t k_EnumProbeLimit = 128;
+
+    /** @brief Returns the number of named enumerators of E in [0, k_EnumProbeLimit). */
+    template<typename E>
+        requires std::is_enum_v<E>
+    consteval size_t NamedCount() noexcept
+    {
+        return detail::NamedCountInSequence<E>(std::make_index_sequence<k_EnumProbeLimit>{});
+    }
+
+    /** @brief Returns the optional UndescribedCases count of an enum descriptor, or 0 when omitted. */
+    template<typename E>
+    consteval size_t UndescribedCases() noexcept
+    {
+        if constexpr (requires { Describe<E>::UndescribedCases; })
+        {
+            return Describe<E>::UndescribedCases;
+        }
+        else
+        {
+            return 0;
+        }
+    }
+
+    /** @brief Returns true when every named enumerator of E in [0, k_EnumProbeLimit) is accounted for
+     *  by Describe<E>::Cases plus optional UndescribedCases. */
+    template<DescribedEnum E>
+    consteval bool EnumCasesCoverEnumerators() noexcept
+    {
+        return NamedCount<E>() == std::size(Describe<E>::Cases) + UndescribedCases<E>();
     }
 
     /** @brief Fails the build for an enum descriptor that has a duplicate case name. */

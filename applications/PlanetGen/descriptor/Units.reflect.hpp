@@ -4,6 +4,7 @@
 #include "Units.hpp"
 #include "reflect/Describe.hpp"
 #include <array>
+#include <cstddef>
 #include <string_view>
 #include <tuple>
 
@@ -16,6 +17,8 @@ struct Describe<planet::LengthUnit>
 
     static constexpr std::string_view Name = "planet.LengthUnit";
     static constexpr std::string_view Doc = "a length";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "m", E::Meter, "" },
@@ -31,6 +34,8 @@ struct Describe<planet::MassUnit>
 
     static constexpr std::string_view Name = "planet.MassUnit";
     static constexpr std::string_view Doc = "a mass";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "kg", E::Kilogram, "" },
@@ -46,6 +51,8 @@ struct Describe<planet::DurationUnit>
 
     static constexpr std::string_view Name = "planet.DurationUnit";
     static constexpr std::string_view Doc = "a time";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "s", E::Second, "" },
@@ -64,6 +71,8 @@ struct Describe<planet::AngleUnit>
 
     static constexpr std::string_view Name = "planet.AngleUnit";
     static constexpr std::string_view Doc = "an angle";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "deg", E::Degree, "" },
@@ -78,6 +87,8 @@ struct Describe<planet::TemperatureUnit>
 
     static constexpr std::string_view Name = "planet.TemperatureUnit";
     static constexpr std::string_view Doc = "a temperature";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "K", E::Kelvin, "" },
@@ -91,6 +102,8 @@ struct Describe<planet::HeatFluxUnit>
 
     static constexpr std::string_view Name = "planet.HeatFluxUnit";
     static constexpr std::string_view Doc = "a heat flux";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "W/m2", E::WattPerSquareMeter, "" },
@@ -105,6 +118,8 @@ struct Describe<planet::PressureUnit>
 
     static constexpr std::string_view Name = "planet.PressureUnit";
     static constexpr std::string_view Doc = "a pressure";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "Pa", E::Pascal, "" },
@@ -121,6 +136,8 @@ struct Describe<planet::DensityUnit>
 
     static constexpr std::string_view Name = "planet.DensityUnit";
     static constexpr std::string_view Doc = "a density";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "kg/m3", E::KilogramPerCubicMeter, "" },
@@ -135,6 +152,8 @@ struct Describe<planet::MolarMassUnit>
 
     static constexpr std::string_view Name = "planet.MolarMassUnit";
     static constexpr std::string_view Doc = "a molar mass";
+    // Invalid is intentionally omitted from authored unit choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "g/mol", E::GramPerMole, "" },

@@ -5,6 +5,7 @@
 #include "Units.reflect.hpp"
 #include "reflect/Describe.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,6 +21,8 @@ struct Describe<planet::SpinKind>
     using E = planet::SpinKind;
 
     static constexpr std::string_view Name = "planet.SpinKind";
+    // Invalid is intentionally omitted from authored choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "Free", E::Free, "The world turns on its own." },
@@ -36,6 +39,8 @@ struct Describe<planet::TectonicRegime>
     using E = planet::TectonicRegime;
 
     static constexpr std::string_view Name = "planet.TectonicRegime";
+    // Invalid is intentionally omitted from authored choices
+    static constexpr size_t UndescribedCases = 1;
     static constexpr std::array Cases
     {
         EnumCase<E>{ "FromHeat", E::FromHeat, "Select the regime from the heat flow and the composition." },

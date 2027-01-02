@@ -28,6 +28,18 @@ namespace planet
 {
 namespace
 {
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::SpinKind>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::TectonicRegime>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::LengthUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::MassUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::DurationUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::AngleUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::TemperatureUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::HeatFluxUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::PressureUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::DensityUnit>());
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<planet::MolarMassUnit>());
+
     using foundation::reflect::Describe;
     using foundation::reflect::FieldInfo;
     using foundation::reflect::FieldMetadata;

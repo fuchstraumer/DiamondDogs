@@ -5,6 +5,7 @@
 #include "ToolRun.hpp"
 #include "async/Task.hpp"
 #include "content/BinaryIo.hpp"
+#include "reflect/Describe.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -16,6 +17,8 @@
 #include <vector>
 
 static_assert(cc::Kind<vy::cook::BasisEncodeKind>);
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<vy::cook::BasisLayerMode>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<vy::cook::BasisInputFormat>());
 
 namespace
 {

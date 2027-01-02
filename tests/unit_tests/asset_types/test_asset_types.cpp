@@ -1,4 +1,5 @@
 #include "assets/AssetTypes.hpp"
+#include "reflect/Describe.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
@@ -24,6 +25,16 @@ static_assert(!vy::ContainsLink<asset::StaticMeshSlot>());
 
 static_assert(foundation::reflect::AllFinite(asset::Texture2D{}));
 static_assert(foundation::reflect::AllFinite(asset::Material{}));
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureSourceFormat>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureColorSpace>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureChannelLayout>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureAddressMode>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::NormalYConvention>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialShadingModel>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialAlphaMode>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialSurfacePacking>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSourceFormat>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSubObjectLayout>());
 template<typename EnumT>
 [[nodiscard]] std::string_view ReflectedEnumName(EnumT value)
 {
