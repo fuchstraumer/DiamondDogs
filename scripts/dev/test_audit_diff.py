@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import audit_diff  # noqa: E402
@@ -307,6 +308,94 @@ class AuditDiffTests(unittest.TestCase):
             last_line = lines[-1]
             self.assertIn("Broken.cpp", last_line)
             self.assertIn("IR", last_line)
+
+    def test_ir_cache_invalidates_on_header_command_and_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            header_file = tmp_path / "dep.hpp"
+            header_file.write_text("HEADER_V1\n", encoding="utf-8")
+            src_file = tmp_path / "Unit.cpp"
+            src_file.write_text('#include "dep.hpp"\nint unit = 1;\n', encoding="utf-8")
+            count_file = tmp_path / "compile_count.txt"
+            count_file.write_text("0", encoding="utf-8")
+
+            fake_cc = tmp_path / "fake_cc.py"
+            fake_cc.write_text(
+                "import pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "src = pathlib.Path(args[-1])\n"
+                "hdr = src.parent / 'dep.hpp'\n"
+                "hdr_text = hdr.read_text(encoding='utf-8').strip()\n"
+                "mode = 'FLAG1' if '-DMY_FLAG=1' in args else 'FLAG0'\n"
+                "if '-clang:-E' in args:\n"
+                "    sys.stdout.write(hdr_text + '\\n' + src.read_text(encoding='utf-8'))\n"
+                "    sys.exit(0)\n"
+                "out_arg = [a for a in args if a.startswith('-clang:-o')][0]\n"
+                "out_ll = pathlib.Path(out_arg[len('-clang:-o'):])\n"
+                f"cnt_path = pathlib.Path(r'{count_file}')\n"
+                "cnt = int(cnt_path.read_text(encoding='utf-8')) + 1\n"
+                "cnt_path.write_text(str(cnt), encoding='utf-8')\n"
+                "sym = f'?Fn_{hdr_text}_{mode}_R{cnt}@Demo@@YAXXZ'\n"
+                "body = '  %1 = load i32, ptr %a\\n' * 12 + '  ret void\\n'\n"
+                "out_ll.write_text(f'define internal void @\"{sym}\"(ptr %a) {{\\n{body}}}\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+
+            db_dir = tmp_path / "db"
+            db_dir.mkdir()
+
+            def write_db(extra_flag: str = "") -> None:
+                flag_part = f" {extra_flag}" if extra_flag else ""
+                cmd = f'"{sys.executable}" "{fake_cc}"{flag_part} /c "{src_file}"'
+                (db_dir / "compile_commands.json").write_text(
+                    json.dumps(
+                        [
+                            {
+                                "directory": str(tmp_path),
+                                "command": cmd,
+                                "file": str(src_file),
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+
+            def first_func_name(fps: dict[str, list[dict[str, object]]]) -> str:
+                rel = audit_diff.normalize_rel_path(src_file, tmp_path)
+                return str(fps[rel][0]["name"])
+
+            write_db()
+            fps1, fails1 = audit_diff.compute_ir_fingerprints_for_sources([str(src_file)], db_dir, tmp_path)
+            self.assertEqual(fails1, [])
+            self.assertEqual(int(count_file.read_text(encoding="utf-8")), 1)
+            self.assertIn("HEADER_V1", first_func_name(fps1))
+
+            # Unchanged inputs must hit cache.
+            fps2, fails2 = audit_diff.compute_ir_fingerprints_for_sources([str(src_file)], db_dir, tmp_path)
+            self.assertEqual(fails2, [])
+            self.assertEqual(int(count_file.read_text(encoding="utf-8")), 1)
+            self.assertEqual(first_func_name(fps2), first_func_name(fps1))
+
+            # 1. Modifying an included header must invalidate the cache.
+            header_file.write_text("HEADER_V2\n", encoding="utf-8")
+            fps3, fails3 = audit_diff.compute_ir_fingerprints_for_sources([str(src_file)], db_dir, tmp_path)
+            self.assertEqual(fails3, [])
+            self.assertEqual(int(count_file.read_text(encoding="utf-8")), 2)
+            self.assertIn("HEADER_V2", first_func_name(fps3))
+
+            # 2. Changing the compile command must invalidate the cache.
+            write_db("-DMY_FLAG=1")
+            fps4, fails4 = audit_diff.compute_ir_fingerprints_for_sources([str(src_file)], db_dir, tmp_path)
+            self.assertEqual(fails4, [])
+            self.assertEqual(int(count_file.read_text(encoding="utf-8")), 3)
+            self.assertIn("FLAG1", first_func_name(fps4))
+
+            # 3. Bumping IR_EXTRACTOR_VERSION must invalidate the cache.
+            with mock.patch.object(audit_diff, "IR_EXTRACTOR_VERSION", audit_diff.IR_EXTRACTOR_VERSION + 1):
+                fps5, fails5 = audit_diff.compute_ir_fingerprints_for_sources([str(src_file)], db_dir, tmp_path)
+            self.assertEqual(fails5, [])
+            self.assertEqual(int(count_file.read_text(encoding="utf-8")), 4)
+            self.assertIn("R4", first_func_name(fps5))
 
 
 if __name__ == "__main__":

@@ -50,6 +50,7 @@ REPO_DEFAULT_TIDY_CHECKS = (
 IR_MIN_INSTRUCTIONS = 10
 IR_SHINGLE_SIZE = 4
 IR_CLONE_THRESHOLD = 0.78
+IR_EXTRACTOR_VERSION = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -841,7 +842,7 @@ def extract_ir_function_shingles(ll_text: str) -> list[tuple[str, int, set[str]]
     return results
 
 
-def build_ir_command(entry: dict[str, object], out_ll: str) -> list[str]:
+def strip_compile_flags(entry: dict[str, object]) -> tuple[list[str], str]:
     raw_cmd = str(entry["command"])
     args = shlex.split(raw_cmd, posix=False)
     filtered: list[str] = []
@@ -859,6 +860,16 @@ def build_ir_command(entry: dict[str, object], out_ll: str) -> list[str]:
         filtered.append(au)
 
     src = filtered.pop()
+    return filtered, src
+
+
+def build_preprocess_command(entry: dict[str, object]) -> list[str]:
+    filtered, src = strip_compile_flags(entry)
+    return filtered + ["-clang:-E", "--", src]
+
+
+def build_ir_command(entry: dict[str, object], out_ll: str) -> list[str]:
+    filtered, src = strip_compile_flags(entry)
     return filtered + [
         "-clang:-S",
         "-clang:-emit-llvm",
@@ -871,12 +882,25 @@ def build_ir_command(entry: dict[str, object], out_ll: str) -> list[str]:
     ]
 
 
+def compute_ir_cache_key(
+    entry: dict[str, object],
+    preprocessed_bytes: bytes,
+    extractor_version: int = IR_EXTRACTOR_VERSION,
+) -> str:
+    hasher = hashlib.sha256()
+    hasher.update(f"v{extractor_version}\0".encode("utf-8"))
+    hasher.update(str(entry.get("command", "")).encode("utf-8"))
+    hasher.update(b"\0")
+    hasher.update(preprocessed_bytes)
+    return hasher.hexdigest()[:16]
+
+
 def compute_ir_fingerprints_for_sources(
     sources: list[str],
     debug_db_dir: pathlib.Path,
     root: pathlib.Path,
 ) -> tuple[dict[str, list[dict[str, object]]], list[tuple[str, str]]]:
-    """Emits LLVM IR for each source TU (cached by file content hash) and returns (fingerprints, failures)."""
+    """Emits LLVM IR for each source TU (cached by preprocessed TU, command, and extractor version)."""
     db_map = load_compile_db_map(debug_db_dir)
     cache_path = debug_db_dir / "ir_fingerprints.json"
     cache: dict[str, dict[str, object]] = {}
@@ -889,6 +913,7 @@ def compute_ir_fingerprints_for_sources(
     updated = False
     out: dict[str, list[dict[str, object]]] = {}
     failures: list[tuple[str, str]] = []
+    to_preprocess: list[tuple[str, dict[str, object]]] = []
     to_compile: list[tuple[str, str, dict[str, object]]] = []
 
     for src in sources:
@@ -898,23 +923,60 @@ def compute_ir_fingerprints_for_sources(
         rel = normalize_rel_path(src_path, root)
         if "tests/" in rel:
             continue
-        content_hash = hashlib.sha256(src_path.read_bytes()).hexdigest()[:16]
-        cached = cache.get(rel)
-        if cached and cached.get("hash") == content_hash:
-            out[rel] = list(cached.get("functions", []))
-            continue
-
         key = os.path.normcase(os.path.normpath(src))
         entry = db_map.get(key)
         if entry is None:
             failures.append((rel, "missing entry in compile_commands.json"))
             continue
-        to_compile.append((rel, content_hash, entry))
+        to_preprocess.append((rel, entry))
+
+    def _preprocess_one(
+        item: tuple[str, dict[str, object]],
+    ) -> tuple[str, dict[str, object], str | None, str | None]:
+        rel, entry = item
+        cmd = build_preprocess_command(entry)
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(entry["directory"]),
+                capture_output=True,
+                check=False,
+            )
+        except OSError as exc:
+            return rel, entry, None, f"preprocess failed: {exc}"
+        if proc.returncode != 0:
+            diag_text = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+            first_line = next((ln.strip() for ln in diag_text.splitlines() if ln.strip()), "")
+            detail = (
+                f"preprocess failed (exit {proc.returncode}): {first_line}"
+                if first_line
+                else f"preprocess failed (exit {proc.returncode})"
+            )
+            return rel, entry, None, detail
+        cache_key = compute_ir_cache_key(entry, proc.stdout, IR_EXTRACTOR_VERSION)
+        return rel, entry, cache_key, None
+
+    if to_preprocess:
+        workers = min(4, len(to_preprocess))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for rel, entry, cache_key, err in pool.map(_preprocess_one, to_preprocess):
+                if cache_key is None:
+                    failures.append((rel, err or "preprocess failed"))
+                    continue
+                cached = cache.get(rel)
+                if (
+                    cached
+                    and cached.get("hash") == cache_key
+                    and cached.get("version") == IR_EXTRACTOR_VERSION
+                ):
+                    out[rel] = list(cached.get("functions", []))
+                    continue
+                to_compile.append((rel, cache_key, entry))
 
     def _emit_one(
         item: tuple[str, str, dict[str, object]],
     ) -> tuple[str, str, list[dict[str, object]] | None, str | None]:
-        rel, content_hash, entry = item
+        rel, cache_key, entry = item
         with tempfile.NamedTemporaryFile(suffix=".ll", delete=False) as tf:
             out_ll = tf.name
         try:
@@ -930,29 +992,29 @@ def compute_ir_fingerprints_for_sources(
                     check=False,
                 )
             except OSError as exc:
-                return rel, content_hash, None, str(exc)
+                return rel, cache_key, None, str(exc)
             if proc.returncode != 0:
                 diag_text = (proc.stderr or proc.stdout).strip()
                 first_line = next((ln.strip() for ln in diag_text.splitlines() if ln.strip()), "")
                 detail = f"exit {proc.returncode}: {first_line}" if first_line else f"exit {proc.returncode}"
-                return rel, content_hash, None, detail
+                return rel, cache_key, None, detail
             ll_text = pathlib.Path(out_ll).read_text(encoding="utf-8", errors="replace")
             funcs = [
                 {"name": name, "instrs": instrs, "shingles": sorted(shingles)}
                 for name, instrs, shingles in extract_ir_function_shingles(ll_text)
             ]
-            return rel, content_hash, funcs, None
+            return rel, cache_key, funcs, None
         finally:
             pathlib.Path(out_ll).unlink(missing_ok=True)
 
     if to_compile:
         workers = min(4, len(to_compile))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            for rel, content_hash, funcs, err in pool.map(_emit_one, to_compile):
+            for rel, cache_key, funcs, err in pool.map(_emit_one, to_compile):
                 if funcs is None:
                     failures.append((rel, err or "unknown error"))
                     continue
-                cache[rel] = {"hash": content_hash, "functions": funcs}
+                cache[rel] = {"version": IR_EXTRACTOR_VERSION, "hash": cache_key, "functions": funcs}
                 out[rel] = funcs
                 updated = True
 
