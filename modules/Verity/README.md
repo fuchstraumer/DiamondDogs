@@ -101,8 +101,9 @@ dependencies:
     refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light sRGB downsampling and optional normal-Y flip, and encodes
     `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
   - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` / `Ktx2R16BytePlanes` headers, dimensions against
-    `MaxResolution`, mip counts, and normal-Y policy (refusing `OpenGlPositiveY` normal maps and accepting
-    `DirectXNegativeY`), forwarding the `CpuBytes` artifact zero-copy.
+    `MaxResolution`, mip counts, and normal-Y policy (`IsNormal` derived from `Normal.X`/`Normal.Y` in
+    `asset::TextureChannels`, refusing `OpenGlPositiveY` normal maps and accepting `DirectXNegativeY`), forwarding
+    the `CpuBytes` artifact zero-copy.
   - `vy.FbxMeshExtract` (`FbxMeshExtractKind`, child process `VerityMeshImporter`): extracts FBX level-0 meshes into
     canonical `DDMC` (`Mesh/Canonical`), flipping `Uv0.y` to `1 - v` and negating imported `Tangent.w`.
   - `vy.MegapackMeshImport` (`MegapackMeshImportKind`, worker-offloaded): reads `megapack` `.mesh` v3 archival masters

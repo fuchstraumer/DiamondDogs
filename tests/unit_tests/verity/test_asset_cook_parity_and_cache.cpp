@@ -428,13 +428,25 @@ TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngOpenGlNormalAndOversi
     asset::Texture2D glNormalKtx2{};
     glNormalKtx2.SourceBlob = ktx2Blob.Ref;
     glNormalKtx2.SourceFormat = asset::TextureSourceFormat::Ktx2R16;
-    glNormalKtx2.ChannelLayout = asset::TextureChannelLayout::NormalXxxY;
+    glNormalKtx2.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::NormalX },
+        .G = std::string{ asset::channel::NormalY },
+        .B = std::string{ asset::channel::NormalZ },
+        .A = {},
+    };
     glNormalKtx2.NormalY = asset::NormalYConvention::OpenGlPositiveY;
 
     asset::Texture2D dxNormalKtx2{};
     dxNormalKtx2.SourceBlob = ktx2Blob.Ref;
     dxNormalKtx2.SourceFormat = asset::TextureSourceFormat::Ktx2R16;
-    dxNormalKtx2.ChannelLayout = asset::TextureChannelLayout::NormalXxxY;
+    dxNormalKtx2.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::NormalX },
+        .G = std::string{ asset::channel::NormalY },
+        .B = std::string{ asset::channel::NormalZ },
+        .A = {},
+    };
     dxNormalKtx2.NormalY = asset::NormalYConvention::DirectXNegativeY;
 
     asset::Texture2D oversizeKtx2{};
@@ -1865,9 +1877,15 @@ bool MutateTexture2DField(std::string_view name,
         return true;
     }
 
-    if (name == "ChannelLayout")
+    if (name == "Channels")
     {
-        mutated.ChannelLayout = asset::TextureChannelLayout::NormalXxxY;
+        mutated.Channels = asset::TextureChannels
+        {
+            .R = std::string{ asset::channel::NormalX },
+            .G = std::string{ asset::channel::NormalY },
+            .B = std::string{ asset::channel::NormalZ },
+            .A = {},
+        };
         return true;
     }
 

@@ -20,7 +20,7 @@ struct Ktx2ValidateParams
 {
     asset::TextureSourceFormat SourceFormat{ asset::TextureSourceFormat::Ktx2Uastc };
     asset::TextureColorSpace ColorSpace{ asset::TextureColorSpace::Srgb };
-    asset::TextureChannelLayout ChannelLayout{ asset::TextureChannelLayout::Rgba };
+    bool IsNormal{ false };
     asset::TextureAddressMode AddressMode{ asset::TextureAddressMode::Wrap };
     asset::NormalYConvention NormalY{ asset::NormalYConvention::OpenGlPositiveY };
     int32_t MaxResolution{ 4096 };
@@ -39,7 +39,7 @@ struct Describe<vy::cook::Ktx2ValidateParams>
     {
         Field<T, asset::TextureSourceFormat>{ "SourceFormat", &T::SourceFormat },
         Field<T, asset::TextureColorSpace>{ "ColorSpace", &T::ColorSpace },
-        Field<T, asset::TextureChannelLayout>{ "ChannelLayout", &T::ChannelLayout },
+        Field<T, bool>{ "IsNormal", &T::IsNormal },
         Field<T, asset::TextureAddressMode>{ "AddressMode", &T::AddressMode },
         Field<T, asset::NormalYConvention>{ "NormalY", &T::NormalY },
         Field<T, int32_t>{ "MaxResolution",
@@ -55,7 +55,7 @@ namespace vy::cook
 struct Ktx2ValidateKind
 {
     static constexpr std::string_view Name{ "vy.Ktx2Validate" };
-    static constexpr uint32_t Version{ 3 };
+    static constexpr uint32_t Version{ 4 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<Ktx2ValidateParams>() };
     using Params = Ktx2ValidateParams;

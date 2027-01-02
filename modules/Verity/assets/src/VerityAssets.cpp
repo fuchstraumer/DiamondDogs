@@ -21,6 +21,7 @@
 #include "verity/VerityResult.hpp"
 #include "world/WorldTypes.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -71,6 +72,57 @@ namespace
                value.z >= 0.0f && value.z <= 1.0f;
     }
 
+    void ValidateTextureChannels(const asset::TextureChannels& channels,
+                                 std::vector<VerityDiagnostic>& diagnostics)
+    {
+        struct LaneEntry
+        {
+            std::string_view FieldPath;
+            std::string_view Name;
+        };
+
+        const std::array<LaneEntry, 4> lanes
+        {
+            LaneEntry{ "Channels.R", channels.R },
+            LaneEntry{ "Channels.G", channels.G },
+            LaneEntry{ "Channels.B", channels.B },
+            LaneEntry{ "Channels.A", channels.A },
+        };
+
+        bool anyNamed = false;
+
+        for (size_t i = 0u; i < lanes.size(); ++i)
+        {
+            if (lanes[i].Name.empty())
+            {
+                continue;
+            }
+
+            anyNamed = true;
+
+            for (size_t j = 0u; j < i; ++j)
+            {
+                if (lanes[j].Name == lanes[i].Name)
+                {
+                    AddError(diagnostics,
+                             VerityCode::FieldOutOfRange,
+                             std::string{ lanes[i].FieldPath },
+                             "Texture2D Channels contains duplicate channel name '" +
+                                 std::string{ lanes[i].Name } + "'.");
+                    break;
+                }
+            }
+        }
+
+        if (!anyNamed)
+        {
+            AddError(diagnostics,
+                     VerityCode::FieldOutOfRange,
+                     "Channels",
+                     "Texture2D Channels must name at least one channel.");
+        }
+    }
+
     void ValidateAssetTexture2DHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
     {
         if (value == nullptr)
@@ -98,11 +150,7 @@ namespace
                      "Texture2D ColorSpace must not be Invalid.");
         }
 
-        if (texture.ChannelLayout == asset::TextureChannelLayout::Invalid)
-        {
-            AddError(diagnostics, VerityCode::FieldOutOfRange, "ChannelLayout",
-                     "Texture2D ChannelLayout must not be Invalid.");
-        }
+        ValidateTextureChannels(texture.Channels, diagnostics);
 
         if (texture.AddressMode == asset::TextureAddressMode::Invalid)
         {
@@ -320,6 +368,91 @@ namespace
                          "StaticMeshPayload Scale must be positive.");
             }
         }
+    }
+
+    // Version 2 replaced the ChannelLayout enum with named R/G/B/A Channels.
+    bool MigrateTexture2DChannelLayout(std::string& json_data, std::string& error_message)
+    {
+        Json data = Json::parse(json_data, nullptr, false);
+
+        if (!data.is_object())
+        {
+            error_message = "asset.Texture2D data is not a JSON object";
+            return false;
+        }
+
+        if (!data.contains("ChannelLayout"))
+        {
+            if (data.contains("Channels"))
+            {
+                return true;
+            }
+
+            error_message = "asset.Texture2D schema v1 is missing ChannelLayout";
+            return false;
+        }
+
+        if (!data["ChannelLayout"].is_string())
+        {
+            error_message = "asset.Texture2D ChannelLayout must be a string";
+            return false;
+        }
+
+        const std::string layout = data["ChannelLayout"].get<std::string>();
+        Json channels = Json::object();
+
+        if (layout == "Rgba")
+        {
+            channels["R"] = std::string{ asset::channel::BaseColorR };
+            channels["G"] = std::string{ asset::channel::BaseColorG };
+            channels["B"] = std::string{ asset::channel::BaseColorB };
+            channels["A"] = std::string{ asset::channel::Opacity };
+        }
+        else if (layout == "NormalXxxY")
+        {
+            channels["R"] = std::string{ asset::channel::NormalX };
+            channels["G"] = std::string{ asset::channel::NormalY };
+            channels["B"] = std::string{ asset::channel::NormalZ };
+            channels["A"] = "";
+        }
+        else if (layout == "OrdAoRoughDispCavity")
+        {
+            channels["R"] = std::string{ asset::channel::Ao };
+            channels["G"] = std::string{ asset::channel::Roughness };
+            channels["B"] = std::string{ asset::channel::Displacement };
+            channels["A"] = std::string{ asset::channel::Cavity };
+        }
+        else if (layout == "OrmAoRoughMetal")
+        {
+            channels["R"] = std::string{ asset::channel::Ao };
+            channels["G"] = std::string{ asset::channel::Roughness };
+            channels["B"] = std::string{ asset::channel::Metalness };
+            channels["A"] = "";
+        }
+        else if (layout == "FxTranslucencyFuzz")
+        {
+            channels["R"] = std::string{ asset::channel::Translucency };
+            channels["G"] = std::string{ asset::channel::Fuzz };
+            channels["B"] = std::string{ asset::channel::Transmission };
+            channels["A"] = "";
+        }
+        else if (layout == "SingleChannel")
+        {
+            channels["R"] = std::string{ asset::channel::Displacement };
+            channels["G"] = "";
+            channels["B"] = "";
+            channels["A"] = "";
+        }
+        else
+        {
+            error_message = "asset.Texture2D has unknown ChannelLayout '" + layout + "'";
+            return false;
+        }
+
+        data.erase("ChannelLayout");
+        data["Channels"] = std::move(channels);
+        json_data = data.dump();
+        return true;
     }
 
     // Version 2 added the controls of the tectonics. A world of version 1 has none.
@@ -566,7 +699,12 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     TypeRegistrationSpec textureSpec;
     textureSpec.Name = std::string{ k_AssetTexture2DTypeName };
     textureSpec.ShortType = std::string{ k_AssetTexture2DShortType };
-    textureSpec.SchemaVersion = 1;
+    textureSpec.SchemaVersion = 2;
+    textureSpec.Migrations.push_back(JsonMigrationStep{
+        .FromVersion = 1,
+        .ToVersion = 2,
+        .Migrate = &MigrateTexture2DChannelLayout,
+    });
     textureSpec.Storage = StorageKind::Leaf;
     textureSpec.AllowPrototype = false;
     textureSpec.Validator = &ValidateAssetTexture2DHook;

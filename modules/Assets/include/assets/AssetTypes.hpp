@@ -34,16 +34,38 @@ enum class TextureColorSpace : uint8_t
     Srgb = 2,
 };
 
-/** @brief Channel semantics of an asset::Texture2D source payload. */
-enum class TextureChannelLayout : uint8_t
+/** @brief Standard semantic channel names for asset::TextureChannels. Custom names are allowed. */
+namespace channel
 {
-    Invalid = 0,
-    Rgba = 1,
-    NormalXxxY = 2,
-    OrdAoRoughDispCavity = 3,
-    OrmAoRoughMetal = 4,
-    FxTranslucencyFuzz = 5,
-    SingleChannel = 6,
+inline constexpr std::string_view BaseColorR{ "BaseColor.R" };
+inline constexpr std::string_view BaseColorG{ "BaseColor.G" };
+inline constexpr std::string_view BaseColorB{ "BaseColor.B" };
+inline constexpr std::string_view Opacity{ "Opacity" };
+inline constexpr std::string_view NormalX{ "Normal.X" };
+inline constexpr std::string_view NormalY{ "Normal.Y" };
+inline constexpr std::string_view NormalZ{ "Normal.Z" };
+inline constexpr std::string_view Ao{ "AO" };
+inline constexpr std::string_view Roughness{ "Roughness" };
+inline constexpr std::string_view Metalness{ "Metalness" };
+inline constexpr std::string_view Displacement{ "Displacement" };
+inline constexpr std::string_view Cavity{ "Cavity" };
+inline constexpr std::string_view Translucency{ "Translucency" };
+inline constexpr std::string_view Fuzz{ "Fuzz" };
+inline constexpr std::string_view Transmission{ "Transmission" };
+inline constexpr std::string_view EmissiveR{ "Emissive.R" };
+inline constexpr std::string_view EmissiveG{ "Emissive.G" };
+inline constexpr std::string_view EmissiveB{ "Emissive.B" };
+} // namespace channel
+
+/** @brief Semantic channel names for the R, G, B, and A lanes of an asset::Texture2D. Empty means unused. */
+struct TextureChannels
+{
+    std::string R;
+    std::string G;
+    std::string B;
+    std::string A;
+
+    friend bool operator==(const TextureChannels&, const TextureChannels&) noexcept = default;
 };
 
 /** @brief Mipmap and sampler wrap policy for an asset::Texture2D. */
@@ -68,7 +90,13 @@ struct Texture2D
     vy::BlobRef SourceBlob{};
     TextureSourceFormat SourceFormat{ TextureSourceFormat::Png };
     TextureColorSpace ColorSpace{ TextureColorSpace::Srgb };
-    TextureChannelLayout ChannelLayout{ TextureChannelLayout::Rgba };
+    TextureChannels Channels
+    {
+        std::string{ channel::BaseColorR },
+        std::string{ channel::BaseColorG },
+        std::string{ channel::BaseColorB },
+        {},
+    };
     TextureAddressMode AddressMode{ TextureAddressMode::Wrap };
     NormalYConvention NormalY{ NormalYConvention::OpenGlPositiveY };
     int32_t MaxResolution{ 4096 };
@@ -218,20 +246,18 @@ struct foundation::reflect::Describe<asset::TextureColorSpace>
 };
 
 template<>
-struct foundation::reflect::Describe<asset::TextureChannelLayout>
+struct foundation::reflect::Describe<asset::TextureChannels>
 {
-    using T = asset::TextureChannelLayout;
+    using T = asset::TextureChannels;
 
-    static constexpr std::string_view Name{ "asset.TextureChannelLayout" };
-    static constexpr std::array Cases
+    static constexpr std::string_view Name{ "asset.TextureChannels" };
+    static constexpr std::string_view Doc{ "Semantic channel names for R, G, B, and A; empty means unused." };
+    static constexpr std::tuple Fields
     {
-        EnumCase<T>{ "Invalid", T::Invalid, "Unset channel layout." },
-        EnumCase<T>{ "Rgba", T::Rgba, "Color RGB with optional alpha or opacity." },
-        EnumCase<T>{ "NormalXxxY", T::NormalXxxY, "Tangent-space normal packed as XXXY for BC5." },
-        EnumCase<T>{ "OrdAoRoughDispCavity", T::OrdAoRoughDispCavity, "Megascans ORD: AO, roughness, displacement, cavity." },
-        EnumCase<T>{ "OrmAoRoughMetal", T::OrmAoRoughMetal, "glTF ORM: AO, roughness, metalness." },
-        EnumCase<T>{ "FxTranslucencyFuzz", T::FxTranslucencyFuzz, "Megascans FX: translucency RGB, fuzz or transmission A." },
-        EnumCase<T>{ "SingleChannel", T::SingleChannel, "Single scalar channel (height, roughness, metalness, or AO)." },
+        Field<T, std::string>{ "R", &T::R },
+        Field<T, std::string>{ "G", &T::G },
+        Field<T, std::string>{ "B", &T::B },
+        Field<T, std::string>{ "A", &T::A },
     };
 };
 
@@ -275,7 +301,7 @@ struct foundation::reflect::Describe<asset::Texture2D>
         Field<T, vy::BlobRef>{ "SourceBlob", &T::SourceBlob, { .Doc = "Immutable source image or KTX2 blob." } },
         Field<T, asset::TextureSourceFormat>{ "SourceFormat", &T::SourceFormat },
         Field<T, asset::TextureColorSpace>{ "ColorSpace", &T::ColorSpace },
-        Field<T, asset::TextureChannelLayout>{ "ChannelLayout", &T::ChannelLayout },
+        Field<T, asset::TextureChannels>{ "Channels", &T::Channels },
         Field<T, asset::TextureAddressMode>{ "AddressMode", &T::AddressMode },
         Field<T, asset::NormalYConvention>{ "NormalY", &T::NormalY },
         Field<T, int32_t>

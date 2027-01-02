@@ -99,7 +99,6 @@ ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
     }
 
     if (params.ColorSpace == asset::TextureColorSpace::Invalid ||
-        params.ChannelLayout == asset::TextureChannelLayout::Invalid ||
         params.AddressMode == asset::TextureAddressMode::Invalid ||
         params.NormalY == asset::NormalYConvention::Invalid)
     {
@@ -111,7 +110,7 @@ ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
         };
     }
 
-    if (params.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
+    if (params.IsNormal &&
         params.NormalY == asset::NormalYConvention::OpenGlPositiveY)
     {
         return ValidationOutcome

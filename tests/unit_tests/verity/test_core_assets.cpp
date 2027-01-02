@@ -29,12 +29,13 @@ protected:
         registry.Freeze();
     }
 
-    static vy::AssetHeader makeHeader(std::string_view type_name, std::string_view name)
+    [[nodiscard]] vy::AssetHeader makeHeader(std::string_view type_name, std::string_view name) const
     {
+        const vy::RegisteredType* type = registry.FindByName(type_name);
         vy::AssetHeader header;
         header.Id = vy::GenerateAssetId();
         header.Type = std::string{ type_name };
-        header.SchemaVersion = 1;
+        header.SchemaVersion = (type != nullptr) ? type->SchemaVersion : 1;
         header.Name = std::string{ name };
         return header;
     }
@@ -80,7 +81,13 @@ TEST_F(CoreAssetsTest, RoundTripsTextureMaterialAndStaticMeshWithTypedRefs)
     asset::Texture2D baseColorTex{};
     baseColorTex.SourceFormat = asset::TextureSourceFormat::Ktx2Uastc;
     baseColorTex.ColorSpace = asset::TextureColorSpace::Srgb;
-    baseColorTex.ChannelLayout = asset::TextureChannelLayout::Rgba;
+    baseColorTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::BaseColorR },
+        .G = std::string{ asset::channel::BaseColorG },
+        .B = std::string{ asset::channel::BaseColorB },
+        .A = std::string{ asset::channel::Opacity },
+    };
     baseColorTex.AddressMode = asset::TextureAddressMode::Clamp;
     baseColorTex.MaxResolution = 4096;
     const vy::AssetHeader baseColorHeader = makeHeader(vy::k_AssetTexture2DTypeName, "Volcanic BaseColor");
@@ -88,7 +95,13 @@ TEST_F(CoreAssetsTest, RoundTripsTextureMaterialAndStaticMeshWithTypedRefs)
     asset::Texture2D normalTex{};
     normalTex.SourceFormat = asset::TextureSourceFormat::Ktx2Uastc;
     normalTex.ColorSpace = asset::TextureColorSpace::Linear;
-    normalTex.ChannelLayout = asset::TextureChannelLayout::NormalXxxY;
+    normalTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::NormalX },
+        .G = std::string{ asset::channel::NormalY },
+        .B = std::string{ asset::channel::NormalZ },
+        .A = {},
+    };
     normalTex.AddressMode = asset::TextureAddressMode::Clamp;
     normalTex.NormalY = asset::NormalYConvention::DirectXNegativeY;
     const vy::AssetHeader normalHeader = makeHeader(vy::k_AssetTexture2DTypeName, "Volcanic Normal");
@@ -96,7 +109,13 @@ TEST_F(CoreAssetsTest, RoundTripsTextureMaterialAndStaticMeshWithTypedRefs)
     asset::Texture2D ordTex{};
     ordTex.SourceFormat = asset::TextureSourceFormat::Ktx2Uastc;
     ordTex.ColorSpace = asset::TextureColorSpace::Linear;
-    ordTex.ChannelLayout = asset::TextureChannelLayout::OrdAoRoughDispCavity;
+    ordTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::Ao },
+        .G = std::string{ asset::channel::Roughness },
+        .B = std::string{ asset::channel::Displacement },
+        .A = std::string{ asset::channel::Cavity },
+    };
     ordTex.AddressMode = asset::TextureAddressMode::Clamp;
     const vy::AssetHeader ordHeader = makeHeader(vy::k_AssetTexture2DTypeName, "Volcanic ORD");
 
@@ -341,4 +360,150 @@ TEST_F(CoreAssetsTest, ValidatorsRejectInvalidFieldsAndDanglingRefs)
     };
     const vy::ValidationResult projectValidation = vy::ValidateProject(project, registry, nullptr);
     EXPECT_TRUE(projectValidation.HasErrors());
+}
+
+TEST_F(CoreAssetsTest, TextureChannelsValidatorRejectsEmptyAndDuplicateNames)
+{
+    const vy::RegisteredType* type = registry.FindByName(vy::k_AssetTexture2DTypeName);
+    ASSERT_NE(type, nullptr);
+
+    asset::Texture2D emptyChannels{};
+    emptyChannels.Channels = asset::TextureChannels{};
+    std::vector<vy::VerityDiagnostic> emptyDiags;
+    vy::ValidateRegisteredValue(*type, &emptyChannels, emptyDiags);
+    ASSERT_FALSE(emptyDiags.empty());
+    EXPECT_EQ(emptyDiags[0].Code, vy::VerityCode::FieldOutOfRange);
+    EXPECT_EQ(emptyDiags[0].Path, "Channels");
+
+    asset::Texture2D dupChannels{};
+    dupChannels.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::Ao },
+        .G = std::string{ asset::channel::Roughness },
+        .B = std::string{ asset::channel::Ao },
+        .A = {},
+    };
+    std::vector<vy::VerityDiagnostic> dupDiags;
+    vy::ValidateRegisteredValue(*type, &dupChannels, dupDiags);
+    ASSERT_FALSE(dupDiags.empty());
+    EXPECT_EQ(dupDiags[0].Code, vy::VerityCode::FieldOutOfRange);
+    EXPECT_EQ(dupDiags[0].Path, "Channels.B");
+
+    asset::Texture2D customChannels{};
+    customChannels.Channels = asset::TextureChannels
+    {
+        .R = "Wetness",
+        .G = "wetness",
+        .B = {},
+        .A = {},
+    };
+    std::vector<vy::VerityDiagnostic> customDiags;
+    vy::ValidateRegisteredValue(*type, &customChannels, customDiags);
+    EXPECT_TRUE(customDiags.empty());
+}
+
+TEST_F(CoreAssetsTest, Texture2DMigratesAllV1ChannelLayoutsToV2)
+{
+    struct Case
+    {
+        std::string_view OldLayout;
+        asset::TextureChannels Expected;
+    };
+
+    const std::vector<Case> cases
+    {
+        Case
+        {
+            "Rgba",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::BaseColorR },
+                .G = std::string{ asset::channel::BaseColorG },
+                .B = std::string{ asset::channel::BaseColorB },
+                .A = std::string{ asset::channel::Opacity },
+            },
+        },
+        Case
+        {
+            "NormalXxxY",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::NormalX },
+                .G = std::string{ asset::channel::NormalY },
+                .B = std::string{ asset::channel::NormalZ },
+                .A = {},
+            },
+        },
+        Case
+        {
+            "OrdAoRoughDispCavity",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::Ao },
+                .G = std::string{ asset::channel::Roughness },
+                .B = std::string{ asset::channel::Displacement },
+                .A = std::string{ asset::channel::Cavity },
+            },
+        },
+        Case
+        {
+            "OrmAoRoughMetal",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::Ao },
+                .G = std::string{ asset::channel::Roughness },
+                .B = std::string{ asset::channel::Metalness },
+                .A = {},
+            },
+        },
+        Case
+        {
+            "FxTranslucencyFuzz",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::Translucency },
+                .G = std::string{ asset::channel::Fuzz },
+                .B = std::string{ asset::channel::Transmission },
+                .A = {},
+            },
+        },
+        Case
+        {
+            "SingleChannel",
+            asset::TextureChannels
+            {
+                .R = std::string{ asset::channel::Displacement },
+                .G = {},
+                .B = {},
+                .A = {},
+            },
+        },
+    };
+
+    for (const Case& entry : cases)
+    {
+        const vy::AssetId id = vy::GenerateAssetId();
+        const std::string v1Json =
+            std::string{ R"({"vy":1,"type":"asset.Texture2D","schema":1,"id":")" } +
+            id.ToUuidString() +
+            R"(","name":"Legacy Tex","tags":[],"prototype":null,"data":{"AddressMode":"Wrap","ChannelLayout":")" +
+            std::string{ entry.OldLayout } +
+            R"(","ColorSpace":"Linear","GenerateMips":true,"HeightMax":1,"HeightMin":0,"MaxResolution":4096,"NormalY":"OpenGlPositiveY","PreserveAlphaCoverage":false,"SourceBlob":null,"SourceFormat":"Png"}})";
+
+        const vy::TypedAssetReadResult<asset::Texture2D> read =
+            vy::ReadTypedAsset<asset::Texture2D>(v1Json, registry);
+        ASSERT_TRUE(read.Succeeded()) << "Failed migrating " << entry.OldLayout;
+        EXPECT_EQ(read.Read.Document.Header.SchemaVersion, 2);
+        EXPECT_EQ(read.Value.Channels, entry.Expected) << "Mismatch for " << entry.OldLayout;
+    }
+
+    const vy::AssetId badId = vy::GenerateAssetId();
+    const std::string badJson =
+        std::string{ R"({"vy":1,"type":"asset.Texture2D","schema":1,"id":")" } +
+        badId.ToUuidString() +
+        R"(","name":"Bad Legacy Tex","tags":[],"prototype":null,"data":{"AddressMode":"Wrap","ChannelLayout":"Invalid","ColorSpace":"Linear","GenerateMips":true,"HeightMax":1,"HeightMin":0,"MaxResolution":4096,"NormalY":"OpenGlPositiveY","PreserveAlphaCoverage":false,"SourceBlob":null,"SourceFormat":"Png"}})";
+
+    const vy::TypedAssetReadResult<asset::Texture2D> badRead =
+        vy::ReadTypedAsset<asset::Texture2D>(badJson, registry);
+    EXPECT_FALSE(badRead.Succeeded());
 }

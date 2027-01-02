@@ -31,7 +31,6 @@ static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMesh>()
 static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMeshSlot>().empty());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureSourceFormat>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureColorSpace>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureChannelLayout>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureAddressMode>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::NormalYConvention>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialShadingModel>());
@@ -56,7 +55,6 @@ TEST(AssetTypesTests, ReflectedEnumCasesCoverValuesAndInvalid)
     EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2R16), "Ktx2R16");
     EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2R16BytePlanes), "Ktx2R16BytePlanes");
     EXPECT_EQ(ReflectedEnumName(asset::TextureColorSpace::Srgb), "Srgb");
-    EXPECT_EQ(ReflectedEnumName(asset::TextureChannelLayout::OrdAoRoughDispCavity), "OrdAoRoughDispCavity");
     EXPECT_EQ(ReflectedEnumName(asset::TextureAddressMode::Clamp), "Clamp");
     EXPECT_EQ(ReflectedEnumName(asset::NormalYConvention::DirectXNegativeY), "DirectXNegativeY");
     EXPECT_EQ(ReflectedEnumName(asset::MaterialShadingModel::Foliage), "Foliage");
@@ -120,9 +118,9 @@ TEST(SchemaLock, DumpSchemas)
         SchemaEntry{ "asset.NormalYConvention", foundation::reflect::SchemaHash<asset::NormalYConvention>(), 1 },
         SchemaEntry{ "asset.StaticMesh", foundation::reflect::SchemaHash<asset::StaticMesh>(), 1 },
         SchemaEntry{ "asset.StaticMeshSlot", foundation::reflect::SchemaHash<asset::StaticMeshSlot>(), 1 },
-        SchemaEntry{ "asset.Texture2D", foundation::reflect::SchemaHash<asset::Texture2D>(), 1 },
+        SchemaEntry{ "asset.Texture2D", foundation::reflect::SchemaHash<asset::Texture2D>(), 2 },
         SchemaEntry{ "asset.TextureAddressMode", foundation::reflect::SchemaHash<asset::TextureAddressMode>(), 1 },
-        SchemaEntry{ "asset.TextureChannelLayout", foundation::reflect::SchemaHash<asset::TextureChannelLayout>(), 1 },
+        SchemaEntry{ "asset.TextureChannels", foundation::reflect::SchemaHash<asset::TextureChannels>(), 1 },
         SchemaEntry{ "asset.TextureColorSpace", foundation::reflect::SchemaHash<asset::TextureColorSpace>(), 1 },
         SchemaEntry{ "asset.TextureSourceFormat", foundation::reflect::SchemaHash<asset::TextureSourceFormat>(), 1 },
     };

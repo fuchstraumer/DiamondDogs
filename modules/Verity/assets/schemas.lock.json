@@ -18,8 +18,8 @@
     {
       "allow_prototype": false,
       "name": "asset.Texture2D",
-      "schema_hash": "0x5cd6782505bf2ab0",
-      "schema_version": 1,
+      "schema_hash": "0x8f559564bce4eee2",
+      "schema_version": 2,
       "storage": "leaf"
     },
     {

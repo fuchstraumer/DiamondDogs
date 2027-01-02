@@ -48,8 +48,8 @@
     },
     {
       "name": "asset.Texture2D",
-      "schema_hash": "0x5cd6782505bf2ab0",
-      "schema_version": 1
+      "schema_hash": "0x8f559564bce4eee2",
+      "schema_version": 2
     },
     {
       "name": "asset.TextureAddressMode",
@@ -57,8 +57,8 @@
       "schema_version": 1
     },
     {
-      "name": "asset.TextureChannelLayout",
-      "schema_hash": "0x35a1293bfa7f4a8a",
+      "name": "asset.TextureChannels",
+      "schema_hash": "0xcbfc817dea2186f7",
       "schema_version": 1
     },
     {

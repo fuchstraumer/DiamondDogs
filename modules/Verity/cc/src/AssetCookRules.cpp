@@ -974,10 +974,37 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
     return true;
 }
 
+[[nodiscard]] bool HasNormalChannels(const asset::TextureChannels& channels) noexcept
+{
+    bool hasNormalX = false;
+    bool hasNormalY = false;
+
+    const std::array<std::string_view, 4> lanes
+    {
+        channels.R,
+        channels.G,
+        channels.B,
+        channels.A,
+    };
+
+    for (const std::string_view name : lanes)
+    {
+        if (name == asset::channel::NormalX)
+        {
+            hasNormalX = true;
+        }
+        else if (name == asset::channel::NormalY)
+        {
+            hasNormalY = true;
+        }
+    }
+
+    return hasNormalX && hasNormalY;
+}
+
 vy::cook::LowerAssetResult ValidateTexture2DCookOptions(const asset::Texture2D& texture)
 {
     if (texture.ColorSpace == asset::TextureColorSpace::Invalid ||
-        texture.ChannelLayout == asset::TextureChannelLayout::Invalid ||
         texture.AddressMode == asset::TextureAddressMode::Invalid ||
         texture.NormalY == asset::NormalYConvention::Invalid)
     {
@@ -1140,6 +1167,8 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
         return validation;
     }
 
+    const bool isNormal = HasNormalChannels(texture.Channels);
+
     if (texture.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc ||
         texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16 ||
         texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16BytePlanes)
@@ -1147,7 +1176,7 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
         vy::cook::Ktx2ValidateParams validateParams{};
         validateParams.SourceFormat = texture.SourceFormat;
         validateParams.ColorSpace = texture.ColorSpace;
-        validateParams.ChannelLayout = texture.ChannelLayout;
+        validateParams.IsNormal = isNormal;
         validateParams.AddressMode = texture.AddressMode;
         validateParams.NormalY = texture.NormalY;
         validateParams.MaxResolution = texture.MaxResolution;
@@ -1173,12 +1202,11 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
                              "asset.Texture2D SourceFormat is not supported by the current cook rules.");
     }
 
-    if (texture.NormalY == asset::NormalYConvention::DirectXNegativeY &&
-        texture.ChannelLayout != asset::TextureChannelLayout::NormalXxxY)
+    if (texture.NormalY == asset::NormalYConvention::DirectXNegativeY && !isNormal)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "NormalY",
-                             "asset.Texture2D NormalY=DirectXNegativeY requires ChannelLayout=NormalXxxY.");
+                             "asset.Texture2D NormalY=DirectXNegativeY requires Normal.X and Normal.Y channels.");
     }
 
     if (tools == nullptr || tools->BasisEncoderTool == foundation::content::BlobKey{})
@@ -1190,7 +1218,7 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
 
     vy::cook::BasisEncodeParams encodeParams{};
 
-    if (texture.ChannelLayout == asset::TextureChannelLayout::NormalXxxY)
+    if (isNormal)
     {
         encodeParams.Mode = vy::cook::BasisLayerMode::NormalBc5;
     }
@@ -1209,7 +1237,7 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
     encodeParams.PackLevel = tools->BasisPackLevel;
     encodeParams.MaxResolution = texture.MaxResolution;
     encodeParams.WrapMips = (texture.AddressMode == asset::TextureAddressMode::Wrap);
-    encodeParams.FlipNormalY = (texture.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
+    encodeParams.FlipNormalY = (isNormal &&
                                 texture.NormalY == asset::NormalYConvention::OpenGlPositiveY);
 
     const uint32_t toolNode = builder.AddToolKey(tools->BasisEncoderTool);
