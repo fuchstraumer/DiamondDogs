@@ -485,6 +485,115 @@ class AuditDiffTests(unittest.TestCase):
             self.assertEqual(int(count_file.read_text(encoding="utf-8")), 4)
             self.assertIn("R4", first_func_name(fps5))
 
+    def test_source_clone_detects_renamed_copy_and_respects_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            orig_dir = tmp_path / "modules" / "Alpha" / "src"
+            new_dir = tmp_path / "modules" / "Beta" / "src"
+            test_dir = tmp_path / "modules" / "Beta" / "tests"
+            plat_dir = tmp_path / "foundation" / "src" / "io"
+            for d in (orig_dir, new_dir, test_dir, plat_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Original helper (>= 20 tokens).
+            (orig_dir / "Bytes.cpp").write_text(
+                "void AppendU32(std::vector<uint8_t>& out, uint32_t value)\n"
+                "{\n"
+                "    out.push_back(static_cast<uint8_t>(value & 0xFFu));\n"
+                "    out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));\n"
+                "    out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));\n"
+                "    out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Renamed copy with renamed parameters and comment differences.
+            (new_dir / "Writer.cpp").write_text(
+                "void WriteWord32(std::vector<uint8_t>& dst, uint32_t word)\n"
+                "{\n"
+                "    // different comment\n"
+                "    dst.push_back(static_cast<uint8_t>(word & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 8) & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 16) & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 24) & 0xFFu));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Copy inside tests/ must be excluded.
+            (test_dir / "test_writer.cpp").write_text(
+                "void TestWriteWord32(std::vector<uint8_t>& dst, uint32_t word)\n"
+                "{\n"
+                "    dst.push_back(static_cast<uint8_t>(word & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 8) & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 16) & 0xFFu));\n"
+                "    dst.push_back(static_cast<uint8_t>((word >> 24) & 0xFFu));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Overload set inside one class must be excluded (distinct body from AppendU32).
+            (new_dir / "Overloads.cpp").write_text(
+                "struct Converter\n"
+                "{\n"
+                "    void Pack(std::vector<uint8_t>& out, uint32_t value)\n"
+                "    {\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>(value & 0xFFu));\n"
+                "    }\n"
+                "    void Pack(std::vector<uint8_t>& out, int32_t value)\n"
+                "    {\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 24) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 16) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>((value >> 8) & 0xFFu));\n"
+                "        out.push_back(static_cast<uint8_t>(value & 0xFFu));\n"
+                "    }\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            # Platform twin switch table must be excluded.
+            twin_body = (
+                "int MapMode(int mode)\n"
+                "{\n"
+                "    switch (mode)\n"
+                "    {\n"
+                "    case 1: return 10;\n"
+                "    case 2: return 20;\n"
+                "    case 3: return 30;\n"
+                "    case 4: return 40;\n"
+                "    default: return 0;\n"
+                "    }\n"
+                "}\n"
+            )
+            (plat_dir / "FileModeWin32.cpp").write_text(twin_body, encoding="utf-8")
+            (plat_dir / "FileModePosix.cpp").write_text(twin_body, encoding="utf-8")
+
+            findings = audit_diff.find_source_clones(
+                tmp_path,
+                targets={"modules/Beta/src/Writer.cpp": None},
+            )
+            self.assertEqual(len(findings), 1, f"Expected 1 finding, got {findings}")
+            self.assertEqual(findings[0].rule_id, "DD-SOURCE-CLONE")
+            self.assertIn("already exists at modules/Alpha/src/Bytes.cpp:1", findings[0].message)
+            self.assertIn("WriteWord32", findings[0].message)
+
+            # Overload set within one class should not flag against itself.
+            overload_findings = audit_diff.find_source_clones(
+                tmp_path,
+                targets={"modules/Beta/src/Overloads.cpp": None},
+            )
+            # It may match Bytes.cpp/Writer.cpp, but must NOT report Converter::Pack vs Converter::Pack.
+            self.assertFalse(
+                any("Overloads.cpp" in f.message for f in overload_findings),
+                f"Overload set flagged against itself: {overload_findings}",
+            )
+
+            # Platform twin switch tables should not flag each other.
+            twin_findings = audit_diff.find_source_clones(
+                tmp_path,
+                targets={"foundation/src/io/FileModeWin32.cpp": None},
+            )
+            self.assertEqual(twin_findings, [], f"Platform twins flagged: {twin_findings}")
+
 
 if __name__ == "__main__":
     unittest.main()

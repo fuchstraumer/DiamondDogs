@@ -52,6 +52,110 @@ IR_SHINGLE_SIZE = 4
 IR_CLONE_THRESHOLD = 0.78
 IR_EXTRACTOR_VERSION = 1
 
+SOURCE_CLONE_DIRS = ("applications", "modules", "foundation")
+SOURCE_CLONE_MIN_TOKENS = 20
+_PLATFORM_SUFFIX_RE = re.compile(r"(?:Win32|Posix|Web|Mac|Linux)$")
+_CPP_TOKEN_RE = re.compile(
+    r"(?P<ID>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<NUM>(?:0[xX][0-9A-Fa-f']+|0[bB][01']+|\d[\d']*(?:\.\d[\d']*)?(?:[eE][+-]?\d+)?)[uUlLfFdD]*)"
+    r"|(?P<OP>::|<<=|>>=|->\*|->|\.\*|<<|>>|<=|>=|==|!=|&&|\|\||\+\+|--|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[{}()\[\];,.:?+\-*/%&|^~!<> =])"
+)
+_CPP_CONTROL_KEYWORDS = frozenset(
+    {
+        "if",
+        "else",
+        "for",
+        "while",
+        "do",
+        "switch",
+        "case",
+        "default",
+        "catch",
+        "try",
+        "return",
+        "co_return",
+        "co_await",
+        "co_yield",
+        "throw",
+        "break",
+        "continue",
+        "goto",
+        "sizeof",
+        "alignof",
+        "alignas",
+        "decltype",
+        "typeid",
+        "static_assert",
+        "requires",
+        "noexcept",
+        "delete",
+        "new",
+        "using",
+        "typedef",
+        "namespace",
+        "class",
+        "struct",
+        "union",
+        "enum",
+        "template",
+        "typename",
+        "concept",
+        "public",
+        "private",
+        "protected",
+        "friend",
+        "virtual",
+        "override",
+        "final",
+        "explicit",
+        "inline",
+        "static",
+        "extern",
+        "constexpr",
+        "consteval",
+        "constinit",
+        "const",
+        "volatile",
+        "mutable",
+        "register",
+        "thread_local",
+        "auto",
+        "void",
+        "bool",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "wchar_t",
+        "short",
+        "int",
+        "long",
+        "signed",
+        "unsigned",
+        "float",
+        "double",
+        "true",
+        "false",
+        "nullptr",
+        "this",
+        "operator",
+        "static_cast",
+        "dynamic_cast",
+        "const_cast",
+        "reinterpret_cast",
+        "and",
+        "or",
+        "not",
+        "bitand",
+        "bitor",
+        "xor",
+        "compl",
+    }
+)
+_CPP_QUALIFIER_WORDS = frozenset(
+    {"const", "volatile", "noexcept", "override", "final", "mutable", "&", "&&"}
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class Finding:
@@ -786,6 +890,628 @@ def run_clang_tidy(
     return len(diag_lines), diag_lines
 
 
+# --- Source-Token Whole-Repo Duplicate Function Detection ---
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceFunction:
+    rel_path: str
+    start_line: int
+    end_line: int
+    scope: str
+    name: str
+    token_count: int
+    token_hash: str
+    has_switch: bool
+
+
+def is_test_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("third_party/") or "/third_party/" in norm:
+        return True
+    if norm.startswith("tests/") or "/tests/" in norm:
+        return True
+    name = pathlib.PurePosixPath(norm).name.lower()
+    if name.startswith("test_") or name.endswith("_test.cpp") or name.endswith("_test.cc"):
+        return True
+    return False
+
+
+def _platform_twin_key(rel_path: str) -> tuple[bool, str]:
+    p = pathlib.PurePosixPath(rel_path.replace("\\", "/"))
+    stem = p.stem
+    m = _PLATFORM_SUFFIX_RE.search(stem)
+    if not m:
+        return False, str(p.with_suffix(""))
+    base_stem = stem[: m.start()]
+    return True, str(p.parent / base_stem) if str(p.parent) != "." else base_stem
+
+
+def is_excluded_source_clone_pair(fn_a: SourceFunction, fn_b: SourceFunction) -> bool:
+    if fn_a.rel_path == fn_b.rel_path and fn_a.start_line == fn_b.start_line:
+        return True
+    # Overload set in the same class/scope (or same-file free-function overloads).
+    if fn_a.name == fn_b.name and fn_a.scope == fn_b.scope and (
+        fn_a.scope != "" or fn_a.rel_path == fn_b.rel_path
+    ):
+        return True
+    # Platform twins (*Win32 / *Posix / *Web / *Mac / *Linux) with same function name or switch tables.
+    is_plat_a, key_a = _platform_twin_key(fn_a.rel_path)
+    is_plat_b, key_b = _platform_twin_key(fn_b.rel_path)
+    if is_plat_a and is_plat_b and key_a == key_b:
+        if fn_a.name == fn_b.name or (fn_a.has_switch and fn_b.has_switch):
+            return True
+    return False
+
+
+def tokenize_cpp_source(text: str) -> list[tuple[str, str, int]]:
+    """Strips comments/strings via split_code_and_comment and tokenizes C++ code with line numbers."""
+    tokens: list[tuple[str, str, int]] = []
+    for line_no, (code_part, _) in enumerate(split_code_and_comment(text), start=1):
+        stripped = code_part.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        for m in _CPP_TOKEN_RE.finditer(code_part):
+            val = m.group(0)
+            if val == " ":
+                continue
+            kind = m.lastgroup or "OP"
+            tokens.append((kind, val, line_no))
+    return tokens
+
+
+def _find_matching_back(
+    tokens: list[tuple[str, str, int]],
+    close_idx: int,
+    open_ch: str,
+    close_ch: str,
+) -> int:
+    depth = 0
+    i = close_idx
+    while i >= 0:
+        val = tokens[i][1]
+        if val == close_ch:
+            depth += 1
+        elif val == open_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return -1
+
+
+def _find_matching_fwd(
+    tokens: list[tuple[str, str, int]],
+    open_idx: int,
+    open_ch: str,
+    close_ch: str,
+) -> int:
+    depth = 0
+    n = len(tokens)
+    i = open_idx
+    while i < n:
+        val = tokens[i][1]
+        if val == open_ch:
+            depth += 1
+        elif val == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _skip_angle_back(tokens: list[tuple[str, str, int]], idx: int) -> int:
+    if idx < 0 or tokens[idx][1] != ">":
+        return idx
+    depth = 0
+    i = idx
+    while i >= 0:
+        val = tokens[i][1]
+        if val == ">":
+            depth += 1
+        elif val == "<":
+            depth -= 1
+            if depth == 0:
+                return i - 1
+        elif val in (";", "{", "}"):
+            return idx
+        i -= 1
+    return idx
+
+
+def _extract_param_names(
+    tokens: list[tuple[str, str, int]],
+    open_paren: int,
+    close_paren: int,
+) -> list[str]:
+    names: list[str] = []
+    if close_paren <= open_paren + 1:
+        return names
+    depth_paren = 0
+    depth_angle = 0
+    seg_start = open_paren + 1
+    segments: list[tuple[int, int]] = []
+    for i in range(open_paren + 1, close_paren):
+        val = tokens[i][1]
+        if val == "(":
+            depth_paren += 1
+        elif val == ")":
+            depth_paren -= 1
+        elif val == "<":
+            depth_angle += 1
+        elif val == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif val == "," and depth_paren == 0 and depth_angle == 0:
+            segments.append((seg_start, i))
+            seg_start = i + 1
+    segments.append((seg_start, close_paren))
+
+    for s, e in segments:
+        # Stop at default value '=' or array '['.
+        end = e
+        dp = 0
+        da = 0
+        for i in range(s, e):
+            val = tokens[i][1]
+            if val == "(":
+                dp += 1
+            elif val == ")":
+                dp -= 1
+            elif val == "<":
+                da += 1
+            elif val == ">" and da > 0:
+                da -= 1
+            elif val in ("=", "[") and dp == 0 and da == 0:
+                end = i
+                break
+        if end - s < 2:
+            continue
+        last_kind, last_val, _ = tokens[end - 1]
+        prev_val = tokens[end - 2][1]
+        if last_kind == "ID" and last_val not in _CPP_CONTROL_KEYWORDS and prev_val != "::":
+            names.append(last_val)
+    return names
+
+
+def _parse_function_header(
+    tokens: list[tuple[str, str, int]],
+    open_brace: int,
+    class_scope: str,
+) -> tuple[str, str, int, list[str]] | None:
+    """If open_brace begins a function body, returns (scope, name, start_line, param_names)."""
+    i = open_brace - 1
+    if i < 0:
+        return None
+    if tokens[i][1] in (";", "{", "=", ",", "else", "try", "do", "namespace"):
+        return None
+
+    # Walk backwards over trailing qualifiers and optional constructor initializer list.
+    while i >= 0:
+        val = tokens[i][1]
+        if val in _CPP_QUALIFIER_WORDS:
+            i -= 1
+            continue
+        if val == ")" and i > 0:
+            match_p = _find_matching_back(tokens, i, "(", ")")
+            if match_p == -1:
+                return None
+            # noexcept(...) or alignas(...)
+            if match_p > 0 and tokens[match_p - 1][1] in ("noexcept", "requires"):
+                i = match_p - 2
+                continue
+            # Constructor member initializer list entry like `foo(bar)`.
+            prev = match_p - 1
+            if prev >= 0 and tokens[prev][0] == "ID" and tokens[prev][1] not in _CPP_CONTROL_KEYWORDS:
+                before = prev - 1
+                if before >= 0 and tokens[before][1] in (",", ":"):
+                    i = before - 1
+                    continue
+                if before >= 0 and tokens[before][1] == ">":
+                    # Check if this is `Foo<T>(...)` inside init list.
+                    after_ang = _skip_angle_back(tokens, before)
+                    if after_ang >= 0 and tokens[after_ang][1] in (",", ":"):
+                        i = after_ang - 1
+                        continue
+            break
+        if val == "}":
+            match_b = _find_matching_back(tokens, i, "{", "}")
+            if match_b == -1:
+                return None
+            prev = match_b - 1
+            if prev >= 0 and tokens[prev][0] == "ID":
+                before = prev - 1
+                if before >= 0 and tokens[before][1] in (",", ":"):
+                    i = before - 1
+                    continue
+            return None
+        if val == "->":
+            return None
+        # Handle trailing return type `-> RetType` by jumping back to `->` if present before `{`.
+        found_arrow = False
+        j = i
+        while j >= 0 and tokens[j][1] not in (";", "{", "}", ")"):
+            if tokens[j][1] == "->":
+                i = j - 1
+                found_arrow = True
+                break
+            j -= 1
+        if found_arrow:
+            continue
+        return None
+
+    if i < 0 or tokens[i][1] != ")":
+        return None
+    close_paren = i
+    open_paren = _find_matching_back(tokens, close_paren, "(", ")")
+    if open_paren <= 0:
+        return None
+
+    # Check this is not a lambda `](...) {` or control statement `if (...) {`.
+    name_idx = open_paren - 1
+    if tokens[name_idx][1] == ">":
+        name_idx = _skip_angle_back(tokens, name_idx)
+        if name_idx < 0:
+            return None
+    name_kind, name_val, start_line = tokens[name_idx]
+    if name_kind != "ID":
+        # Check operator overloads like `operator()(...)` or `operator==(...)`.
+        if name_idx > 0 and tokens[name_idx - 1][1] == "operator":
+            name_val = f"operator{name_val}"
+            name_idx -= 1
+        elif name_idx > 1 and tokens[name_idx - 2][1] == "operator":
+            name_val = f"operator{tokens[name_idx - 1][1]}{name_val}"
+            name_idx -= 2
+        else:
+            return None
+    elif name_val in _CPP_CONTROL_KEYWORDS:
+        return None
+
+    # Check qualifier prefix `Foo::Bar` or `ns::Foo::Bar`.
+    scope_parts: list[str] = []
+    q = name_idx - 1
+    if q >= 0 and tokens[q][1] == "~":
+        name_val = f"~{name_val}"
+        q -= 1
+    while q >= 1 and tokens[q][1] == "::":
+        part_idx = q - 1
+        if tokens[part_idx][1] == ">":
+            part_idx = _skip_angle_back(tokens, part_idx)
+        if part_idx >= 0 and tokens[part_idx][0] == "ID":
+            scope_parts.append(tokens[part_idx][1])
+            q = part_idx - 1
+        else:
+            break
+    if scope_parts:
+        scope_parts.reverse()
+        scope = "::".join(scope_parts)
+    else:
+        scope = class_scope
+
+    # Reject if immediately preceded by `=` or `,` (likely a call or initializer, not a function def).
+    if q >= 0 and tokens[q][1] in ("=", ","):
+        return None
+
+    # Find start of the declaration line (if return type is on the same line, start_line is already accurate).
+    param_names = _extract_param_names(tokens, open_paren, close_paren)
+    return scope, name_val, start_line, param_names
+
+
+def _collect_local_var_names(
+    body_tokens: list[tuple[str, str, int]],
+    param_names: list[str],
+) -> dict[str, str]:
+    """Builds a stable placeholder mapping for parameters and local variables."""
+    var_map: dict[str, str] = {}
+    for pname in param_names:
+        if pname not in var_map:
+            var_map[pname] = f"$V{len(var_map)}"
+
+    n = len(body_tokens)
+    stmt_start = True
+    i = 0
+    while i < n:
+        kind, val, _ = body_tokens[i]
+        if stmt_start:
+            stmt_start = False
+            # Skip leading qualifiers/storage specifiers.
+            j = i
+            while j < n and body_tokens[j][1] in (
+                "const",
+                "constexpr",
+                "consteval",
+                "static",
+                "mutable",
+                "volatile",
+                "thread_local",
+                "register",
+                "unsigned",
+                "signed",
+            ):
+                j += 1
+            if j < n and (body_tokens[j][0] == "ID" or body_tokens[j][1] == "::"):
+                if body_tokens[j][1] not in _CPP_CONTROL_KEYWORDS or body_tokens[j][1] in (
+                    "auto",
+                    "bool",
+                    "char",
+                    "char8_t",
+                    "char16_t",
+                    "char32_t",
+                    "wchar_t",
+                    "short",
+                    "int",
+                    "long",
+                    "float",
+                    "double",
+                    "void",
+                ):
+                    # Walk over type expression `ns::Type<A, B> const * &`.
+                    k = j
+                    while k < n:
+                        tk, tv, _ = body_tokens[k]
+                        if tv == "::":
+                            k += 1
+                            continue
+                        if tk == "ID" and tv not in _CPP_CONTROL_KEYWORDS:
+                            # If next token is not part of a type, break.
+                            nxt = body_tokens[k + 1][1] if k + 1 < n else ""
+                            if nxt in ("=", ";", ",", "{", ":"):
+                                break
+                            k += 1
+                            continue
+                        if tv in (
+                            "auto",
+                            "bool",
+                            "char",
+                            "char8_t",
+                            "char16_t",
+                            "char32_t",
+                            "wchar_t",
+                            "short",
+                            "int",
+                            "long",
+                            "float",
+                            "double",
+                            "void",
+                            "const",
+                            "volatile",
+                            "*",
+                            "&",
+                            "&&",
+                        ):
+                            k += 1
+                            continue
+                        if tv == "<":
+                            depth = 1
+                            k += 1
+                            while k < n and depth > 0:
+                                if body_tokens[k][1] == "<":
+                                    depth += 1
+                                elif body_tokens[k][1] == ">":
+                                    depth -= 1
+                                elif body_tokens[k][1] in (";", "{", "}"):
+                                    k = n
+                                    break
+                                k += 1
+                            continue
+                        break
+                    if k < n and body_tokens[k][0] == "ID" and body_tokens[k][1] not in _CPP_CONTROL_KEYWORDS:
+                        prev_val = body_tokens[k - 1][1] if k > 0 else ""
+                        nxt_val = body_tokens[k + 1][1] if k + 1 < n else ""
+                        if prev_val != "::" and nxt_val in ("=", ";", ",", "{", ":"):
+                            vname = body_tokens[k][1]
+                            if vname not in var_map:
+                                var_map[vname] = f"$V{len(var_map)}"
+                            i = k + 1
+                            continue
+        if val in (";", "{", "}"):
+            stmt_start = True
+        elif val == "(" and i > 0 and body_tokens[i - 1][1] == "for":
+            stmt_start = True
+        i += 1
+    return var_map
+
+
+def _normalize_and_hash_body(
+    body_tokens: list[tuple[str, str, int]],
+    param_names: list[str],
+) -> tuple[str, bool]:
+    var_map = _collect_local_var_names(body_tokens, param_names)
+    hasher = hashlib.blake2b(digest_size=16)
+    has_switch = False
+    n = len(body_tokens)
+    for i, (kind, val, _) in enumerate(body_tokens):
+        if kind == "ID":
+            if val == "switch":
+                has_switch = True
+            prev_val = body_tokens[i - 1][1] if i > 0 else ""
+            nxt_val = body_tokens[i + 1][1] if i + 1 < n else ""
+            if (
+                val in var_map
+                and prev_val not in (".", "->", "::")
+                and nxt_val not in ("::", "(")
+            ):
+                tok = var_map[val]
+            else:
+                tok = val
+        else:
+            tok = val
+        hasher.update(tok.encode("utf-8"))
+        hasher.update(b"\x1f")
+    return hasher.hexdigest(), has_switch
+
+
+def extract_source_functions(
+    rel_path: str,
+    text: str,
+    min_tokens: int = SOURCE_CLONE_MIN_TOKENS,
+) -> list[SourceFunction]:
+    """Extracts normalized token-stream hashes for all functions of >= min_tokens in a C++ file."""
+    tokens = tokenize_cpp_source(text)
+    if not tokens:
+        return []
+
+    functions: list[SourceFunction] = []
+    scope_stack: list[tuple[str, str]] = []  # (kind, name)
+    n = len(tokens)
+    i = 0
+
+    while i < n:
+        _, val, _ = tokens[i]
+        if val == "{":
+            # Detect namespace / class / struct / union / enum blocks.
+            prev_kind: str | None = None
+            prev_name = ""
+            j = i - 1
+            while j >= 0 and tokens[j][1] in ("final", ":"):
+                j -= 1
+            # Walk back past class base-specifier list `: public Base` if present.
+            base_j = i - 1
+            while base_j >= 0 and tokens[base_j][1] not in (";", "{", "}", "class", "struct", "union", "enum", "namespace", ")"):
+                base_j -= 1
+            if base_j >= 0 and tokens[base_j][1] in ("class", "struct", "union", "enum", "namespace"):
+                prev_kind = tokens[base_j][1]
+                if base_j + 1 < i and tokens[base_j + 1][0] == "ID":
+                    prev_name = tokens[base_j + 1][1]
+                scope_stack.append((prev_kind, prev_name))
+                i += 1
+                continue
+
+            class_parts = [nm for kd, nm in scope_stack if kd in ("class", "struct", "union") and nm]
+            class_scope = "::".join(class_parts)
+            header = _parse_function_header(tokens, i, class_scope)
+            if header is not None:
+                close_brace = _find_matching_fwd(tokens, i, "{", "}")
+                if close_brace != -1:
+                    scope, name, start_line, param_names = header
+                    body_tokens = tokens[i + 1 : close_brace]
+                    if len(body_tokens) >= min_tokens:
+                        token_hash, has_switch = _normalize_and_hash_body(body_tokens, param_names)
+                        functions.append(
+                            SourceFunction(
+                                rel_path=rel_path,
+                                start_line=start_line,
+                                end_line=tokens[close_brace][2],
+                                scope=scope,
+                                name=name,
+                                token_count=len(body_tokens),
+                                token_hash=token_hash,
+                                has_switch=has_switch,
+                            )
+                        )
+                    i = close_brace + 1
+                    continue
+
+            scope_stack.append(("block", ""))
+            i += 1
+            continue
+
+        if val == "}":
+            if scope_stack:
+                scope_stack.pop()
+            i += 1
+            continue
+
+        i += 1
+
+    return functions
+
+
+def collect_repo_source_files(root: pathlib.Path) -> list[str]:
+    """Lists C++ files across applications/, modules/, and foundation/, excluding tests and third_party."""
+    files: list[str] = []
+    try:
+        out = run_git(["ls-files", *SOURCE_CLONE_DIRS], root)
+        candidates = out.splitlines()
+    except RuntimeError:
+        candidates = []
+        for top in SOURCE_CLONE_DIRS:
+            top_dir = root / top
+            if not top_dir.is_dir():
+                continue
+            for dirpath, _, filenames in os.walk(top_dir):
+                for fname in filenames:
+                    full = pathlib.Path(dirpath) / fname
+                    candidates.append(normalize_rel_path(full, root))
+
+    for rel in candidates:
+        rel = rel.strip().replace("\\", "/")
+        if not rel or is_test_path(rel):
+            continue
+        if pathlib.PurePosixPath(rel).suffix.lower() not in CPP_EXTENSIONS:
+            continue
+        if (root / rel).is_file():
+            files.append(rel)
+    return files
+
+
+def find_source_clones(
+    root: pathlib.Path,
+    targets: dict[str, set[int] | None],
+    min_tokens: int = SOURCE_CLONE_MIN_TOKENS,
+    file_text_overrides: dict[str, str] | None = None,
+) -> list[Finding]:
+    """Checks added/touched functions in targets against all functions (>= min_tokens) across the repo."""
+    overrides = file_text_overrides or {}
+    repo_files = collect_repo_source_files(root)
+    by_hash: dict[str, list[SourceFunction]] = {}
+    target_funcs: list[SourceFunction] = []
+    seen_files: set[str] = set()
+
+    def index_file(rel: str, is_target: bool, changed_lines: set[int] | None) -> None:
+        if rel in seen_files or is_test_path(rel):
+            return
+        seen_files.add(rel)
+        if rel in overrides:
+            text = overrides[rel]
+        else:
+            p = pathlib.Path(rel)
+            if not p.is_absolute():
+                p = root / p
+            if not p.is_file():
+                return
+            text = p.read_text(encoding="utf-8", errors="replace")
+        funcs = extract_source_functions(rel, text, min_tokens=min_tokens)
+        for fn in funcs:
+            by_hash.setdefault(fn.token_hash, []).append(fn)
+            if is_target:
+                if changed_lines is None or any(fn.start_line <= ln <= fn.end_line for ln in changed_lines):
+                    target_funcs.append(fn)
+
+    for rel, changed_lines in sorted(targets.items()):
+        index_file(rel, is_target=True, changed_lines=changed_lines)
+
+    for rel in repo_files:
+        index_file(rel, is_target=False, changed_lines=None)
+
+    findings: list[Finding] = []
+    reported_pairs: set[tuple[str, int, str, int]] = set()
+    for fn in target_funcs:
+        matches = by_hash.get(fn.token_hash, [])
+        for other in matches:
+            if is_excluded_source_clone_pair(fn, other):
+                continue
+            pair_key = (fn.rel_path, fn.start_line, other.rel_path, other.start_line)
+            if pair_key in reported_pairs:
+                continue
+            reported_pairs.add(pair_key)
+            extra = f", existing name `{other.name}`" if other.name != fn.name else ""
+            findings.append(
+                Finding(
+                    severity="FLAG",
+                    rule_id="DD-SOURCE-CLONE",
+                    path=fn.rel_path,
+                    line=fn.start_line,
+                    message=(
+                        f"`{fn.name}` already exists at {other.rel_path}:{other.start_line} "
+                        f"(normalized token match, {fn.token_count} tokens{extra})."
+                    ),
+                )
+            )
+
+    return findings
+
+
 # --- LLVM IR Clone Detection ---
 
 _IR_DEFINE_RE = re.compile(r'^define\s+(dso_local|internal)\s+.*?@(?:"([^"]+)"|([^\s(]+))\(')
@@ -1140,6 +1866,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-tidy", action="store_true", help="Use root .clang-tidy targeted checks instead of scripts/dev/clang-tidy-agent.yaml.")
     parser.add_argument("--full-tidy", action="store_true", help="Run full check set of the active config file.")
     parser.add_argument("--tidy-checks", help="Override clang-tidy -checks=... argument.")
+    parser.add_argument("--no-source-clones", action="store_true", help="Skip stateless whole-repo source-token duplicate check.")
     parser.add_argument("--no-ir-clones", action="store_true", help="Skip LLVM IR duplicate-function detection.")
     parser.add_argument("--build-dir", default="build/ninja-clang-cl", help="Build directory containing compile_commands.json.")
     parser.add_argument("--strict-flags", action="store_true", help="Exit non-zero when review flags are present.")
@@ -1196,6 +1923,11 @@ def main(argv: list[str] | None = None) -> int:
         needed_for_db.append("clang-tidy")
     if not args.no_ir_clones:
         needed_for_db.append("IR clone detection")
+
+    if args.no_source_clones:
+        not_run.append("source clone detection (--no-source-clones)")
+    else:
+        all_findings.extend(find_source_clones(root, targets))
 
     if args.no_tidy:
         not_run.append("clang-tidy (--no-tidy)")
