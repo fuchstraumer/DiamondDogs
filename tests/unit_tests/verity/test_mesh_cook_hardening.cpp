@@ -150,6 +150,9 @@ void AppendFlatTriangle(vy::cook::CanonicalMesh& mesh,
                         const math::Float3& p1,
                         const math::Float3& p2);
 [[nodiscard]] vy::cook::CanonicalMesh MakeFlatChamferedBoxWithDebris(int32_t& out_box_tris);
+[[nodiscard]] vy::cook::CanonicalMesh MakeMultiMaterialPlateWithInsetAndLooseSquares(
+    int32_t& out_plate_tris,
+    int32_t& out_inset_tris);
 [[nodiscard]] vy::cook::CanonicalMesh MakeCurvedGridMesh(int32_t cells, float scale);
 [[nodiscard]] vy::cook::CanonicalMesh MakeTwoPartMeshWithTinyPart();
 [[nodiscard]] int32_t CountOpenEdgesByPosition(const vy::cook::CookedMesh& cooked, size_t lod_index);
@@ -182,6 +185,32 @@ TEST(MeshCookHardeningTest, A1_PositionRemappedDebrisFilterKeepsFlatChamferedBox
     const std::optional<vy::cook::CanonicalMesh> optimized = RunMeshOptimize(harness, ddmcPath, params);
     ASSERT_TRUE(optimized.has_value());
     EXPECT_EQ(static_cast<int32_t>(optimized->Indices.size() / 3u), boxTris);
+    EXPECT_LE(optimized->Bounds.Max.x, 5.01f);
+}
+
+TEST(MeshCookHardeningTest, A1b_WholeMeshDebrisFilterKeepsInsetMaterialPatchesAndPrunesLoosePatches)
+{
+    CookHarness harness{ "a1b_debris_multimat" };
+    int32_t plateTris = 0;
+    int32_t insetTris = 0;
+    const vy::cook::CanonicalMesh input =
+        MakeMultiMaterialPlateWithInsetAndLooseSquares(plateTris, insetTris);
+    ASSERT_EQ(vy::cook::ValidateCanonicalMesh(input), vy::cook::CanonicalMeshError::Success);
+    ASSERT_EQ(input.Parts.size(), 2u);
+    ASSERT_EQ(input.Parts[0].IndexCount / 3, plateTris);
+    ASSERT_EQ(input.Parts[1].IndexCount / 3, insetTris * 2);
+
+    const std::filesystem::path ddmcPath = harness.Temp.Path / "multimat_plate.ddmc";
+    WriteBinaryFile(ddmcPath, vy::cook::WriteCanonicalMesh(input));
+
+    vy::cook::MeshOptimizeParams params{};
+    params.DebrisRelativeSize = 0.001f;
+    const std::optional<vy::cook::CanonicalMesh> optimized = RunMeshOptimize(harness, ddmcPath, params);
+    ASSERT_TRUE(optimized.has_value());
+    ASSERT_EQ(optimized->Parts.size(), 2u);
+    EXPECT_EQ(optimized->Parts[0].IndexCount / 3, plateTris);
+    EXPECT_EQ(optimized->Parts[1].IndexCount / 3, insetTris);
+    EXPECT_EQ(static_cast<int32_t>(optimized->Indices.size() / 3u), plateTris + insetTris);
     EXPECT_LE(optimized->Bounds.Max.x, 5.01f);
 }
 
@@ -917,6 +946,107 @@ vy::cook::CanonicalMesh MakeFlatChamferedBoxWithDebris(int32_t& out_box_tris)
                              .IndexOffset = 0,
                              .IndexCount = static_cast<int32_t>(mesh.Indices.size()),
                              .Bounds = mesh.Bounds,
+                         });
+    return mesh;
+}
+
+vy::cook::CanonicalMesh MakeMultiMaterialPlateWithInsetAndLooseSquares(int32_t& out_plate_tris,
+                                                                       int32_t& out_inset_tris)
+{
+    constexpr int32_t k_PatchCount = 20;
+    constexpr float k_PatchSize = 0.005f;
+    constexpr float k_PatchSpacing = 0.4f;
+
+    std::vector<float> xBreaks;
+    xBreaks.reserve(2u + (static_cast<size_t>(k_PatchCount) * 2u));
+    xBreaks.push_back(-5.0f);
+
+    for (int32_t i = 0; i < k_PatchCount; ++i)
+    {
+        const float x0 = -4.0f + (static_cast<float>(i) * k_PatchSpacing);
+        xBreaks.push_back(x0);
+        xBreaks.push_back(x0 + k_PatchSize);
+    }
+
+    xBreaks.push_back(5.0f);
+    const std::array<float, 4> zBreaks{ -5.0f, 0.0f, k_PatchSize, 5.0f };
+
+    vy::cook::CanonicalMesh plateMesh{};
+    vy::cook::CanonicalMesh patchMesh{};
+
+    for (size_t rz = 0u; rz < 3u; ++rz)
+    {
+        const float z0 = zBreaks[rz];
+        const float z1 = zBreaks[rz + 1u];
+
+        for (size_t cx = 0u; (cx + 1u) < xBreaks.size(); ++cx)
+        {
+            const float x0 = xBreaks[cx];
+            const float x1 = xBreaks[cx + 1u];
+            const bool isInsetPatch = (rz == 1u) && ((cx % 2u) == 1u);
+            vy::cook::CanonicalMesh& target = isInsetPatch ? patchMesh : plateMesh;
+            AppendFlatQuad(target,
+                           { x0, 0.0f, z1 },
+                           { x1, 0.0f, z1 },
+                           { x1, 0.0f, z0 },
+                           { x0, 0.0f, z0 });
+        }
+    }
+
+    out_plate_tris = static_cast<int32_t>(plateMesh.Indices.size() / 3u);
+    out_inset_tris = static_cast<int32_t>(patchMesh.Indices.size() / 3u);
+
+    // Twenty loose 5 mm squares 1 m past the plate edge in the same second material.
+    for (int32_t i = 0; i < k_PatchCount; ++i)
+    {
+        const float x0 = 6.0f + (static_cast<float>(i) * 0.02f);
+        const float x1 = x0 + k_PatchSize;
+        AppendFlatQuad(patchMesh,
+                       { x0, 0.0f, k_PatchSize },
+                       { x1, 0.0f, k_PatchSize },
+                       { x1, 0.0f, 0.0f },
+                       { x0, 0.0f, 0.0f });
+    }
+
+    vy::cook::CanonicalMesh mesh{};
+    const int32_t plateVertCount = static_cast<int32_t>(plateMesh.Vertices.size());
+    const int32_t plateIdxCount = static_cast<int32_t>(plateMesh.Indices.size());
+    const int32_t patchVertCount = static_cast<int32_t>(patchMesh.Vertices.size());
+    const int32_t patchIdxCount = static_cast<int32_t>(patchMesh.Indices.size());
+
+    mesh.Vertices.insert(mesh.Vertices.end(), plateMesh.Vertices.begin(), plateMesh.Vertices.end());
+    mesh.Indices.insert(mesh.Indices.end(), plateMesh.Indices.begin(), plateMesh.Indices.end());
+
+    const uint32_t patchVertOffset = static_cast<uint32_t>(plateVertCount);
+    mesh.Vertices.insert(mesh.Vertices.end(), patchMesh.Vertices.begin(), patchMesh.Vertices.end());
+
+    for (const uint32_t idx : patchMesh.Indices)
+    {
+        mesh.Indices.push_back(patchVertOffset + idx);
+    }
+
+    mesh.Bounds = vy::cook::ComputeCanonicalBounds(mesh.Vertices);
+    mesh.Parts.push_back(vy::cook::CanonicalMeshPart
+                         {
+                             .NodeName = "Plate",
+                             .MaterialSlotName = "PlateMat",
+                             .MaterialSlotIndex = 0,
+                             .VertexOffset = 0,
+                             .VertexCount = plateVertCount,
+                             .IndexOffset = 0,
+                             .IndexCount = plateIdxCount,
+                             .Bounds = vy::cook::ComputeCanonicalBounds(plateMesh.Vertices),
+                         });
+    mesh.Parts.push_back(vy::cook::CanonicalMeshPart
+                         {
+                             .NodeName = "Patches",
+                             .MaterialSlotName = "PatchMat",
+                             .MaterialSlotIndex = 1,
+                             .VertexOffset = plateVertCount,
+                             .VertexCount = patchVertCount,
+                             .IndexOffset = plateIdxCount,
+                             .IndexCount = patchIdxCount,
+                             .Bounds = vy::cook::ComputeCanonicalBounds(patchMesh.Vertices),
                          });
     return mesh;
 }

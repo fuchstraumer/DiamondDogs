@@ -219,7 +219,7 @@ namespace vy::cook
 struct MeshOptimizeKind
 {
     static constexpr std::string_view Name{ "vy.MeshOptimize" };
-    static constexpr uint32_t Version{ (k_MeshoptimizerVersionPin * 100u) + 2u };
+    static constexpr uint32_t Version{ (k_MeshoptimizerVersionPin * 100u) + 3u };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MeshOptimizeParams>() };
     using Params = MeshOptimizeParams;

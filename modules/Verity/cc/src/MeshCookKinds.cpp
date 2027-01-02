@@ -77,14 +77,24 @@ void FilterDegenerateTriangles(std::span<const vy::cook::CanonicalVertex> vertic
                                std::span<const uint32_t> indices,
                                std::vector<uint32_t>& out_indices);
 
-void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
-                          float debris_relative_size,
-                          std::vector<uint32_t>& indices);
+struct PreparedMeshPart
+{
+    std::string NodeName;
+    std::string MaterialSlotName;
+    int32_t MaterialSlotIndex{ 0 };
+    std::vector<vy::cook::CanonicalVertex> Vertices;
+    std::vector<uint32_t> Indices;
+};
 
-[[nodiscard]] bool OptimizePart(const vy::cook::CanonicalMesh& source,
-                                const vy::cook::CanonicalMeshPart& part,
-                                const vy::cook::MeshOptimizeParams& params,
-                                vy::cook::CanonicalMesh& dest);
+void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relative_size);
+
+[[nodiscard]] bool PreparePart(const vy::cook::CanonicalMesh& source,
+                               const vy::cook::CanonicalMeshPart& part,
+                               PreparedMeshPart& out_part);
+
+void FinalizePart(PreparedMeshPart&& part,
+                  const vy::cook::MeshOptimizeParams& params,
+                  vy::cook::CanonicalMesh& dest);
 
 void AppendCookedLod(vy::cook::CookedMesh& cooked,
                      vy::cook::CookedMeshPart& part,
@@ -374,12 +384,41 @@ foundation::Task<cc::KindResult> MeshOptimizeKind::Run(const Params& params,
             };
         }
 
-        CanonicalMesh optimized{};
-        optimized.Parts.reserve(parsed->Parts.size());
+        std::vector<PreparedMeshPart> preparedParts;
+        preparedParts.reserve(parsed->Parts.size());
 
         for (const CanonicalMeshPart& part : parsed->Parts)
         {
-            (void)OptimizePart(*parsed, part, params, optimized);
+            PreparedMeshPart prepared{};
+
+            if (PreparePart(*parsed, part, prepared))
+            {
+                preparedParts.push_back(std::move(prepared));
+            }
+        }
+
+        if (preparedParts.empty())
+        {
+            return WorkerCookOutcome
+            {
+                .Bytes = {},
+                .ErrorCode = cc::DiagnosticCode::ToolFailed,
+                .FieldPath = "Mesh",
+                .ErrorMessage = "MeshOptimizeKind removed all triangles as degenerate",
+            };
+        }
+
+        PruneDebrisTriangles(preparedParts, params.DebrisRelativeSize);
+
+        CanonicalMesh optimized{};
+        optimized.Parts.reserve(preparedParts.size());
+
+        for (PreparedMeshPart& prepared : preparedParts)
+        {
+            if (!prepared.Indices.empty())
+            {
+                FinalizePart(std::move(prepared), params, optimized);
+            }
         }
 
         if (optimized.Parts.empty())
@@ -828,32 +867,64 @@ void FilterDegenerateTriangles(std::span<const vy::cook::CanonicalVertex> vertic
     }
 }
 
-void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
-                          float debris_relative_size,
-                          std::vector<uint32_t>& indices)
+void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relative_size)
 {
-    if (debris_relative_size <= 0.0f || vertices.empty() || indices.size() < 6u)
+    if (debris_relative_size <= 0.0f || parts.empty())
     {
         return;
     }
 
-    const int32_t vertCount = static_cast<int32_t>(vertices.size());
-    // hard edges and UV seams split vertices, so pieces connect by position and not by index
-    std::vector<uint32_t> positionRemap(vertices.size());
+    size_t totalVerts = 0u;
+    size_t totalIndices = 0u;
+    std::vector<int32_t> partVertOffsets;
+    partVertOffsets.reserve(parts.size());
+
+    for (const PreparedMeshPart& part : parts)
+    {
+        partVertOffsets.push_back(static_cast<int32_t>(totalVerts));
+        totalVerts += part.Vertices.size();
+        totalIndices += part.Indices.size();
+    }
+
+    if (totalVerts == 0u || totalIndices < 6u)
+    {
+        return;
+    }
+
+    std::vector<math::Float3> allPositions;
+    allPositions.reserve(totalVerts);
+
+    for (const PreparedMeshPart& part : parts)
+    {
+        for (const vy::cook::CanonicalVertex& v : part.Vertices)
+        {
+            allPositions.push_back(v.Position);
+        }
+    }
+
+    // hard edges, UV seams, and material boundaries split vertices, so pieces connect by position
+    std::vector<uint32_t> positionRemap(totalVerts);
     meshopt_generatePositionRemap(positionRemap.data(),
-                                  &vertices[0].Position.x,
-                                  vertices.size(),
-                                  sizeof(vy::cook::CanonicalVertex));
-    std::vector<int32_t> parent(static_cast<size_t>(vertCount));
+                                  &allPositions[0].x,
+                                  totalVerts,
+                                  sizeof(math::Float3));
+
+    std::vector<int32_t> parent(totalVerts);
     std::ranges::iota(parent, 0);
 
-    for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+    for (size_t p = 0u; p < parts.size(); ++p)
     {
-        const int32_t a = static_cast<int32_t>(positionRemap[indices[i]]);
-        const int32_t b = static_cast<int32_t>(positionRemap[indices[i + 1u]]);
-        const int32_t c = static_cast<int32_t>(positionRemap[indices[i + 2u]]);
-        UnionRoots(parent, a, b);
-        UnionRoots(parent, b, c);
+        const size_t base = static_cast<size_t>(partVertOffsets[p]);
+        const std::vector<uint32_t>& indices = parts[p].Indices;
+
+        for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+        {
+            const int32_t a = static_cast<int32_t>(positionRemap[base + indices[i]]);
+            const int32_t b = static_cast<int32_t>(positionRemap[base + indices[i + 1u]]);
+            const int32_t c = static_cast<int32_t>(positionRemap[base + indices[i + 2u]]);
+            UnionRoots(parent, a, b);
+            UnionRoots(parent, b, c);
+        }
     }
 
     struct CompBox
@@ -863,32 +934,47 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
         math::Float3 Max{ 0.0f, 0.0f, 0.0f };
     };
 
-    std::vector<CompBox> boxes(static_cast<size_t>(vertCount));
-    const vy::cook::CanonicalBounds whole = vy::cook::ComputeCanonicalBounds(vertices);
-    const math::Vector wholeExtent = math::ToVector(whole.Max) - math::ToVector(whole.Min);
-    const float wholeDiag = wholeExtent.Length<3>();
+    math::Vector wholeMin = math::ToVector(allPositions[0]);
+    math::Vector wholeMax = wholeMin;
+
+    for (size_t i = 1u; i < totalVerts; ++i)
+    {
+        const math::Vector p = math::ToVector(allPositions[i]);
+        wholeMin = wholeMin.Min(p);
+        wholeMax = wholeMax.Max(p);
+    }
+
+    const float wholeDiag = (wholeMax - wholeMin).Length<3>();
 
     if (wholeDiag <= 1.0e-8f)
     {
         return;
     }
 
-    for (const uint32_t idx : indices)
-    {
-        const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[idx]));
-        CompBox& box = boxes[static_cast<size_t>(root)];
-        const math::Float3& p = vertices[idx].Position;
+    std::vector<CompBox> boxes(totalVerts);
 
-        if (!box.Valid)
+    for (size_t p = 0u; p < parts.size(); ++p)
+    {
+        const size_t base = static_cast<size_t>(partVertOffsets[p]);
+
+        for (const uint32_t idx : parts[p].Indices)
         {
-            box.Valid = true;
-            box.Min = p;
-            box.Max = p;
-        }
-        else
-        {
-            box.Min = math::FromVector(math::ToVector(box.Min).Min(math::ToVector(p)));
-            box.Max = math::FromVector(math::ToVector(box.Max).Max(math::ToVector(p)));
+            const size_t globalIdx = base + idx;
+            const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[globalIdx]));
+            CompBox& box = boxes[static_cast<size_t>(root)];
+            const math::Float3& pos = allPositions[globalIdx];
+
+            if (!box.Valid)
+            {
+                box.Valid = true;
+                box.Min = pos;
+                box.Max = pos;
+            }
+            else
+            {
+                box.Min = math::FromVector(math::ToVector(box.Min).Min(math::ToVector(pos)));
+                box.Max = math::FromVector(math::ToVector(box.Max).Max(math::ToVector(pos)));
+            }
         }
     }
 
@@ -896,52 +982,52 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
     float largestDiag = -1.0f;
     int32_t largestRoot = -1;
 
-    for (int32_t i = 0; i < vertCount; ++i)
+    for (size_t i = 0u; i < totalVerts; ++i)
     {
-        if (!boxes[static_cast<size_t>(i)].Valid)
+        if (!boxes[i].Valid)
         {
             continue;
         }
 
-        const math::Vector ext =
-            math::ToVector(boxes[static_cast<size_t>(i)].Max) - math::ToVector(boxes[static_cast<size_t>(i)].Min);
+        const math::Vector ext = math::ToVector(boxes[i].Max) - math::ToVector(boxes[i].Min);
         const float diag = ext.Length<3>();
 
         if (diag > largestDiag)
         {
             largestDiag = diag;
-            largestRoot = i;
+            largestRoot = static_cast<int32_t>(i);
         }
     }
 
-    std::vector<uint32_t> kept;
-    kept.reserve(indices.size());
-
-    for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+    for (size_t p = 0u; p < parts.size(); ++p)
     {
-        const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[indices[i]]));
-        const CompBox& box = boxes[static_cast<size_t>(root)];
-        const math::Vector ext = math::ToVector(box.Max) - math::ToVector(box.Min);
-        const float diag = ext.Length<3>();
+        const size_t base = static_cast<size_t>(partVertOffsets[p]);
+        std::vector<uint32_t>& indices = parts[p].Indices;
+        std::vector<uint32_t> kept;
+        kept.reserve(indices.size());
 
-        if (root == largestRoot || diag >= threshold)
+        for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
         {
-            kept.push_back(indices[i]);
-            kept.push_back(indices[i + 1u]);
-            kept.push_back(indices[i + 2u]);
-        }
-    }
+            const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[base + indices[i]]));
+            const CompBox& box = boxes[static_cast<size_t>(root)];
+            const math::Vector ext = math::ToVector(box.Max) - math::ToVector(box.Min);
+            const float diag = ext.Length<3>();
 
-    if (!kept.empty())
-    {
+            if (root == largestRoot || diag >= threshold)
+            {
+                kept.push_back(indices[i]);
+                kept.push_back(indices[i + 1u]);
+                kept.push_back(indices[i + 2u]);
+            }
+        }
+
         indices = std::move(kept);
     }
 }
 
-bool OptimizePart(const vy::cook::CanonicalMesh& source,
-                  const vy::cook::CanonicalMeshPart& part,
-                  const vy::cook::MeshOptimizeParams& params,
-                  vy::cook::CanonicalMesh& dest)
+bool PreparePart(const vy::cook::CanonicalMesh& source,
+                 const vy::cook::CanonicalMeshPart& part,
+                 PreparedMeshPart& out_part)
 {
     const std::span<const vy::cook::CanonicalVertex> rawVerts
     {
@@ -974,43 +1060,50 @@ bool OptimizePart(const vy::cook::CanonicalMesh& source,
                                                            rawVerts.size(),
                                                            sizeof(vy::cook::CanonicalVertex));
 
-    std::vector<vy::cook::CanonicalVertex> weldedVerts(uniqueVerts);
-    std::vector<uint32_t> weldedIndices(cleanIndices.size());
-    meshopt_remapVertexBuffer(weldedVerts.data(),
+    out_part.NodeName = part.NodeName;
+    out_part.MaterialSlotName = part.MaterialSlotName;
+    out_part.MaterialSlotIndex = part.MaterialSlotIndex;
+    out_part.Vertices.resize(uniqueVerts);
+    out_part.Indices.resize(cleanIndices.size());
+    meshopt_remapVertexBuffer(out_part.Vertices.data(),
                               rawVerts.data(),
                               rawVerts.size(),
                               sizeof(vy::cook::CanonicalVertex),
                               remap.data());
-    meshopt_remapIndexBuffer(weldedIndices.data(),
+    meshopt_remapIndexBuffer(out_part.Indices.data(),
                              cleanIndices.data(),
                              cleanIndices.size(),
                              remap.data());
+    return true;
+}
 
-    PruneDebrisTriangles(weldedVerts, params.DebrisRelativeSize, weldedIndices);
-
+void FinalizePart(PreparedMeshPart&& part,
+                  const vy::cook::MeshOptimizeParams& params,
+                  vy::cook::CanonicalMesh& dest)
+{
     if (params.GenerateTangents)
     {
-        vy::cook::ComputeMissingTangentsSimd(weldedVerts, weldedIndices);
+        vy::cook::ComputeMissingTangentsSimd(part.Vertices, part.Indices);
     }
 
-    meshopt_optimizeVertexCache(weldedIndices.data(),
-                                weldedIndices.data(),
-                                weldedIndices.size(),
-                                weldedVerts.size());
-    meshopt_optimizeOverdraw(weldedIndices.data(),
-                             weldedIndices.data(),
-                             weldedIndices.size(),
-                             &weldedVerts[0].Position.x,
-                             weldedVerts.size(),
+    meshopt_optimizeVertexCache(part.Indices.data(),
+                                part.Indices.data(),
+                                part.Indices.size(),
+                                part.Vertices.size());
+    meshopt_optimizeOverdraw(part.Indices.data(),
+                             part.Indices.data(),
+                             part.Indices.size(),
+                             &part.Vertices[0].Position.x,
+                             part.Vertices.size(),
                              sizeof(vy::cook::CanonicalVertex),
                              params.OverdrawThreshold);
 
-    std::vector<vy::cook::CanonicalVertex> fetchedVerts(weldedVerts.size());
+    std::vector<vy::cook::CanonicalVertex> fetchedVerts(part.Vertices.size());
     const size_t finalVertCount = meshopt_optimizeVertexFetch(fetchedVerts.data(),
-                                                              weldedIndices.data(),
-                                                              weldedIndices.size(),
-                                                              weldedVerts.data(),
-                                                              weldedVerts.size(),
+                                                              part.Indices.data(),
+                                                              part.Indices.size(),
+                                                              part.Vertices.data(),
+                                                              part.Vertices.size(),
                                                               sizeof(vy::cook::CanonicalVertex));
     fetchedVerts.resize(finalVertCount);
 
@@ -1020,22 +1113,21 @@ bool OptimizePart(const vy::cook::CanonicalMesh& source,
 
     const uint32_t dstBaseVertex = static_cast<uint32_t>(dstVertexOffset);
 
-    for (const uint32_t idx : weldedIndices)
+    for (const uint32_t idx : part.Indices)
     {
         dest.Indices.push_back(dstBaseVertex + idx);
     }
 
     vy::cook::CanonicalMeshPart outPart{};
-    outPart.NodeName = part.NodeName;
-    outPart.MaterialSlotName = part.MaterialSlotName;
+    outPart.NodeName = std::move(part.NodeName);
+    outPart.MaterialSlotName = std::move(part.MaterialSlotName);
     outPart.MaterialSlotIndex = part.MaterialSlotIndex;
     outPart.VertexOffset = dstVertexOffset;
     outPart.VertexCount = static_cast<int32_t>(fetchedVerts.size());
     outPart.IndexOffset = dstIndexOffset;
-    outPart.IndexCount = static_cast<int32_t>(weldedIndices.size());
+    outPart.IndexCount = static_cast<int32_t>(part.Indices.size());
     outPart.Bounds = vy::cook::ComputeCanonicalBounds(fetchedVerts);
     dest.Parts.push_back(std::move(outPart));
-    return true;
 }
 
 void AppendCookedLod(vy::cook::CookedMesh& cooked,
