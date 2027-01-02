@@ -1,8 +1,8 @@
 #include "CountingAllocator.hpp"
+#include "CountingAllocatorPlatform.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <malloc.h>
 #include <new>
 
 // foundation links an override of operator new that sends every allocation to mimalloc. That override sits in one
@@ -32,7 +32,7 @@ namespace
             ++t_Count;
         }
 
-        return _aligned_malloc(size != 0 ? size : 1, alignment);
+        return test_alloc::detail::AllocateAligned(size != 0 ? size : 1, alignment);
     }
 
     void* allocateOrThrow(std::size_t size)
@@ -147,30 +147,30 @@ void operator delete[](void* block, std::size_t) noexcept
 
 void operator delete(void* block, std::align_val_t) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }
 
 void operator delete[](void* block, std::align_val_t) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }
 
 void operator delete(void* block, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }
 
 void operator delete[](void* block, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }
 
 void operator delete(void* block, std::align_val_t, const std::nothrow_t&) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }
 
 void operator delete[](void* block, std::align_val_t, const std::nothrow_t&) noexcept
 {
-    _aligned_free(block);
+    test_alloc::detail::FreeAligned(block);
 }

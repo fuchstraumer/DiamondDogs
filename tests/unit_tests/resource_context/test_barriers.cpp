@@ -1,5 +1,6 @@
 #include "ResourceBarriers.hpp"
 #include "ResourceContextFixture.hpp"
+#include "TestEnv.hpp"
 #include "CommandBuffer.hpp"
 #include "CommandPool.hpp"
 #include "Device.hpp"
@@ -672,14 +673,14 @@ class BarrierGpuTest : public ResourceContextTest
 public:
     static void SetUpTestSuite()
     {
-        ASSERT_EQ(_putenv_s("VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC", "true"), 0);
+        ASSERT_TRUE(test_env::SetEnvVar("VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC", "true"));
         ResourceContextTest::SetUpTestSuite();
     }
 
     static void TearDownTestSuite()
     {
         ResourceContextTest::TearDownTestSuite();
-        ASSERT_EQ(_putenv_s("VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC", ""), 0);
+        ASSERT_TRUE(test_env::SetEnvVar("VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC", ""));
     }
 
 protected:

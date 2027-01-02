@@ -5,6 +5,7 @@
 #include "Queue.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceContextFixture.hpp"
+#include "TestEnv.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourcePlacement.hpp"
 #include "ResourceTypes.hpp"
@@ -585,7 +586,7 @@ class GpuValidationTest : public DeviceAddressTest
 public:
     static void SetUpTestSuite()
     {
-        ASSERT_EQ(_putenv_s(k_GpuValidationVariable, "1"), 0);
+        ASSERT_TRUE(test_env::SetEnvVar(k_GpuValidationVariable, "1"));
 
         // the layer prints two notices about its settings at each start, and the scripts would count them as errors
         ::testing::internal::CaptureStdout();
@@ -597,7 +598,7 @@ public:
     static void TearDownTestSuite()
     {
         ResourceContextTest::TearDownTestSuite();
-        ASSERT_EQ(_putenv_s(k_GpuValidationVariable, ""), 0);
+        ASSERT_TRUE(test_env::SetEnvVar(k_GpuValidationVariable, ""));
     }
 
 protected:

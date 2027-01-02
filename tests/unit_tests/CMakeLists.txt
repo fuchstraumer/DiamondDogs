@@ -21,7 +21,7 @@ if(MSVC)
     list(APPEND UNIT_TEST_LINK_LIBRARIES)
 elseif(UNIX AND NOT EMSCRIPTEN)
     list(APPEND UNIT_TEST_COMPILE_OPTIONS "-std=c++23")
-    list(APPEND UNIT_TEST_LINK_LIBRARIES "c++fs" "dl" "pthread")
+    list(APPEND UNIT_TEST_LINK_LIBRARIES "dl" "pthread")
 endif()
 
 # Helper function to create unit test targets

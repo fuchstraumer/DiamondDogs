@@ -25,9 +25,16 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     test_reference_resource.cpp
     test_image_views.cpp
     test_video_resources.cpp
+    TestEnv.hpp
     ../fixtures/StartTestRhi.hpp
     ../fixtures/StartTestRhi.cpp
 )
+
+if(WIN32)
+    list(APPEND RESOURCE_CONTEXT_TEST_SOURCES TestEnvWin32.cpp)
+else()
+    list(APPEND RESOURCE_CONTEXT_TEST_SOURCES TestEnvPosix.cpp)
+endif()
 
 set(resource_context_test_link_targets
     foundation
