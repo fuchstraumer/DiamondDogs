@@ -3,6 +3,7 @@
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "meshoptimizer.h"
+#include "reflect/Describe.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
 #include "verity/cook/MeshCookKinds.hpp"
@@ -20,6 +21,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<vy::cook::MeshDrawPath>());
 
 namespace
 {
@@ -41,7 +44,6 @@ constexpr uint32_t k_MaxNameBytes = 4096u;
 constexpr uint32_t k_MaxParts = 65536u;
 constexpr uint32_t k_MaxLodsPerPart = 16u;
 
-[[nodiscard]] bool IsPowerOfTwoPositive(float value) noexcept;
 [[nodiscard]] uint16_t QuantizePositionAxis(float value, float origin, float step) noexcept;
 [[nodiscard]] uint16_t QuantizeUvAxis(float value, float origin, float extent) noexcept;
 void ComputePartUvBounds(std::span<const vy::cook::CanonicalVertex> vertices,
@@ -347,7 +349,7 @@ bool ComputeRuntimePositionQuantization(math::Float3 bounds_min,
 
     if (step_override > 0.0f)
     {
-        if (!std::isfinite(step_override))
+        if (!IsPowerOfTwoPositive(step_override))
         {
             return false;
         }
@@ -427,6 +429,11 @@ std::expected<RuntimeMeshPackResult, RuntimeMeshError> PackRuntimeMesh(
         options.StepOverride < 0.0f)
     {
         return std::unexpected(RuntimeMeshError::NonFiniteData);
+    }
+
+    if (options.StepOverride > 0.0f && !IsPowerOfTwoPositive(options.StepOverride))
+    {
+        return std::unexpected(RuntimeMeshError::InvalidHeader);
     }
 
     const CookedMeshError cookedErr = ValidateCookedMesh(cooked);
@@ -737,10 +744,6 @@ math::Float2 DecodeRuntimeUv(const RuntimeMesh& mesh,
         part.UvOrigin[1] + ((static_cast<float>(attr.Uv[1]) * k_InvU16) * part.UvExtent[1]),
     };
 }
-} // namespace vy::cook
-
-namespace
-{
 bool IsPowerOfTwoPositive(float value) noexcept
 {
     if (!std::isfinite(value) || value <= 0.0f)
@@ -752,7 +755,10 @@ bool IsPowerOfTwoPositive(float value) noexcept
     const float mantissa = std::frexp(value, &exp);
     return mantissa == 0.5f;
 }
+} // namespace vy::cook
 
+namespace
+{
 uint16_t QuantizePositionAxis(float value, float origin, float step) noexcept
 {
     const double scaled = (static_cast<double>(value) - static_cast<double>(origin)) /
@@ -902,7 +908,7 @@ vy::cook::RuntimeMeshError ValidateRuntimeSections(
     const bool fullLayout =
         (header.Flags & static_cast<uint32_t>(vy::cook::RuntimeMeshFlags::FullVertexLayout)) != 0u;
 
-    if (!fullLayout && !IsPowerOfTwoPositive(header.Step))
+    if (!fullLayout && !vy::cook::IsPowerOfTwoPositive(header.Step))
     {
         return vy::cook::RuntimeMeshError::InvalidHeader;
     }

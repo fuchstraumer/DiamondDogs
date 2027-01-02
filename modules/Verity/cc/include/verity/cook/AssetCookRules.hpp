@@ -10,6 +10,7 @@
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
 #include "verity/cook/RuntimeMesh.hpp"
 #include "verity/cook/SnapshotCook.hpp"
@@ -17,10 +18,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace cc
@@ -270,6 +273,131 @@ struct CoreAssetCookTools
 
 /** @brief Registers SnapshotCookBuilder rules for asset.Texture2D, asset.Material, and asset.StaticMesh. */
 void RegisterCoreAssetCookRules(CookRuleRegistry& rules, CoreAssetCookTools* tools);
+
+namespace detail
+{
+consteval bool FieldRangesEqual(const std::optional<foundation::reflect::FieldRange>& lhs,
+                                const std::optional<foundation::reflect::FieldRange>& rhs) noexcept
+{
+    if (lhs.has_value() != rhs.has_value())
+    {
+        return false;
+    }
+
+    if (!lhs.has_value())
+    {
+        return true;
+    }
+
+    return lhs->Min == rhs->Min && lhs->Max == rhs->Max;
+}
+
+template<typename Source, typename Projection, typename SourceField>
+consteval bool ProjectionMatchesSourceField(const Source& source_defaults,
+                                            const Projection& projection_defaults,
+                                            const SourceField& source_field) noexcept
+{
+    using SourceMember = std::remove_cvref_t<decltype(source_defaults.*(source_field.Pointer))>;
+
+    if constexpr (vy::IsRefV<SourceMember>)
+    {
+        return true;
+    }
+    else
+    {
+        bool matched = false;
+
+        std::apply(
+            [&](const auto&... proj_fields)
+            {
+                auto checkOne = [&](const auto& proj_field)
+                {
+                    if (matched || proj_field.Name != source_field.Name)
+                    {
+                        return;
+                    }
+
+                    using ProjMember =
+                        std::remove_cvref_t<decltype(projection_defaults.*(proj_field.Pointer))>;
+
+                    if constexpr (std::is_same_v<SourceMember, ProjMember>)
+                    {
+                        const bool valuesEqual =
+                            (source_defaults.*(source_field.Pointer)) ==
+                            (projection_defaults.*(proj_field.Pointer));
+                        const bool rangesEqual =
+                            FieldRangesEqual(source_field.Metadata.Range, proj_field.Metadata.Range);
+                        matched = valuesEqual && rangesEqual;
+                    }
+                };
+
+                (checkOne(proj_fields), ...);
+            },
+            foundation::reflect::Describe<Projection>::Fields);
+
+        return matched;
+    }
+}
+
+template<typename Source, typename Projection>
+consteval bool EverySourceFieldMatchesProjection() noexcept
+{
+    if (foundation::reflect::Describe<Source>::Name.empty() ||
+        foundation::reflect::Describe<Projection>::Name.empty())
+    {
+        return false;
+    }
+
+    const Source sourceDefaults{};
+    const Projection projectionDefaults{};
+
+    return std::apply(
+        [&](const auto&... source_fields)
+        {
+            return (ProjectionMatchesSourceField(sourceDefaults, projectionDefaults, source_fields) && ...);
+        },
+        foundation::reflect::Describe<Source>::Fields);
+}
+
+template<typename Source, typename Projection>
+consteval bool EveryProjectionFieldInSource() noexcept
+{
+    if (foundation::reflect::Describe<Source>::Name.empty() ||
+        foundation::reflect::Describe<Projection>::Name.empty())
+    {
+        return false;
+    }
+
+    return std::apply(
+        [](const auto&... proj_fields)
+        {
+            auto inSource = [](const auto& proj_field)
+            {
+                bool found = false;
+
+                std::apply(
+                    [&](const auto&... source_fields)
+                    {
+                        auto checkOne = [&](const auto& source_field)
+                        {
+                            if (source_field.Name == proj_field.Name)
+                            {
+                                found = true;
+                            }
+                        };
+
+                        (checkOne(source_fields), ...);
+                    },
+                    foundation::reflect::Describe<Source>::Fields);
+
+                return found;
+            };
+
+            return (inSource(proj_fields) && ...);
+        },
+        foundation::reflect::Describe<Projection>::Fields);
+}
+} // namespace detail
 } // namespace vy::cook
 
 #endif // !DIAMOND_DOGS_VERITY_COOK_ASSET_COOK_RULES_HPP

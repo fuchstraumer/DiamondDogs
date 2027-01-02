@@ -29,14 +29,6 @@ static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::Texture2D>().
 static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::Material>().empty());
 static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMesh>().empty());
 static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMeshSlot>().empty());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureSourceFormat>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureColorSpace>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureAddressMode>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::NormalYConvention>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialShadingModel>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialAlphaMode>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSourceFormat>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSubObjectLayout>());
 template<typename EnumT>
 [[nodiscard]] std::string_view ReflectedEnumName(EnumT value)
 {

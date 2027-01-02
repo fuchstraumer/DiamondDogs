@@ -36,6 +36,7 @@ enum class MegapackMeshError : uint8_t
     InvalidLayout = 5,
     IndexOutOfRange = 6,
     EmptySelection = 7,
+    AmbiguousNodeFilter = 8,
 };
 
 /** @brief Returns a stable text name for a MegapackMeshError value. */
@@ -72,7 +73,7 @@ namespace vy::cook
 struct MegapackMeshImportKind
 {
     static constexpr std::string_view Name{ "vy.MegapackMeshImport" };
-    static constexpr uint32_t Version{ 3 };
+    static constexpr uint32_t Version{ 4 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MegapackMeshImportParams>() };
     using Params = MegapackMeshImportParams;

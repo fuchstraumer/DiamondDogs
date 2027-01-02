@@ -238,8 +238,10 @@ TEST(MeshCookHardeningTest, F8_DebrisAreaRuleKeepsCactusSpinesAndSoloBoltAndPrun
 
         for (int32_t i = 0; i < k_SpineCount; ++i)
         {
-            const float x = -0.45f + (static_cast<float>(i % 100) * 0.009f);
-            const float y = 0.1f + (static_cast<float>(i / 100) * 0.036f);
+            const int32_t col = i % 100;
+            const int32_t row = i / 100;
+            const float x = -0.45f + (static_cast<float>(col) * 0.009f);
+            const float y = 0.1f + (static_cast<float>(row) * 0.036f);
             const float z = 0.51f;
             AppendFlatTriangle(cactus,
                                { x, y, z },
@@ -502,6 +504,84 @@ TEST(MeshCookHardeningTest, A6_FbxLodGroupImportsOnlyLevelZeroAndReportsSkippedL
     ASSERT_TRUE(exit.has_value());
     EXPECT_EQ(exit->ExitCode, 0);
     EXPECT_NE(exit->Stdout.Bytes.find("skipped LOD level"), std::string::npos);
+}
+
+TEST(MeshCookHardeningTest, Call4_FbxSourceNodeFilterSubtractsTranslationAndRefusesDuplicates)
+{
+    CookHarness harness{ "call4_fbx_filter" };
+    auto writeTwoNodeFbx = [&](const std::filesystem::path& path,
+                               std::string_view name_a,
+                               std::string_view name_b)
+    {
+        const std::string fbx =
+            "; FBX 7.4.0 project file\n"
+            "FBXHeaderExtension:  {\n"
+            "    FBXHeaderVersion: 1003\n"
+            "    FBXVersion: 7400\n"
+            "}\n"
+            "GlobalSettings:  {\n"
+            "    Version: 1000\n"
+            "    Properties70:  {\n"
+            "        P: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n"
+            "    }\n"
+            "}\n"
+            "Objects:  {\n"
+            "    Geometry: 100, \"Geometry::Geo\", \"Mesh\" {\n"
+            "        Vertices: *9 { a: 0,0,0, 1,0,0, 0,1,0 }\n"
+            "        PolygonVertexIndex: *3 { a: 0,1,-3 }\n"
+            "        GeometryVersion: 124\n"
+            "    }\n"
+            "    Model: 200, \"Model::" + std::string{ name_a } + "\", \"Mesh\" {\n"
+            "        Version: 232\n"
+            "        Properties70:  {\n"
+            "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",5,2,-3\n"
+            "        }\n"
+            "    }\n"
+            "    Model: 201, \"Model::" + std::string{ name_b } + "\", \"Mesh\" {\n"
+            "        Version: 232\n"
+            "        Properties70:  {\n"
+            "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",-2,0,0\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+            "Connections:  {\n"
+            "    C: \"OO\",100,200\n"
+            "    C: \"OO\",100,201\n"
+            "    C: \"OO\",200,0\n"
+            "    C: \"OO\",201,0\n"
+            "}\n";
+        WriteTextFile(path, fbx);
+    };
+
+    const std::filesystem::path distinctPath = harness.Temp.Path / "two_nodes.fbx";
+    writeTwoNodeFbx(distinctPath, "NodeA", "NodeB");
+
+    const FbxExtractOutput unfiltered =
+        RunFbxExtract(harness, distinctPath, vy::cook::FbxMeshExtractParams{});
+    ASSERT_EQ(unfiltered.State, cc::TargetState::Succeeded);
+    ASSERT_TRUE(unfiltered.Mesh.has_value());
+    ASSERT_EQ(unfiltered.Mesh->Parts.size(), 2u);
+    EXPECT_NEAR(unfiltered.Mesh->Parts[0].Bounds.Min.x, 5.0f, 1.0e-4f);
+    EXPECT_NEAR(unfiltered.Mesh->Parts[0].Bounds.Min.y, 2.0f, 1.0e-4f);
+    EXPECT_NEAR(unfiltered.Mesh->Parts[0].Bounds.Min.z, -3.0f, 1.0e-4f);
+
+    vy::cook::FbxMeshExtractParams filterA{};
+    filterA.SourceNodeFilter = "NodeA";
+    const FbxExtractOutput filtered = RunFbxExtract(harness, distinctPath, filterA);
+    ASSERT_EQ(filtered.State, cc::TargetState::Succeeded);
+    ASSERT_TRUE(filtered.Mesh.has_value());
+    ASSERT_EQ(filtered.Mesh->Parts.size(), 1u);
+    EXPECT_NEAR(filtered.Mesh->Parts[0].Bounds.Min.x, 0.0f, 1.0e-4f);
+    EXPECT_NEAR(filtered.Mesh->Parts[0].Bounds.Min.y, 0.0f, 1.0e-4f);
+    EXPECT_NEAR(filtered.Mesh->Parts[0].Bounds.Min.z, 0.0f, 1.0e-4f);
+
+    const std::filesystem::path dupPath = harness.Temp.Path / "dup_nodes.fbx";
+    writeTwoNodeFbx(dupPath, "DupNode", "DupNode");
+
+    vy::cook::FbxMeshExtractParams filterDup{};
+    filterDup.SourceNodeFilter = "DupNode";
+    const FbxExtractOutput dupOut = RunFbxExtract(harness, dupPath, filterDup);
+    EXPECT_EQ(dupOut.State, cc::TargetState::Failed);
 }
 
 TEST(MeshCookHardeningTest, A7_FourMillionTriangleGridImportsAndOomFailsCleanlyWithoutCrashStrike)

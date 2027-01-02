@@ -18,6 +18,7 @@
 #include "async/WorkerThreads.hpp"
 #include "content/Key.hpp"
 #include "math/MathStorage.hpp"
+#include "reflect/Describe.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
 #include "verity/BlobStore.hpp"
@@ -57,6 +58,152 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace
+{
+struct MaterialParitySource
+{
+    float Alpha{ 0.5f };
+    int32_t Count{ 2 };
+    vy::Ref<asset::Texture2D> Map{};
+};
+
+struct MaterialParityGood
+{
+    float Alpha{ 0.5f };
+    int32_t Count{ 2 };
+};
+
+struct MaterialParityMissingField
+{
+    float Alpha{ 0.5f };
+};
+
+struct MaterialParityBadDefault
+{
+    float Alpha{ 0.25f };
+    int32_t Count{ 2 };
+};
+
+struct MaterialParityBadRange
+{
+    float Alpha{ 0.5f };
+    int32_t Count{ 2 };
+};
+
+struct MaterialParityBadType
+{
+    double Alpha{ 0.5 };
+    int32_t Count{ 2 };
+};
+
+struct MaterialParityExtraField
+{
+    float Alpha{ 0.5f };
+    int32_t Count{ 2 };
+    float Stale{ 0.0f };
+};
+} // namespace
+
+template<>
+struct foundation::reflect::Describe<MaterialParitySource>
+{
+    using T = MaterialParitySource;
+
+    static constexpr std::string_view Name{ "test.MaterialParitySource" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+        Field<T, vy::Ref<asset::Texture2D>>{ "Map", &T::Map },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityGood>
+{
+    using T = MaterialParityGood;
+
+    static constexpr std::string_view Name{ "test.MaterialParityGood" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityMissingField>
+{
+    using T = MaterialParityMissingField;
+
+    static constexpr std::string_view Name{ "test.MaterialParityMissingField" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityBadDefault>
+{
+    using T = MaterialParityBadDefault;
+
+    static constexpr std::string_view Name{ "test.MaterialParityBadDefault" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityBadRange>
+{
+    using T = MaterialParityBadRange;
+
+    static constexpr std::string_view Name{ "test.MaterialParityBadRange" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 2.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityBadType>
+{
+    using T = MaterialParityBadType;
+
+    static constexpr std::string_view Name{ "test.MaterialParityBadType" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, double>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<MaterialParityExtraField>
+{
+    using T = MaterialParityExtraField;
+
+    static constexpr std::string_view Name{ "test.MaterialParityExtraField" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
+        Field<T, int32_t>{ "Count", &T::Count },
+        Field<T, float>{ "Stale", &T::Stale },
+    };
+};
+
+static_assert(vy::cook::detail::EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityGood>());
+static_assert(vy::cook::detail::EveryProjectionFieldInSource<MaterialParitySource, MaterialParityGood>());
+static_assert(!vy::cook::detail::EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityMissingField>());
+static_assert(!vy::cook::detail::EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadDefault>());
+static_assert(!vy::cook::detail::EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadRange>());
+static_assert(!vy::cook::detail::EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadType>());
+static_assert(!vy::cook::detail::EveryProjectionFieldInSource<MaterialParitySource, MaterialParityExtraField>());
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION

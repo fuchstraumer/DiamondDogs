@@ -17,7 +17,6 @@
 #include "reflect/MathReflect.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/VerityIds.hpp"
-#include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
 #include "verity/cook/BasisChannelPack.hpp"
 #include "verity/cook/BasisEncodeKind.hpp"
@@ -33,7 +32,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,6 +51,15 @@ static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildM
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshPackParams>().empty());
 static_assert(foundation::reflect::DescribesEveryMember<vy::cook::MeshPackParams>);
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MaterialPackParams>().empty());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<vy::cook::MaterialSurfaceLayout>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureSourceFormat>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureColorSpace>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureAddressMode>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::NormalYConvention>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialShadingModel>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialAlphaMode>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSourceFormat>());
+static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSubObjectLayout>());
 
 static_assert(foundation::reflect::RangeFits<&asset::Texture2D::MaxResolution,
                                              &vy::cook::BasisEncodeParams::MaxResolution>);
@@ -176,280 +183,9 @@ struct foundation::reflect::Describe<MaterialCookScalars>
     };
 };
 
-namespace
-{
-struct MaterialParitySource
-{
-    float Alpha{ 0.5f };
-    int32_t Count{ 2 };
-    vy::Ref<asset::Texture2D> Map{};
-};
-
-struct MaterialParityGood
-{
-    float Alpha{ 0.5f };
-    int32_t Count{ 2 };
-};
-
-struct MaterialParityMissingField
-{
-    float Alpha{ 0.5f };
-};
-
-struct MaterialParityBadDefault
-{
-    float Alpha{ 0.25f };
-    int32_t Count{ 2 };
-};
-
-struct MaterialParityBadRange
-{
-    float Alpha{ 0.5f };
-    int32_t Count{ 2 };
-};
-
-struct MaterialParityBadType
-{
-    double Alpha{ 0.5 };
-    int32_t Count{ 2 };
-};
-
-struct MaterialParityExtraField
-{
-    float Alpha{ 0.5f };
-    int32_t Count{ 2 };
-    float Stale{ 0.0f };
-};
-} // namespace
-
-template<>
-struct foundation::reflect::Describe<MaterialParitySource>
-{
-    using T = MaterialParitySource;
-
-    static constexpr std::string_view Name{ "test.MaterialParitySource" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-        Field<T, vy::Ref<asset::Texture2D>>{ "Map", &T::Map },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityGood>
-{
-    using T = MaterialParityGood;
-
-    static constexpr std::string_view Name{ "test.MaterialParityGood" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityMissingField>
-{
-    using T = MaterialParityMissingField;
-
-    static constexpr std::string_view Name{ "test.MaterialParityMissingField" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityBadDefault>
-{
-    using T = MaterialParityBadDefault;
-
-    static constexpr std::string_view Name{ "test.MaterialParityBadDefault" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityBadRange>
-{
-    using T = MaterialParityBadRange;
-
-    static constexpr std::string_view Name{ "test.MaterialParityBadRange" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 2.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityBadType>
-{
-    using T = MaterialParityBadType;
-
-    static constexpr std::string_view Name{ "test.MaterialParityBadType" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, double>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-    };
-};
-
-template<>
-struct foundation::reflect::Describe<MaterialParityExtraField>
-{
-    using T = MaterialParityExtraField;
-
-    static constexpr std::string_view Name{ "test.MaterialParityExtraField" };
-    static constexpr std::tuple Fields
-    {
-        Field<T, float>{ "Alpha", &T::Alpha, { .Range = FieldRange{ 0.0, 1.0 } } },
-        Field<T, int32_t>{ "Count", &T::Count },
-        Field<T, float>{ "Stale", &T::Stale },
-    };
-};
-
-namespace
-{
-consteval bool FieldRangesEqual(const std::optional<foundation::reflect::FieldRange>& lhs,
-                                const std::optional<foundation::reflect::FieldRange>& rhs) noexcept
-{
-    if (lhs.has_value() != rhs.has_value())
-    {
-        return false;
-    }
-
-    if (!lhs.has_value())
-    {
-        return true;
-    }
-
-    return lhs->Min == rhs->Min && lhs->Max == rhs->Max;
-}
-
-template<typename Source, typename Projection, typename SourceField>
-consteval bool ProjectionMatchesSourceField(const Source& source_defaults,
-                                            const Projection& projection_defaults,
-                                            const SourceField& source_field) noexcept
-{
-    using SourceMember = std::remove_cvref_t<decltype(source_defaults.*(source_field.Pointer))>;
-
-    if constexpr (vy::IsRefV<SourceMember>)
-    {
-        return true;
-    }
-    else
-    {
-        bool matched = false;
-
-        std::apply(
-            [&](const auto&... proj_fields)
-            {
-                auto checkOne = [&](const auto& proj_field)
-                {
-                    if (matched || proj_field.Name != source_field.Name)
-                    {
-                        return;
-                    }
-
-                    using ProjMember =
-                        std::remove_cvref_t<decltype(projection_defaults.*(proj_field.Pointer))>;
-
-                    if constexpr (std::is_same_v<SourceMember, ProjMember>)
-                    {
-                        const bool valuesEqual =
-                            (source_defaults.*(source_field.Pointer)) ==
-                            (projection_defaults.*(proj_field.Pointer));
-                        const bool rangesEqual =
-                            FieldRangesEqual(source_field.Metadata.Range, proj_field.Metadata.Range);
-                        matched = valuesEqual && rangesEqual;
-                    }
-                };
-
-                (checkOne(proj_fields), ...);
-            },
-            foundation::reflect::Describe<Projection>::Fields);
-
-        return matched;
-    }
-}
-
-template<typename Source, typename Projection>
-consteval bool EverySourceFieldMatchesProjection() noexcept
-{
-    if (foundation::reflect::Describe<Source>::Name.empty() ||
-        foundation::reflect::Describe<Projection>::Name.empty())
-    {
-        return false;
-    }
-
-    const Source sourceDefaults{};
-    const Projection projectionDefaults{};
-
-    return std::apply(
-        [&](const auto&... source_fields)
-        {
-            return (ProjectionMatchesSourceField(sourceDefaults, projectionDefaults, source_fields) && ...);
-        },
-        foundation::reflect::Describe<Source>::Fields);
-}
-
-template<typename Source, typename Projection>
-consteval bool EveryProjectionFieldInSource() noexcept
-{
-    if (foundation::reflect::Describe<Source>::Name.empty() ||
-        foundation::reflect::Describe<Projection>::Name.empty())
-    {
-        return false;
-    }
-
-    return std::apply(
-        [](const auto&... proj_fields)
-        {
-            auto inSource = [](const auto& proj_field)
-            {
-                bool found = false;
-
-                std::apply(
-                    [&](const auto&... source_fields)
-                    {
-                        auto checkOne = [&](const auto& source_field)
-                        {
-                            if (source_field.Name == proj_field.Name)
-                            {
-                                found = true;
-                            }
-                        };
-
-                        (checkOne(source_fields), ...);
-                    },
-                    foundation::reflect::Describe<Source>::Fields);
-
-                return found;
-            };
-
-            return (inSource(proj_fields) && ...);
-        },
-        foundation::reflect::Describe<Projection>::Fields);
-}
-
 static_assert(foundation::reflect::DescribesEveryMember<MaterialCookScalars>);
-static_assert(EverySourceFieldMatchesProjection<asset::Material, MaterialCookScalars>());
-static_assert(EveryProjectionFieldInSource<asset::Material, MaterialCookScalars>());
-
-static_assert(EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityGood>());
-static_assert(EveryProjectionFieldInSource<MaterialParitySource, MaterialParityGood>());
-static_assert(!EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityMissingField>());
-static_assert(!EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadDefault>());
-static_assert(!EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadRange>());
-static_assert(!EverySourceFieldMatchesProjection<MaterialParitySource, MaterialParityBadType>());
-static_assert(!EveryProjectionFieldInSource<MaterialParitySource, MaterialParityExtraField>());
-} // namespace
+static_assert(vy::cook::detail::EverySourceFieldMatchesProjection<asset::Material, MaterialCookScalars>());
+static_assert(vy::cook::detail::EveryProjectionFieldInSource<asset::Material, MaterialCookScalars>());
 
 namespace
 {

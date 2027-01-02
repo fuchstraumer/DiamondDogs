@@ -1,11 +1,21 @@
+#include "ContentTypes.hpp"
+#include "Executor.hpp"
 #include "ExecutorTypes.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "ParamsBox.hpp"
+#include "RecipeTable.hpp"
+#include "ScratchFolder.hpp"
+#include "SourceKind.hpp"
 #include "SourceTable.hpp"
 #include "ToolTable.hpp"
 #include "assets/AssetTypes.hpp"
+#include "async/Scheduler.hpp"
+#include "async/Task.hpp"
+#include "content/Key.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
+#include "reflect/Describe.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
 #include "verity/BlobStore.hpp"
@@ -30,6 +40,8 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <numbers>
 #include <random>
 #include <set>
@@ -940,6 +952,185 @@ TEST(RuntimeMeshTest, StaticMeshRuleDrawPathWiringAndBuildClustersError)
     }
 
     host.Close();
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+namespace
+{
+struct PassthroughDdmkParams
+{
+    int32_t Tag{ 0 };
+};
+} // namespace
+
+template<>
+struct foundation::reflect::Describe<PassthroughDdmkParams>
+{
+    using T = PassthroughDdmkParams;
+
+    static constexpr std::string_view Name{ "test.PassthroughDdmkParams" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Tag", &T::Tag },
+    };
+};
+
+namespace
+{
+struct PassthroughDdmkKind
+{
+    static constexpr std::string_view Name{ "test.PassthroughDdmk" };
+    static constexpr uint32_t Version{ 1 };
+    using Params = PassthroughDdmkParams;
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Source", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "Source" },
+    };
+    static constexpr std::array Outputs
+    {
+        cc::Output{ "Cooked", cc::ArtifactKind::CpuBytes, vy::cook::k_CookedMeshPayload },
+    };
+
+    [[nodiscard]] static foundation::Task<cc::KindResult> Run(const Params&,
+                                                              cc::Inputs inputs,
+                                                              cc::Context& context)
+    {
+        const std::span<const std::byte> bytes = inputs.Get(0).ReadBytes();
+        context.SetOutput(0,
+                          cc::Artifact
+                          {
+                              .Kind = cc::ArtifactKind::CpuBytes,
+                              .Bytes = std::vector<std::byte>{ bytes.begin(), bytes.end() },
+                          });
+        co_return cc::SucceedRun();
+    }
+};
+} // namespace
+
+TEST(RuntimeMeshTest, F10_StepOverrideRefusesNonPowerOfTwoAndRoundTripsPowerOfTwo)
+{
+    vy::cook::CookedMesh mesh{};
+    mesh.Vertices =
+    {
+        { math::Float3{ 0.0f, 0.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, 1.0f }, math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f }, math::Float2{ 0.0f, 0.0f } },
+        { math::Float3{ 1.0f, 0.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, 1.0f }, math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f }, math::Float2{ 1.0f, 0.0f } },
+        { math::Float3{ 0.0f, 1.0f, 0.0f }, math::Float3{ 0.0f, 0.0f, 1.0f }, math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f }, math::Float2{ 0.0f, 1.0f } },
+    };
+    mesh.Indices = { 0u, 1u, 2u };
+    mesh.Bounds = vy::cook::ComputeCanonicalBounds(mesh.Vertices);
+
+    vy::cook::CookedMeshPart part{};
+    part.NodeName = "Tri";
+    part.MaterialSlotName = "Mat";
+    part.VertexOffset = 0;
+    part.VertexCount = 3;
+    part.Bounds = mesh.Bounds;
+    part.Lods.push_back(vy::cook::CookedLod{ .IndexOffset = 0, .IndexCount = 3 });
+    mesh.Parts.push_back(part);
+
+    const auto badDirect = vy::cook::PackRuntimeMesh(
+        mesh,
+        vy::cook::RuntimeMeshPackOptions{
+            .DrawPath = vy::cook::MeshDrawPath::Indexed,
+            .StepOverride = 0.001f,
+        });
+    EXPECT_FALSE(badDirect.has_value());
+
+    const auto goodDirect = vy::cook::PackRuntimeMesh(
+        mesh,
+        vy::cook::RuntimeMeshPackOptions{
+            .DrawPath = vy::cook::MeshDrawPath::Indexed,
+            .StepOverride = 1.0f / 4096.0f,
+        });
+    ASSERT_TRUE(goodDirect.has_value());
+    const auto parsed = vy::cook::ReadRuntimeMesh(goodDirect->Bytes);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_FLOAT_EQ(parsed->Header.Step, 1.0f / 4096.0f);
+
+    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "dd_runtime_mesh_f10";
+    std::filesystem::remove_all(tempDir);
+    std::filesystem::create_directories(tempDir);
+    const std::filesystem::path ddmkPath = tempDir / "tri.ddmk";
+    {
+        const std::vector<std::byte> ddmk = vy::cook::WriteCookedMesh(mesh);
+        std::ofstream out{ ddmkPath, std::ios::binary };
+        ASSERT_TRUE(out.is_open());
+        out.write(reinterpret_cast<const char*>(ddmk.data()), static_cast<std::streamsize>(ddmk.size()));
+    }
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    ASSERT_TRUE(kinds.Register<PassthroughDdmkKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    const auto srcKey = sources.Add(ddmkPath);
+    ASSERT_TRUE(srcKey.has_value());
+    cc::ToolTable tools;
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    auto scratch = cc::ScratchFolder::Open(tempDir / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor exec{ scheduler, kinds, recipes };
+    exec.UseSources(sources);
+    exec.UseTools(tools, **scratch);
+
+    auto runPack = [&](float step_override) -> cc::TargetState
+    {
+        cc::AuthoredGraph graph;
+        const uint32_t srcIdx = static_cast<uint32_t>(graph.Nodes.size());
+        graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        const uint32_t passIdx = static_cast<uint32_t>(graph.Nodes.size());
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ PassthroughDdmkKind::Name },
+                                  .Params = cc::ParamsBox::Make(PassthroughDdmkKind::Params{}),
+                              });
+        const uint32_t packIdx = static_cast<uint32_t>(graph.Nodes.size());
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::MeshPackKind::Name },
+                                  .Params = cc::ParamsBox::Make(vy::cook::MeshPackParams
+                                                                {
+                                                                    .DrawPath = vy::cook::MeshDrawPath::Indexed,
+                                                                    .StepOverride = step_override,
+                                                                }),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ srcIdx, "Contents", passIdx, "Source" });
+        graph.Edges.push_back(cc::AuthoredEdge{ passIdx, "Cooked", packIdx, "Cooked" });
+
+        const auto ingest = cc::Ingest(graph, kinds, recipes);
+        EXPECT_TRUE(ingest.has_value());
+
+        if (!ingest.has_value())
+        {
+            return cc::TargetState::Invalid;
+        }
+
+        cc::Root root{ exec };
+        root.Retarget(ingest->NodeRecipes[packIdx], cc::Transience::Committed);
+
+        while (root.View().State != cc::TargetState::Succeeded &&
+               root.View().State != cc::TargetState::Failed)
+        {
+            scheduler.Tick();
+        }
+
+        return root.View().State;
+    };
+
+    EXPECT_EQ(runPack(0.001f), cc::TargetState::Failed);
+    EXPECT_EQ(runPack(1.0f / 4096.0f), cc::TargetState::Succeeded);
+
+    exec.Shutdown();
+
+    while (!exec.Idle())
+    {
+        scheduler.Tick();
+    }
+
     std::error_code ec;
     std::filesystem::remove_all(tempDir, ec);
 }

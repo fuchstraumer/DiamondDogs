@@ -103,9 +103,16 @@ void ExtractFbxPart(const ufbx_mesh& mesh,
                     std::vector<uint32_t>& tri_indices,
                     PartVertexWelder& welder,
                     vy::cook::CanonicalMesh& canonical);
-void ExtractFbxScene(const ufbx_scene& scene,
-                     const Options& options,
-                     vy::cook::CanonicalMesh& canonical);
+[[nodiscard]] size_t CountMatchingFbxNodes(const ufbx_scene& scene, std::string_view node_filter) noexcept;
+void ExtractFbxNode(const ufbx_node& node,
+                    std::string_view node_name,
+                    const Options& options,
+                    std::vector<uint32_t>& tri_indices,
+                    PartVertexWelder& welder,
+                    vy::cook::CanonicalMesh& canonical);
+[[nodiscard]] bool ExtractFbxScene(const ufbx_scene& scene,
+                                   const Options& options,
+                                   vy::cook::CanonicalMesh& canonical);
 } // namespace
 
 int main(int argc, char** argv)
@@ -148,8 +155,13 @@ int main(int argc, char** argv)
     }
 
     vy::cook::CanonicalMesh canonical{};
-    ExtractFbxScene(*scene, options, canonical);
+    const bool extractedOk = ExtractFbxScene(*scene, options, canonical);
     ufbx_free_scene(scene);
+
+    if (!extractedOk)
+    {
+        return 4;
+    }
 
     if (canonical.Parts.empty())
     {
@@ -667,10 +679,117 @@ void ExtractFbxPart(const ufbx_mesh& mesh,
     canonical.Parts.push_back(std::move(part));
 }
 
-void ExtractFbxScene(const ufbx_scene& scene,
+size_t CountMatchingFbxNodes(const ufbx_scene& scene, std::string_view node_filter) noexcept
+{
+    size_t matchCount = 0u;
+
+    for (size_t nodeIndex = 0u; nodeIndex < scene.nodes.count; ++nodeIndex)
+    {
+        const ufbx_node* node = scene.nodes.data[nodeIndex];
+
+        if (node == nullptr || node->mesh == nullptr || CheckLodGroupAncestor(node).Skipped)
+        {
+            continue;
+        }
+
+        const std::string_view nodeName{ node->name.data, node->name.length };
+
+        if (nodeName == node_filter)
+        {
+            ++matchCount;
+        }
+    }
+
+    return matchCount;
+}
+
+void ExtractFbxNode(const ufbx_node& node,
+                    std::string_view node_name,
+                    const Options& options,
+                    std::vector<uint32_t>& tri_indices,
+                    PartVertexWelder& welder,
+                    vy::cook::CanonicalMesh& canonical)
+{
+    const ufbx_mesh& mesh = *node.mesh;
+    const ufbx_matrix geomToWorld = node.geometry_to_world;
+    const ufbx_matrix normalToWorld = ufbx_matrix_for_normals(&geomToWorld);
+    const double pivotOffsetX = options.NodeFilter.empty() ? 0.0 : node.node_to_world.m03;
+    const double pivotOffsetY = options.NodeFilter.empty() ? 0.0 : node.node_to_world.m13;
+    const double pivotOffsetZ = options.NodeFilter.empty() ? 0.0 : node.node_to_world.m23;
+    std::vector<math::Float3> worldPositions(mesh.vertex_position.values.count);
+
+    for (size_t i = 0u; i < mesh.vertex_position.values.count; ++i)
+    {
+        const ufbx_vec3 wp = ufbx_transform_position(&geomToWorld, mesh.vertex_position.values.data[i]);
+        worldPositions[i] = math::Float3
+        {
+            static_cast<float>(wp.x - pivotOffsetX) * options.UnitScaleMeters,
+            static_cast<float>(wp.y - pivotOffsetY) * options.UnitScaleMeters,
+            static_cast<float>(wp.z - pivotOffsetZ) * options.UnitScaleMeters,
+        };
+    }
+
+    std::vector<math::Float3> worldNormals;
+
+    if (mesh.vertex_normal.exists)
+    {
+        worldNormals.resize(mesh.vertex_normal.values.count);
+
+        for (size_t i = 0u; i < mesh.vertex_normal.values.count; ++i)
+        {
+            const ufbx_vec3 wn = ufbx_transform_direction(&normalToWorld, mesh.vertex_normal.values.data[i]);
+            worldNormals[i] = NormalizeOrUp(ToFloat3(wn));
+        }
+    }
+
+    const PartTransformContext xform
+    {
+        .GeomToWorld = geomToWorld,
+        .NormalToWorld = normalToWorld,
+        .FlipWinding = (MatrixDeterminant3x3(geomToWorld) < 0.0f),
+        .Opts = &options,
+        .WorldPositions = worldPositions,
+        .WorldNormals = worldNormals,
+    };
+
+    for (size_t partIdx = 0u; partIdx < mesh.material_parts.count; ++partIdx)
+    {
+        const ufbx_mesh_part& ufbxPart = mesh.material_parts.data[partIdx];
+
+        if (ufbxPart.num_triangles == 0u)
+        {
+            continue;
+        }
+
+        ExtractFbxPart(mesh,
+                       node.materials,
+                       ufbxPart,
+                       node_name,
+                       xform,
+                       tri_indices,
+                       welder,
+                       canonical);
+    }
+}
+
+bool ExtractFbxScene(const ufbx_scene& scene,
                      const Options& options,
                      vy::cook::CanonicalMesh& canonical)
 {
+    if (!options.NodeFilter.empty())
+    {
+        const size_t matchCount = CountMatchingFbxNodes(scene, options.NodeFilter);
+
+        if (matchCount > 1u)
+        {
+            std::fprintf(stderr,
+                         "VerityMeshImporter: ambiguous --node-filter '%s' matched %zu nodes\n",
+                         options.NodeFilter.c_str(),
+                         matchCount);
+            return false;
+        }
+    }
+
     const SceneTotals totals = CountSceneTotals(scene, options);
     canonical.Parts.reserve(totals.PartCount);
     canonical.Indices.reserve(totals.IndexCount);
@@ -708,64 +827,9 @@ void ExtractFbxScene(const ufbx_scene& scene,
             continue;
         }
 
-        const ufbx_mesh& mesh = *node->mesh;
-        const ufbx_matrix geomToWorld = node->geometry_to_world;
-        const ufbx_matrix normalToWorld = ufbx_matrix_for_normals(&geomToWorld);
-
-        std::vector<math::Float3> worldPositions(mesh.vertex_position.values.count);
-
-        for (size_t i = 0u; i < mesh.vertex_position.values.count; ++i)
-        {
-            const ufbx_vec3 wp = ufbx_transform_position(&geomToWorld, mesh.vertex_position.values.data[i]);
-            worldPositions[i] = math::Float3
-            {
-                static_cast<float>(wp.x) * options.UnitScaleMeters,
-                static_cast<float>(wp.y) * options.UnitScaleMeters,
-                static_cast<float>(wp.z) * options.UnitScaleMeters,
-            };
-        }
-
-        std::vector<math::Float3> worldNormals;
-
-        if (mesh.vertex_normal.exists)
-        {
-            worldNormals.resize(mesh.vertex_normal.values.count);
-
-            for (size_t i = 0u; i < mesh.vertex_normal.values.count; ++i)
-            {
-                const ufbx_vec3 wn = ufbx_transform_direction(&normalToWorld, mesh.vertex_normal.values.data[i]);
-                worldNormals[i] = NormalizeOrUp(ToFloat3(wn));
-            }
-        }
-
-        const PartTransformContext xform
-        {
-            .GeomToWorld = geomToWorld,
-            .NormalToWorld = normalToWorld,
-            .FlipWinding = (MatrixDeterminant3x3(geomToWorld) < 0.0f),
-            .Opts = &options,
-            .WorldPositions = worldPositions,
-            .WorldNormals = worldNormals,
-        };
-
-        for (size_t partIdx = 0u; partIdx < mesh.material_parts.count; ++partIdx)
-        {
-            const ufbx_mesh_part& ufbxPart = mesh.material_parts.data[partIdx];
-
-            if (ufbxPart.num_triangles == 0u)
-            {
-                continue;
-            }
-
-            ExtractFbxPart(mesh,
-                           node->materials,
-                           ufbxPart,
-                           nodeName,
-                           xform,
-                           triIndices,
-                           welder,
-                           canonical);
-        }
+        ExtractFbxNode(*node, nodeName, options, triIndices, welder, canonical);
     }
+
+    return true;
 }
 } // namespace

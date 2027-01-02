@@ -69,6 +69,14 @@ foundation::Task<cc::KindResult> MeshPackKind::Run(const Params& params,
                               "MeshPackKind parameters are out of valid range");
     }
 
+    if (params.StepOverride > 0.0f && !IsPowerOfTwoPositive(params.StepOverride))
+    {
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "StepOverride",
+                              "MeshPackKind StepOverride must be 0 or a positive power of two");
+    }
+
     const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
     const auto work = [params, inputBytes]() -> PackWorkerOutcome
     {

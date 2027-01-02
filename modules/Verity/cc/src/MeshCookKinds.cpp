@@ -94,6 +94,14 @@ struct DebrisCompBox
     float Diag{ 0.0f };
 };
 
+void BuildDebrisComponentBoxes(std::span<const PreparedMeshPart> parts,
+                               std::span<const int32_t> part_vert_offsets,
+                               std::span<const math::Float3> all_positions,
+                               std::span<const uint32_t> position_remap,
+                               std::vector<int32_t>& parent,
+                               std::vector<DebrisCompBox>& out_boxes,
+                               int32_t& out_largest_root);
+
 void PrunePartDebris(PreparedMeshPart& part,
                      size_t part_vertex_offset,
                      std::span<const uint32_t> position_remap,
@@ -883,6 +891,63 @@ void FilterDegenerateTriangles(std::span<const vy::cook::CanonicalVertex> vertic
     }
 }
 
+void BuildDebrisComponentBoxes(std::span<const PreparedMeshPart> parts,
+                               std::span<const int32_t> part_vert_offsets,
+                               std::span<const math::Float3> all_positions,
+                               std::span<const uint32_t> position_remap,
+                               std::vector<int32_t>& parent,
+                               std::vector<DebrisCompBox>& out_boxes,
+                               int32_t& out_largest_root)
+{
+    const size_t totalVerts = all_positions.size();
+    out_boxes.assign(totalVerts, DebrisCompBox{});
+
+    for (size_t p = 0u; p < parts.size(); ++p)
+    {
+        const size_t base = static_cast<size_t>(part_vert_offsets[p]);
+
+        for (const uint32_t idx : parts[p].Indices)
+        {
+            const size_t globalIdx = base + idx;
+            const int32_t root = FindRoot(parent, static_cast<int32_t>(position_remap[globalIdx]));
+            DebrisCompBox& box = out_boxes[static_cast<size_t>(root)];
+            const math::Float3& pos = all_positions[globalIdx];
+
+            if (!box.Valid)
+            {
+                box.Valid = true;
+                box.Min = pos;
+                box.Max = pos;
+            }
+            else
+            {
+                box.Min = math::FromVector(math::ToVector(box.Min).Min(math::ToVector(pos)));
+                box.Max = math::FromVector(math::ToVector(box.Max).Max(math::ToVector(pos)));
+            }
+        }
+    }
+
+    float largestDiag = -1.0f;
+    out_largest_root = -1;
+
+    for (size_t i = 0u; i < totalVerts; ++i)
+    {
+        if (!out_boxes[i].Valid)
+        {
+            continue;
+        }
+
+        const math::Vector ext = math::ToVector(out_boxes[i].Max) - math::ToVector(out_boxes[i].Min);
+        out_boxes[i].Diag = ext.Length<3>();
+
+        if (out_boxes[i].Diag > largestDiag)
+        {
+            largestDiag = out_boxes[i].Diag;
+            out_largest_root = static_cast<int32_t>(i);
+        }
+    }
+}
+
 void PrunePartDebris(PreparedMeshPart& part,
                      size_t part_vertex_offset,
                      std::span<const uint32_t> position_remap,
@@ -1042,53 +1107,11 @@ void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relati
         return;
     }
 
-    std::vector<DebrisCompBox> boxes(totalVerts);
-
-    for (size_t p = 0u; p < parts.size(); ++p)
-    {
-        const size_t base = static_cast<size_t>(partVertOffsets[p]);
-
-        for (const uint32_t idx : parts[p].Indices)
-        {
-            const size_t globalIdx = base + idx;
-            const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[globalIdx]));
-            DebrisCompBox& box = boxes[static_cast<size_t>(root)];
-            const math::Float3& pos = allPositions[globalIdx];
-
-            if (!box.Valid)
-            {
-                box.Valid = true;
-                box.Min = pos;
-                box.Max = pos;
-            }
-            else
-            {
-                box.Min = math::FromVector(math::ToVector(box.Min).Min(math::ToVector(pos)));
-                box.Max = math::FromVector(math::ToVector(box.Max).Max(math::ToVector(pos)));
-            }
-        }
-    }
+    std::vector<DebrisCompBox> boxes;
+    int32_t largestRoot = -1;
+    BuildDebrisComponentBoxes(parts, partVertOffsets, allPositions, positionRemap, parent, boxes, largestRoot);
 
     const float threshold = wholeDiag * debris_relative_size;
-    float largestDiag = -1.0f;
-    int32_t largestRoot = -1;
-
-    for (size_t i = 0u; i < totalVerts; ++i)
-    {
-        if (!boxes[i].Valid)
-        {
-            continue;
-        }
-
-        const math::Vector ext = math::ToVector(boxes[i].Max) - math::ToVector(boxes[i].Min);
-        boxes[i].Diag = ext.Length<3>();
-
-        if (boxes[i].Diag > largestDiag)
-        {
-            largestDiag = boxes[i].Diag;
-            largestRoot = static_cast<int32_t>(i);
-        }
-    }
 
     for (size_t p = 0u; p < parts.size(); ++p)
     {

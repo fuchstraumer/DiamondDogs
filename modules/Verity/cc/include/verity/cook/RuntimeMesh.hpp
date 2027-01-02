@@ -374,6 +374,9 @@ constexpr void UnpackMeshletTriangle(uint32_t packed,
     out_v2 = (packed >> 12u) & 0x3Fu;
 }
 
+/** @brief Returns true when value is finite, positive, and an exact power of two. */
+[[nodiscard]] bool IsPowerOfTwoPositive(float value) noexcept;
+
 /** @brief Computes the snapped mesh-wide Origin and power-of-two Step fitting bounds in 65,534 steps. */
 [[nodiscard]] bool ComputeRuntimePositionQuantization(math::Float3 bounds_min,
                                                       math::Float3 bounds_max,

@@ -570,7 +570,8 @@ namespace foundation::reflect
             static_assert(DescribesEveryMember<T>,
                           "Describe<T>: field count + UndescribedMembers does not match struct member count");
 #else
-            // MSVC falls back to flat init, which permits brace elision on raw C-array members.
+            // MSVC falls back to flat init, which permits brace elision on raw C-array members, so cl.exe
+            // can only catch over-described structs; it cannot catch a forgotten member (clang-cl is the gate).
             static_assert(MemberCount<T>() >= k_FieldCount<T> + Undescribed<T>(),
                           "Describe<T>: field count + UndescribedMembers exceeds struct member count");
 #endif

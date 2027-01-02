@@ -415,7 +415,7 @@ namespace ocean_loom
                                 &surface.UseCrestModulation);
 
         (void)ocean::DrawSlider("##crest_modulation_strength", "Crest modulation M",
-                                "fine slope variance gain per unit 1 - J", &surface.CrestModulationStrength, 0.0f, 2.0f,
+                                "fine slope variance gain per unit 1 - J", &surface.CrestModulationStrength, 0.0f, 3.0f,
                                 std::format("{:.2f}", surface.CrestModulationStrength), "", false);
 
         (void)ocean::DrawSlider("##foam_roughness", "Foam roughness", "whitecap microfacet roughness scale",

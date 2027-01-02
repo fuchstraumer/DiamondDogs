@@ -107,7 +107,7 @@ struct IndependentFbxOracle
                                                    int32_t height,
                                                    std::span<const uint8_t> rgba);
 [[nodiscard]] std::vector<std::byte> MakeSyntheticMegapackV3Quad();
-[[nodiscard]] std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3();
+[[nodiscard]] std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3(bool duplicate_names);
 [[nodiscard]] std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
                                                     int32_t height,
                                                     std::span<const uint16_t> pixels);
@@ -613,7 +613,7 @@ TEST(MeshAndTextureExtractTest, Ktx2ValidateNormalizesR16BytePlanesIdenticallyTo
 
 TEST(MeshAndTextureExtractTest, MegapackMeshV3FilteredNodeSubtractsTranslationOnly)
 {
-    const std::vector<std::byte> v3Bytes = MakeSyntheticTwoNodeMegapackV3();
+    const std::vector<std::byte> v3Bytes = MakeSyntheticTwoNodeMegapackV3(false);
     constexpr float k_Scale = 0.01f;
 
     // Unfiltered import leaves NodeB at its baked world-space position around (5, 0, 0).
@@ -652,6 +652,12 @@ TEST(MeshAndTextureExtractTest, MegapackMeshV3FilteredNodeSubtractsTranslationOn
     EXPECT_NEAR(filtered->Vertices[0].Normal.x, 0.0f, 1.0e-5f);
     EXPECT_NEAR(filtered->Vertices[0].Normal.y, 0.0f, 1.0e-5f);
     EXPECT_NEAR(filtered->Vertices[0].Normal.z, 1.0f, 1.0e-5f);
+
+    // Duplicate node names matching SourceNodeFilter return an explicit error.
+    const std::vector<std::byte> dupBytes = MakeSyntheticTwoNodeMegapackV3(true);
+    const auto dupErr = vy::cook::DecodeMegapackMeshV3(dupBytes, "Plant_A", k_Scale);
+    ASSERT_FALSE(dupErr.has_value());
+    EXPECT_EQ(dupErr.error(), vy::cook::MegapackMeshError::AmbiguousNodeFilter);
 }
 
 TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTangentsMatchAnalyticBasis)
@@ -1258,7 +1264,7 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
     return out;
 }
 
-std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3()
+std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3(bool duplicate_names)
 {
     const std::string strings =
         std::string{ "Plant_A" } + '\0' + "Plant_B" + '\0' + "M_Plant" + '\0';
@@ -1293,7 +1299,7 @@ std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3()
         // 90 deg rotation around X axis + translation (5, 0, 0).
         SyntheticPackedNode
         {
-            .NameOffset = 8u,
+            .NameOffset = duplicate_names ? 0u : 8u,
             .FirstPart = 1u,
             .PartCount = 1u,
             .NodeToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 5.0f, 0.0f, 0.0f },

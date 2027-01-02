@@ -188,7 +188,7 @@ struct foundation::reflect::Describe<ocean::SurfaceSettings>
         },
         Field<T, float>{ "LeadrSlopeVarianceScale", &T::LeadrSlopeVarianceScale, { .Range = FieldRange{ 0.0, 4.0 } } },
         Field<T, bool>{ "UseCrestModulation", &T::UseCrestModulation },
-        Field<T, float>{ "CrestModulationStrength", &T::CrestModulationStrength, { .Range = FieldRange{ 0.0, 2.0 } } },
+        Field<T, float>{ "CrestModulationStrength", &T::CrestModulationStrength, { .Range = FieldRange{ 0.0, 3.0 } } },
         Field<T, bool>{ "UseSpecularAa", &T::UseSpecularAa },
         Field<T, float>{ "SpecularAaStrength", &T::SpecularAaStrength, { .Range = FieldRange{ 0.0, 4.0 } } },
         Field<T, float>{ "FoamRoughnessScale", &T::FoamRoughnessScale, { .Range = FieldRange{ 0.0, 4.0 } } },
@@ -306,5 +306,16 @@ struct foundation::reflect::Describe<ocean::OceanSettings>
         Field<T, ocean::DebugSettings>{ "Debug", &T::Debug },
     };
 };
+
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::CdlodSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::FoamSettingsLoom>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SeaStateMaskSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SeaSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SurfaceSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::AtmosphereSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::LightingSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::TemporalSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::DebugSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::OceanSettings>().empty());
 
 #endif // !OCEAN_FFT_LOOM_OCEAN_SETTINGS_REFLECT_HPP

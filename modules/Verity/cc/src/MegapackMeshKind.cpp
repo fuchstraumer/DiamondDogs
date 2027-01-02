@@ -192,6 +192,8 @@ std::string_view ToString(MegapackMeshError error) noexcept
         return "IndexOutOfRange";
     case MegapackMeshError::EmptySelection:
         return "EmptySelection";
+    case MegapackMeshError::AmbiguousNodeFilter:
+        return "AmbiguousNodeFilter";
     }
 
     return "Unknown";
@@ -213,6 +215,31 @@ std::expected<CanonicalMesh, MegapackMeshError> DecodeMegapackMeshV3(
     if (parseErr != MegapackMeshError::Success)
     {
         return std::unexpected(parseErr);
+    }
+
+    if (!node_filter.empty())
+    {
+        size_t matchCount = 0u;
+
+        for (const PackedMeshNode& node : file.Nodes)
+        {
+            std::string nodeName;
+
+            if (!ReadStringTableEntry(file.StringTable, node.NameOffset, nodeName))
+            {
+                return std::unexpected(MegapackMeshError::InvalidLayout);
+            }
+
+            if (nodeName == node_filter)
+            {
+                ++matchCount;
+            }
+        }
+
+        if (matchCount > 1u)
+        {
+            return std::unexpected(MegapackMeshError::AmbiguousNodeFilter);
+        }
     }
 
     CanonicalMesh out{};
