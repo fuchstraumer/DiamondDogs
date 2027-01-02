@@ -380,7 +380,7 @@ def check_cc_kind_contracts(
     text: str,
     changed_lines: set[int] | None,
 ) -> list[Finding]:
-    """Checks cc::Kind definitions and implementations for Disk cache, ParamsSchema, RamBytes, and Workers()."""
+    """Checks cc::Kind definitions and implementations for Disk cache, RamBytes, and Workers()."""
     if "tests/" in rel_path or rel_path.startswith("modules/ContentCompiler/"):
         return []
 
@@ -423,16 +423,6 @@ def check_cc_kind_contracts(
                         path=rel_path,
                         line=idx,
                         message=f"{kind_name} does not set StoreUse::Disk — results will recook on every restart.",
-                    )
-                )
-            if "ParamsSchema" not in body:
-                findings.append(
-                    Finding(
-                        severity="FLAG",
-                        rule_id="DD-CC-PARAMS-SCHEMA",
-                        path=rel_path,
-                        line=idx,
-                        message=f"{kind_name} does not set ParamsSchema (and check that third-party versions are folded into Version).",
                     )
                 )
             if "RamBytes(" not in body:

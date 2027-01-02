@@ -127,7 +127,7 @@ class AuditDiffTests(unittest.TestCase):
         )
         hdr_rules = {f.rule_id for f in hdr_findings}
         self.assertIn("DD-CC-DISK-CACHE", hdr_rules)
-        self.assertIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
+        self.assertNotIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
         self.assertIn("DD-CC-RAM-BYTES", hdr_rules)
 
         sync_run_cpp = (
@@ -187,7 +187,7 @@ class AuditDiffTests(unittest.TestCase):
         )
         hdr_rules = {f.rule_id for f in hdr_findings}
         self.assertIn("DD-CC-DISK-CACHE", hdr_rules)
-        self.assertIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
+        self.assertNotIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
         self.assertIn("DD-CC-RAM-BYTES", hdr_rules)
 
         comment_only_run_cpp = (
