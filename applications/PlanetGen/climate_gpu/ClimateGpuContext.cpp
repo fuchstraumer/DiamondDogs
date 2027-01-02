@@ -80,7 +80,6 @@ namespace
                               std::string_view name,
                               GraphicsResource& out_handle,
                               std::vector<GraphicsResource>& owned);
-    void PrintDiagnostics(const loom::CollectingSink& sink);
 }
 
 ClimateGpuContext::ClimateGpuContext() noexcept = default;
@@ -152,7 +151,7 @@ bool ClimateGpuContext::Initialize(const ClimateGpuContextConfig& config)
     if (!compiled.has_value())
     {
         std::cerr << "PlanetClimate GPU: loom::Compile failed\n";
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         return false;
     }
 
@@ -182,7 +181,7 @@ bool ClimateGpuContext::Initialize(const ClimateGpuContextConfig& config)
     if (!realized.has_value())
     {
         std::cerr << "PlanetClimate GPU: loom::Graph::Realize failed\n";
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         return false;
     }
 
@@ -190,7 +189,7 @@ bool ClimateGpuContext::Initialize(const ClimateGpuContextConfig& config)
 
     if (!createBuffers())
     {
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         Shutdown();
         return false;
     }
@@ -724,19 +723,6 @@ namespace
         out_handle = reply.Get();
         owned.push_back(out_handle);
         return true;
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("  {} {}: {} (pass '{}', resource '{}')\n",
-                                     loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity),
-                                     loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name,
-                                     diagnostic.Resource.Name);
-        }
     }
 }
 }

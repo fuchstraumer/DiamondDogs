@@ -8,7 +8,6 @@
 #include "HeadlessBoot.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "OceanSettings.hpp"
@@ -187,16 +186,6 @@ namespace
         return options;
     }
 
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
-        }
-    }
-
     int32_t RunDump(HeadlessBoot& boot, const DumpOptions& options)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -245,7 +234,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "SeaStateMaskDump: compile failed\n";
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
@@ -266,7 +255,7 @@ namespace
         if (!realized.has_value())
         {
             std::cerr << std::format("SeaStateMaskDump: realize failed ({})\n", loom::ToString(realized.error()));
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
@@ -361,7 +350,7 @@ namespace
 
         if (sink.ErrorCount() != 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 

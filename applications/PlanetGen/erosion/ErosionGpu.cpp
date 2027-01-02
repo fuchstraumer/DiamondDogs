@@ -9,7 +9,6 @@
 #include "HeadlessBoot.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceContext.hpp"
@@ -34,7 +33,6 @@ namespace
 {
     constexpr int32_t k_FrameSlots = 2;
 
-    void PrintDiagnostics(const loom::CollectingSink& sink);
     // Creates a buffer with the PersistentlyMapped flag. out_buffer.Bytes stays null when that fails.
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateMapped(ResourceContext& resources,
                                                                      const BufferCreateInfo& info,
@@ -64,7 +62,7 @@ namespace planet::erosion
         if (!compiled.has_value())
         {
             std::cerr << std::format("PlanetErosionPatch: {} loom::Compile failed\n", label);
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return nullptr;
         }
 
@@ -87,7 +85,7 @@ namespace planet::erosion
         if (!realized.has_value())
         {
             std::cerr << std::format("PlanetErosionPatch: {} loom::Graph::Realize failed\n", label);
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return nullptr;
         }
 
@@ -339,18 +337,5 @@ namespace
         }
 
         return reply;
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("  {} {}: {} (pass '{}', resource '{}')\n",
-                                     loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity),
-                                     loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name,
-                                     diagnostic.Resource.Name);
-        }
     }
 }

@@ -1,8 +1,6 @@
 #include "SphereGraph.hpp"
 #include "Declarations.hpp"
 #include "Iteration.hpp"
-#include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceFlags.hpp"
 #include "SequenceBuilder.hpp"
@@ -408,15 +406,5 @@ namespace continuum::sphere
         };
 
         graph.AddSequence(MainSequence, buildSequence);
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n",
-                                     loom::ToString(diagnostic.Code), loom::ToString(diagnostic.Severity),
-                                     loom::SummaryOf(diagnostic.Code), diagnostic.Pass.Name, diagnostic.Resource.Name);
-        }
     }
 }

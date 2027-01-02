@@ -20,7 +20,6 @@
 #include "LaunchStage.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "ModuleDescriptor.hpp"
 #include "PlatformSystem.hpp"
@@ -82,7 +81,6 @@ namespace
 
     [[nodiscard]] bool ReportBoot(const bootstrap::BootResult& result);
     [[nodiscard]] std::vector<bootstrap::Need> AppNeeds();
-    void PrintDiagnostics(const loom::CollectingSink& sink);
     [[nodiscard]] bool StartSvarogBoot(SvarogBoot& boot,
                                        std::span<char* const> arguments,
                                        const bootstrap::DeviceConfig& config,
@@ -185,20 +183,6 @@ namespace
             .Level = bootstrap::NeedLevel::Required,
         });
         return needs;
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}', binding '{}')\n",
-                                     loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity),
-                                     loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name,
-                                     diagnostic.Resource.Name,
-                                     diagnostic.Binding);
-        }
     }
 
     bool StartSvarogBoot(SvarogBoot& boot,
@@ -336,7 +320,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "Svarog: Compile failed\n";
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return nullptr;
         }
 
@@ -526,7 +510,7 @@ namespace
 
         if (sink.ErrorCount() > 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             succeeded = false;
         }
 

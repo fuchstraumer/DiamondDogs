@@ -31,7 +31,6 @@
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "OceanAmbiance.hpp"
@@ -521,16 +520,6 @@ namespace
         bool retry{ false };
     };
 
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
-        }
-    }
-
     // The pass that writes the UI image: imgui_loom's draw (OnTrigger), or a Record pass for the official backend
     void RegisterUi(loom::GraphBuilder& graph, UiPass& ui, UiBackend backend)
     {
@@ -800,7 +789,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "Compile failed\n";
-            PrintDiagnostics(arguments.Sink);
+            std::cerr << loom::FormatText(arguments.Sink.Diagnostics());
             return nullptr;
         }
 
@@ -1344,7 +1333,7 @@ namespace
 
         if (sink.ErrorCount() != 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
