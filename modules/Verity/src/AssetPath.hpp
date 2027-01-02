@@ -109,7 +109,12 @@ struct ParsedAssetFilePath
     const std::filesystem::recursive_directory_iterator endIter;
     std::error_code iterEc;
 
-    for (std::filesystem::recursive_directory_iterator iter{ assets_root, iterEc };
+    // skip_permission_denied ignores unreadable folders; any other error still ends the scan.
+    for (std::filesystem::recursive_directory_iterator iter{
+             assets_root,
+             std::filesystem::directory_options::skip_permission_denied,
+             iterEc,
+         };
          !iterEc && iter != endIter;
          iter.increment(iterEc))
     {
