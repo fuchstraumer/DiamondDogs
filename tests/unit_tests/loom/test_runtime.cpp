@@ -772,6 +772,75 @@ TEST(Runtime, BarriersGoAtLevelBoundariesAndAtFrameStart)
     EXPECT_EQ(rows, (std::vector<int32_t>{ std::min(output, output2), std::max(output, output2) }));
 }
 
+// Fill, then two readers of its output in one parallel scope: one batch before the first reader, and no barrier between
+// the two. A trigger of the group runs all three.
+TEST(Runtime, AParallelScopeHasNoBarrierBetweenItsPasses)
+{
+    constexpr loom::ResourceKey<loom::Buffer> k_Output3{ "Runtime.Output3" };
+    constexpr loom::PassKey k_AgainToo{ "Runtime.AgainToo" };
+    constexpr loom::PassGroupKey k_Group{ "Runtime.ParallelGroup" };
+    loom::GraphBuilder graph{ "Runtime.Graph", "Runtime.Library" };
+    graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Output, .ByteSize = k_Bytes });
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Output2, .ByteSize = k_Bytes });
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Output3, .ByteSize = k_Bytes });
+
+    const auto fill = [](loom::DispatchBuilder& pass)
+    {
+        pass.Shader("LoomHashFill", "HashFillCS");
+        pass.Bind("Output", k_Output, loom::AccessModifier::WriteOnly);
+        pass.Params(k_FillParams);
+        pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+    };
+
+    const auto addReader = [](loom::SequenceBuilder& sequence, loom::PassKey key, loom::ResourceKey<loom::Buffer> output)
+    {
+        const auto again = [output](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.Bind("Hashed", k_Output);
+            pass.Bind("Output2", output, loom::AccessModifier::WriteOnly);
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_Count), 1, 1);
+        };
+
+        sequence.AddDispatch(key, loom::RunPolicy::OnTrigger, k_Graphics, again);
+    };
+
+    const auto build = [&](loom::SequenceBuilder& sequence)
+    {
+        const loom::PassGroupScope group = sequence.OpenGroup(k_Group);
+        sequence.AddDispatch(k_Fill, loom::RunPolicy::OnTrigger, k_Graphics, fill);
+        const loom::ParallelScope parallel = sequence.OpenParallel();
+        addReader(sequence, k_Again, k_Output2);
+        addReader(sequence, k_AgainToo, k_Output3);
+    };
+
+    graph.AddSequence(loom::SequenceKey{ "Runtime.Parallel" }, build);
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = loom::Compile(graph, Inputs(), sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::FramePlan plan;
+    loom::PrepareFramePlan(*compiled, plan);
+    const std::vector<loom::ResourceState> resources = AllComplete(*compiled);
+    std::vector<loom::PassControl> controls(compiled->PassCount());
+    std::vector<loom::ResourceSync> sync(compiled->ResourceCount());
+
+    for (loom::PassControl& control : controls)
+    {
+        control.Triggered = true;
+    }
+
+    PlanTick(*compiled, resources, controls, sync, plan);
+
+    EXPECT_EQ(plan.Runs, (std::vector<int32_t>{ 0, 1, 2 }));
+    ASSERT_EQ(plan.Batches.size(), 1u);
+    EXPECT_EQ(plan.Batches[0].BeforeRun, 1);
+    ASSERT_EQ(plan.Batches[0].Count, 1);
+    EXPECT_EQ(plan.Barriers[plan.Batches[0].FirstBarrier].Resource, compiled->ResourceIndexOf(k_Output.ToRef()));
+}
+
 // A re-supplied row is a new object: nothing on it waits for the work on the old one, so frame 2 has no frame-start
 // barrier for Output.
 TEST(Runtime, ANewEpochStartsWithNoPendingWork)

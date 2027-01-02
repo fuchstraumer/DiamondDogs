@@ -78,6 +78,15 @@ namespace loom
             return NodeIndex{ offset + anchor.Value };
         }
 
+        // The passes of one SequenceBuilder::OpenParallel scope. No data edge orders them, so a hazard between them is LM502.
+        inline bool InOneParallelScope(const OrderContext& context, int32_t lhs, int32_t rhs)
+        {
+            const FrozenPass& left = context.Frozen.Passes[lhs];
+            const FrozenPass& right = context.Frozen.Passes[rhs];
+            return left.ParallelScope >= 0 && left.ParallelScope == right.ParallelScope &&
+                   left.Sequence.Value == right.Sequence.Value;
+        }
+
         inline ResourceSlot SlotOfResource(ResourceIndex resource)
         {
             return ResourceSlot{ resource.Value };

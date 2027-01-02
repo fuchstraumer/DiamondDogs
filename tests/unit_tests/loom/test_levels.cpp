@@ -1,4 +1,5 @@
 #include "Declarations.hpp"
+#include "Iteration.hpp"
 #include "PassStatements.hpp"
 #include "Records.hpp"
 #include "freeze/FrozenGraph.hpp"
@@ -7,6 +8,7 @@
 #include "LoomError.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
+#include "SequenceBuilder.hpp"
 #include "freeze_test_helpers.hpp"
 #include "order/OrderedGraph.hpp"
 #include <algorithm>
@@ -458,4 +460,245 @@ TEST(FrameStart, BuilderRecordsAReadOnlyFrameStartBind)
     EXPECT_TRUE(bind.FrameStart);
     EXPECT_FALSE(bind.Previous);
     EXPECT_EQ(bind.Narrowing, loom::BindNarrowing::ReadOnly);
+}
+
+// Parallel scopes (SequenceBuilder::OpenParallel)
+namespace
+{
+
+    constexpr loom::PassKey k_Fourth{ "Levels.Fourth" };
+    constexpr loom::PassKey k_Family{ "Levels.Family" };
+    constexpr loom::PassKey k_Outside{ "Levels.Outside" };
+    constexpr loom::SequenceKey k_Sequence{ "Levels.Sequence" };
+    constexpr loom::PassGroupKey k_Group{ "Levels.Group" };
+
+    void BindDataFrameStart(loom::DispatchBuilder& pass)
+    {
+        ShaderAndThreads(pass);
+        pass.BindFrameStart("Data", k_Data);
+    }
+
+    // One sequence whose only step is a scope with two passes that bind Data
+    template<typename Second>
+    bool PairIsLM502(loom::ResourceAccess first_access, loom::ResourceAccess second_access, Second&& bind_second)
+    {
+        loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+        graph.Declare(MakeBuffer());
+
+        const auto build = [&](loom::SequenceBuilder& sequence)
+        {
+            const loom::ParallelScope parallel = sequence.OpenParallel();
+            sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
+            sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, bind_second);
+        };
+
+        graph.AddSequence(k_Sequence, build);
+        loom::CollectingSink sink;
+        const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { { first_access }, { second_access } });
+        return !ordered.has_value() && HasCode(sink, loom::DiagnosticCode::LM502);
+    }
+
+}
+
+// First, then Second and Third in a scope, then Fourth: the scope's passes share one level, between the other two.
+TEST(Parallel, PassesOfAScopeShareOneLevel)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(MakeBuffer());
+
+    const auto build = [](loom::SequenceBuilder& sequence)
+    {
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
+        loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, BindData);
+        sequence.AddDispatch(k_Third, k_EveryFrame, k_Graphics, BindData);
+        parallel.Close();
+        parallel.Close();
+        sequence.AddDispatch(k_Fourth, k_EveryFrame, k_Graphics, ShaderAndThreads);
+    };
+
+    graph.AddSequence(k_Sequence, build);
+    loom::CollectingSink sink;
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { { k_Write }, { k_Read }, { k_Read }, {} });
+
+    ASSERT_TRUE(ordered.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    EXPECT_EQ(ordered->Levels, (std::vector<int32_t>{ 0, 1, 1, 2 }));
+    EXPECT_EQ(PassOrder(*ordered), (std::vector<int32_t>{ 0, 1, 2, 3 }));
+}
+
+// Two scopes in a row are two steps, and a nested scope joins the outer one.
+TEST(Parallel, ScopesInARowAreOrderedAndNestedScopesJoin)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+
+    const auto build = [](loom::SequenceBuilder& sequence)
+    {
+        {
+            const loom::ParallelScope outer = sequence.OpenParallel();
+            sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, ShaderAndThreads);
+            const loom::ParallelScope inner = sequence.OpenParallel();
+            sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, ShaderAndThreads);
+        }
+
+        const loom::ParallelScope next = sequence.OpenParallel();
+        sequence.AddDispatch(k_Third, k_EveryFrame, k_Graphics, ShaderAndThreads);
+        sequence.AddDispatch(k_Fourth, k_EveryFrame, k_Graphics, ShaderAndThreads);
+    };
+
+    graph.AddSequence(k_Sequence, build);
+    loom::CollectingSink sink;
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { {}, {}, {}, {} });
+
+    ASSERT_TRUE(ordered.has_value());
+    EXPECT_EQ(ordered->Levels, (std::vector<int32_t>{ 0, 0, 1, 1 }));
+
+    const auto isChain = [](const loom::OrderEdge& edge)
+    {
+        return edge.Reason == loom::EdgeReason::SequenceChain;
+    };
+
+    // each pass of the first scope to each pass of the second one: the levels alone do not show a missing edge
+    EXPECT_EQ(std::ranges::count_if(ordered->Edges, isChain), 4);
+}
+
+// The sequence's own anchors, and an anchor exposed at the edge of a scope, order every pass of the scope.
+TEST(Parallel, AnchorsOrderEveryPassOfAScope)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.DeclareAnchor(k_AnchorA);
+
+    const auto outside = [](loom::DispatchBuilder& pass)
+    {
+        ShaderAndThreads(pass);
+        pass.Before(k_AnchorA);
+    };
+
+    const auto build = [](loom::SequenceBuilder& sequence)
+    {
+        sequence.After(k_AnchorA);
+        loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, ShaderAndThreads);
+        sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, ShaderAndThreads);
+        parallel.Close();
+        sequence.ExposeAnchor(k_AnchorB);
+    };
+
+    const auto after = [](loom::DispatchBuilder& pass)
+    {
+        ShaderAndThreads(pass);
+        pass.After(k_AnchorB);
+    };
+
+    graph.AddDispatch(k_Outside, k_EveryFrame, k_Graphics, outside);
+    graph.AddSequence(k_Sequence, build);
+    graph.AddDispatch(k_Third, k_EveryFrame, k_Graphics, after);
+    loom::CollectingSink sink;
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { {}, {}, {}, {} });
+
+    ASSERT_TRUE(ordered.has_value());
+    EXPECT_EQ(ordered->Levels, (std::vector<int32_t>{ 0, 1, 1, 2 }));
+
+    int32_t anchorEdges = 0;
+
+    for (const loom::OrderEdge& edge : ordered->Edges)
+    {
+        const bool anchor = edge.Reason == loom::EdgeReason::After || edge.Reason == loom::EdgeReason::ExposedAnchor;
+        anchorEdges += anchor ? 1 : 0;
+    }
+
+    // AnchorA to First and Second, First and Second to AnchorB, and AnchorB to Third
+    EXPECT_EQ(anchorEdges, 5);
+}
+
+// A pair that shares a resource which either one writes is refused. One writer alone must not get a data edge, which
+// would order the pair without a word.
+TEST(Parallel, AHazardInsideAScopeIsLM502)
+{
+    EXPECT_TRUE(PairIsLM502(k_Write, k_Read, BindData));
+    EXPECT_TRUE(PairIsLM502(k_Read, k_Write, BindData));
+    EXPECT_TRUE(PairIsLM502(k_Write, k_Write, BindData));
+    EXPECT_TRUE(PairIsLM502(loom::ResourceAccess::ReadWrite, k_Read, BindData));
+    EXPECT_TRUE(PairIsLM502(k_Write, k_Read, BindDataFrameStart));
+}
+
+// The index of a scope is local to its sequence: a writer and a reader in the first scope of two sequences keep their
+// data edge.
+TEST(Parallel, ScopesOfTwoSequencesAreNotOneScope)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+    graph.Declare(MakeBuffer());
+
+    const auto write = [](loom::SequenceBuilder& sequence)
+    {
+        const loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, BindData);
+    };
+
+    const auto read = [](loom::SequenceBuilder& sequence)
+    {
+        const loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, BindData);
+    };
+
+    graph.AddSequence(k_Sequence, write);
+    graph.AddSequence(loom::SequenceKey{ "Levels.Reader" }, read);
+    loom::CollectingSink sink;
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { { k_Write }, { k_Read } });
+
+    ASSERT_TRUE(ordered.has_value()) << sink.Diagnostics().size() << " diagnostics";
+    EXPECT_EQ(ordered->Levels, (std::vector<int32_t>{ 0, 1 }));
+}
+
+TEST(Parallel, AnAnchorBetweenTwoPassesOfAScopeIsLM127)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+
+    const auto build = [](loom::SequenceBuilder& sequence)
+    {
+        const loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_First, k_EveryFrame, k_Graphics, ShaderAndThreads);
+        sequence.ExposeAnchor(k_AnchorA);
+        sequence.AddDispatch(k_Second, k_EveryFrame, k_Graphics, ShaderAndThreads);
+    };
+
+    graph.AddSequence(k_Sequence, build);
+    loom::CollectingSink sink;
+    EXPECT_FALSE(loom::Freeze(graph.Record(), sink).has_value());
+    EXPECT_EQ(OnlyDiagnostic(sink).Code, loom::DiagnosticCode::LM127);
+}
+
+// Groups, bind prefixes and iterated families are the same inside a scope. The passes of a family are independent too.
+TEST(Parallel, GroupsPrefixesAndFamiliesWorkInsideAScope)
+{
+    loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+
+    const auto iterate = [](loom::DispatchBuilder& pass, const loom::Iteration&)
+    {
+        ShaderAndThreads(pass);
+    };
+
+    const auto build = [&](loom::SequenceBuilder& sequence)
+    {
+        const loom::PassGroupScope group = sequence.OpenGroup(k_Group);
+        sequence.SetBindPrefix("Levels.A.");
+        const loom::ParallelScope parallel = sequence.OpenParallel();
+        sequence.AddDispatch(k_First, loom::RunPolicy::OnTrigger, k_Graphics, ShaderAndThreads);
+        sequence.SetBindPrefix("Levels.B.");
+        sequence.AddIterated(k_Family, 3u, loom::RunPolicy::OnTrigger, k_Graphics, iterate);
+    };
+
+    graph.AddSequence(k_Sequence, build);
+    loom::CollectingSink sink;
+    const std::optional<loom::FrozenGraph> frozen = loom::Freeze(graph.Record(), sink);
+    ASSERT_TRUE(frozen.has_value());
+
+    for (const loom::FrozenPass& pass : frozen->Passes)
+    {
+        EXPECT_EQ(pass.Groups, std::vector<loom::KeyRef>{ k_Group.ToRef() });
+        EXPECT_EQ(pass.ParallelScope, 0);
+    }
+
+    const std::optional<loom::OrderedGraph> ordered = FreezeAndOrder(graph, sink, { {}, {}, {}, {} });
+    ASSERT_TRUE(ordered.has_value());
+    EXPECT_EQ(ordered->Levels, (std::vector<int32_t>{ 0, 0, 0, 0 }));
 }

@@ -417,6 +417,7 @@ namespace
         frozenPass.Groups = source.Pass->Groups;
         frozenPass.Family = source.Pass->Family;
         frozenPass.FamilyIndex = source.Pass->FamilyIndex;
+        frozenPass.ParallelScope = source.Pass->ParallelScope;
 
         // fairly straightforward: just convert the named records into indexed records
         frozenPass.Before = ResolveAnchorUses(context, source.Pass->Before);

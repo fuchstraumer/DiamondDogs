@@ -19,6 +19,14 @@
 namespace loom::freeze
 {
 
+    namespace
+    {
+
+        // True when the position is between two passes of one parallel scope
+        bool SplitsParallelScope(const SequenceRecord& sequence, int32_t position);
+
+    }
+
     bool Publish(FreezeContext& context, KeyRef key, KeyClass key_class, int32_t index, std::source_location where)
     {
         // initial publish, checking just the key first
@@ -301,6 +309,13 @@ namespace loom::freeze
     {
         for (const ExposedAnchorRecord& exposed : sequence_record.ExposedAnchors)
         {
+            if (SplitsParallelScope(sequence_record, exposed.Position))
+            {
+                Diagnostic diagnostic = MakeDiagnostic(DiagnosticCode::LM127, exposed.Where);
+                diagnostic.Resource = exposed.Anchor;
+                context.Sink.Report(diagnostic);
+            }
+
             const AnchorIndex anchorIndex{ static_cast<int32_t>(context.Graph.Anchors.size()) };
 
             if (!Publish(context, exposed.Anchor, KeyClass::Anchor, anchorIndex.Value, exposed.Where))
@@ -375,6 +390,23 @@ namespace loom::freeze
             const PassRecord& pass = *sources[passIndex].Pass;
             Publish(context, pass.Key, KeyClass::Pass, passIndex, pass.Where);
         }
+    }
+
+    namespace
+    {
+
+        bool SplitsParallelScope(const SequenceRecord& sequence, int32_t position)
+        {
+            if (position <= 0 || std::cmp_greater_equal(position, sequence.Passes.size()))
+            {
+                return false;
+            }
+
+            const PassRecord& before = sequence.Passes[position - 1];
+            const PassRecord& after = sequence.Passes[position];
+            return before.ParallelScope >= 0 && before.ParallelScope == after.ParallelScope;
+        }
+
     }
 
 }

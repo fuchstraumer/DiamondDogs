@@ -75,6 +75,8 @@ namespace loom
                               "A key made with FromName has a name that is not Module.Name: it needs text on both sides of a '.'." },
             CatalogEntry{ LM126, "LM126", k_Error,
                               "A CpuAccess::Upload buffer has a HistoryDepth above 0 or a NoHistoryAction. The CPU writes it with Graph::Write, and it keeps its contents, so it has no history." },
+            CatalogEntry{ LM127, "LM127", k_Error,
+                              "An anchor is exposed between two passes of one parallel scope, which have no order. Expose it before the scope or after it." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },
@@ -132,7 +134,7 @@ namespace loom
             CatalogEntry{ LM501, "LM501", k_Error,
                                "The passes make a cycle." },
             CatalogEntry{ LM502, "LM502", k_Error,
-                               "A hazard has no ordering path between its passes." },
+                               "A hazard has no ordering path between its passes. The passes of one parallel scope have no order, so they cannot share a resource that one of them writes." },
             CatalogEntry{ LM503, "LM503", k_Error,
                                "A read comes before any write in the frame, with no BindPrevious, no BindFrameStart and no initial data." },
             CatalogEntry{ LM504, "LM504", k_Warning,

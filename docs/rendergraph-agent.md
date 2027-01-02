@@ -70,9 +70,22 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
-## 4. State (2026-12-28)
+## 4. State (2027-01-01)
 
-Nothing is in flight. All of my work is committed, the last of it `037df3b8` (`Graph::CancelTrigger`) and `24aa848d` (`OceanFftTest`, its
+**Waiting for her review (not committed): `SequenceBuilder::OpenParallel`**, from PlanetGen's request (their solver set-up). LM127 is new, and LM502 now
+checks slots with one writer. PlanetGen moves `MgSetupGroup` to it. Measured with a temporary edit, order 8, RTX 5080: the end of the set-up
+905 -> about 800 us, same bits. `GalInvertCS` still runs about 0.2 ms alone at the end, because it gets slower beside the other passes.
+
+**The barrier fault of 2026-12-07 has a trigger (found 2027-01-01, RTX 5080, driver 621.47): the END timestamp of a pass, just before a barrier.** The
+next dispatch then does not wait. Spec-legal code, so probably the driver. It needs pass timestamps, so Release is safe.
+- It happens in committed code: `LoomComputeTest` ([ADDRESSES] Total after frame 0) fails in about 1 run of 7 when four copies run at once.
+- Failures of 48: as it is 7 to 9; timestamps off 0; end stamp top-of-pipe 0; begin stamp top-of-pipe 6; stamp before the barrier 13; all-commands stages 15;
+  all-commands stages with MEMORY_WRITE to MEMORY_READ | MEMORY_WRITE 0.
+- The sphere (RelWithDebInfo, order 7) with the repeated read barrier removed shows the same pattern: wrong, and right with either of the two fixes.
+- Proposed to her: use the full memory barrier in `RecordBatch` when the graph has timers. After it, PlanetGen's part B (no repeated read barrier) can be tried.
+- Ordering a sequence by its hazards in place of a chain (tried): 489 -> 399 levels in the sphere, same results, but `GalInvertCS` still ran alone.
+
+All of my earlier work is committed, the last of it `037df3b8` (`Graph::CancelTrigger`) and `24aa848d` (`OceanFftTest`, its
 benchmark and the pre-Loom `OceanSimulation` class deleted). The branch on this machine is `workstream0`.
 
 ### 4.1 Next: the ocean on her phone
@@ -147,7 +160,7 @@ too), Record passes, pass times, canvas and offscreen targets. The README covers
 - Cost: 0.1 to 0.6 us per dispatch. On 287,185 small dispatches 5.4 %, and 2.5 % with shared slices. No gain from shared descriptor sets, dynamic
   offsets or hot fields first. Push constants not tried (needs Lodestone).
 
-**The content compiler:** its requests are committed. `GpuBatch` does not call `CancelTrigger` yet: its agent has its own wait, on the laptop. Still open:
+**The content compiler:** its requests are committed, and it uses `CancelTrigger` (`cf28d1e7`). Still open:
 - `SphereGpu.cpp` submits to the general queue itself, so PlanetGen cannot use a `SoleQueue` yet.
 - `GpuBatch` makes one graph per shape, so it can pass the four-timeline limit.
 - Not tested: a supplied row that each lane first uses in a different frame.

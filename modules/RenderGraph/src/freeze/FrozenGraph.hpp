@@ -300,6 +300,7 @@ namespace loom
         std::vector<KeyRef> Groups;         // SequenceBuilder::OpenGroup
         KeyRef Family;                      // AddIterated: the family's base key; empty otherwise
         int32_t FamilyIndex{ -1 };
+        int32_t ParallelScope{ -1 };        // PassRecord::ParallelScope: an index in the pass's own sequence
     };
 
     enum class TriggerSetKind : uint8_t

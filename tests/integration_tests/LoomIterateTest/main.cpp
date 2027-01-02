@@ -39,7 +39,8 @@
 #include <utility>
 #include <vector>
 
-// The worked example of Loom's iterated passes, on a real device, headless. One sequence, all of it in one pass group:
+// The worked example of Loom's iterated passes, on a real device, headless. One sequence, all of it in one pass group.
+// The two SeedCS passes are independent, so they are in one parallel scope:
 //  - Scan: SeedCS writes the input into the ping-pong's Initial() member. AddIterated then adds 13 ScanStepCS passes;
 //    step i reads Read(it) and writes Write(it), with stride 2^i as StaticParams. After the family, Last() names the
 //    member that holds the prefix sum.
@@ -215,9 +216,11 @@ namespace
         const auto steps = [&](loom::SequenceBuilder& sequence)
         {
             const loom::PassGroupScope work = sequence.OpenGroup(k_Work);
+            loom::ParallelScope seeds = sequence.OpenParallel();
             sequence.AddDispatch(k_SeedScan, k_OnTrigger, k_Graphics, seedScan);
-            sequence.AddIterated(k_ScanStep, k_ScanSteps, k_OnTrigger, k_Graphics, scanStep);
             sequence.AddDispatch(k_SeedSort, k_OnTrigger, k_Graphics, seedSort);
+            seeds.Close();
+            sequence.AddIterated(k_ScanStep, k_ScanSteps, k_OnTrigger, k_Graphics, scanStep);
             sequence.AddIterated(k_SortStep, static_cast<uint32_t>(sortSteps.size()), k_OnTrigger, k_Graphics, sortStep);
         };
 
