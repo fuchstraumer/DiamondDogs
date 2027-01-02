@@ -47,7 +47,9 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -56,6 +58,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -65,6 +68,7 @@ namespace
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 2;
     constexpr int32_t k_CheckDepthSize = 128;
+    constexpr int32_t k_SmokeSize = 256;
     constexpr int32_t k_BenchWidth = 2560;
     constexpr int32_t k_BenchHeight = 1440;
     constexpr int32_t k_BenchWarmupFrames = 16;
@@ -252,6 +256,7 @@ namespace
     struct SceneStreamBases
     {
         uint32_t PosBaseVertex{ 0u };
+        uint32_t AttrBaseVertex{ 0u };
         uint32_t MeshletBase{ 0u };
         uint32_t MvBase16{ 0u };
         uint32_t MvBase32{ 0u };
@@ -264,6 +269,7 @@ namespace
     {
         std::vector<uint32_t> MeshletsWords;
         std::vector<uint32_t> PositionsWords;
+        std::vector<uint32_t> AttributesWords;
         std::vector<uint32_t> MeshletVerticesWords;
         std::vector<uint32_t> MeshletTrianglesWords;
         std::vector<uint16_t> StaticIndices16;
@@ -359,7 +365,7 @@ namespace
         loom::ResourceKey<loom::Buffer> IndicesKey{ "MeshDraw.Indices" };
         loom::ResourceKey<loom::Image> DepthKey{ "MeshDraw.Depth" };
 
-        void Record(loom::RecordContext& context);
+        void Record(loom::RecordContext& context) const;
     };
 
     constexpr loom::ResourceKey<loom::Buffer> k_ViewParamsKey{ "MeshDraw.ViewParams" };
@@ -369,6 +375,7 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> k_MaterialTableKey{ "MeshDraw.MaterialTable" };
     constexpr loom::ResourceKey<loom::Buffer> k_MeshletsHeapKey{ "MeshDraw.MeshletsHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_PositionsHeapKey{ "MeshDraw.PositionsHeap" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AttributesHeapKey{ "MeshDraw.AttributesHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_MeshletVerticesHeapKey{ "MeshDraw.MeshletVerticesHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_MeshletTrianglesHeapKey{ "MeshDraw.MeshletTrianglesHeap" };
     constexpr loom::ResourceKey<loom::Buffer> k_StaticIndices16Key{ "MeshDraw.StaticIndices16" };
@@ -382,6 +389,9 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> k_DrawArgsKey{ "MeshDraw.DrawArgs" };
     constexpr loom::ResourceKey<loom::Buffer> k_IndicesKey{ "MeshDraw.Indices" };
     constexpr loom::ResourceKey<loom::Image> k_DepthKey{ "MeshDraw.Depth" };
+    constexpr loom::ResourceKey<loom::Image> k_SmokeLambertKey{ "MeshDraw.SmokeLambert" };
+    constexpr loom::ResourceKey<loom::Image> k_SmokeNormalKey{ "MeshDraw.SmokeNormal" };
+    constexpr loom::ResourceKey<loom::Image> k_SmokeDebugKey{ "MeshDraw.SmokeDebug" };
 
     constexpr loom::SequenceKey k_StepsKey{ "MeshDraw.Steps" };
 
@@ -532,6 +542,9 @@ namespace
                                       uint32_t tris_per_instance,
                                       bool supports_mesh_shader);
     [[nodiscard]] int32_t RunMeasurements(HeadlessBoot& boot, bool supports_mesh_shader);
+    [[nodiscard]] int32_t RunSmokeDump(HeadlessBoot& boot,
+                                       const std::filesystem::path& dump_dir,
+                                       bool supports_mesh_shader);
     void PrintTimings(std::string_view label,
                       const std::optional<TimingSummary>& timings,
                       uint64_t triangles_drawn,
@@ -544,6 +557,31 @@ int main(int argc, char* argv[])
 {
     std::cout << std::unitbuf;
     std::cerr << std::unitbuf;
+
+    std::filesystem::path smokeDumpDir;
+    bool smokeOnly = false;
+    std::vector<char*> bootArgs;
+    bootArgs.reserve(static_cast<size_t>(argc));
+
+    for (int i = 0; i < argc; ++i)
+    {
+        const std::string_view arg{ argv[i] };
+
+        if (arg.starts_with("--dump-smoke="))
+        {
+            smokeDumpDir = std::filesystem::path{ arg.substr(std::string_view{ "--dump-smoke=" }.size()) };
+            continue;
+        }
+
+        if (arg == "--smoke-only")
+        {
+            smokeOnly = true;
+            continue;
+        }
+
+        bootArgs.push_back(argv[i]);
+    }
+
     const bootstrap::DeviceConfig config
     {
         .ApiVersion = rhi::ApiVersion::Latest,
@@ -554,7 +592,7 @@ int main(int argc, char* argv[])
     const std::vector<bootstrap::Need> needs = TestNeeds();
     HeadlessBoot boot;
 
-    if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config))
+    if (!StartHeadlessBoot(boot, std::span{ bootArgs }, k_Bundles, needs, config))
     {
         return 1;
     }
@@ -564,8 +602,17 @@ int main(int argc, char* argv[])
         std::ranges::find(caps, bootstrap::DeviceCapability::MeshShader) != caps.end();
 
     int32_t failures = 0;
-    failures += RunChecks(boot);
-    failures += RunMeasurements(boot, supportsMeshShader);
+
+    if (!smokeOnly)
+    {
+        failures += RunChecks(boot);
+        failures += RunMeasurements(boot, supportsMeshShader);
+    }
+
+    if (!smokeDumpDir.empty())
+    {
+        failures += RunSmokeDump(boot, smokeDumpDir, supportsMeshShader);
+    }
 
     if (failures != 0)
     {
@@ -584,7 +631,7 @@ namespace
         return std::max<int64_t>(16, static_cast<int64_t>(count * elem_size));
     }
 
-    void CopyRequest::Record(loom::RecordContext& context)
+    void CopyRequest::Record(loom::RecordContext& context) const
     {
         rhi::CommandBuffer& cmd = context.CommandBuffer();
         uint64_t dstOffset = 0u;
@@ -1291,6 +1338,18 @@ namespace
                     : BytesToUintWords(std::as_bytes(std::span{ mesh.QuantizedPositions }));
         scene.PositionsWords.insert(scene.PositionsWords.end(), posWords.begin(), posWords.end());
 
+        while ((scene.AttributesWords.size() % 12u) != 0u)
+        {
+            scene.AttributesWords.push_back(0u);
+        }
+
+        const uint32_t attrWordOffset = static_cast<uint32_t>(scene.AttributesWords.size());
+        bases.AttrBaseVertex = is_full ? (attrWordOffset / 4u) : (attrWordOffset / 3u);
+        const std::vector<uint32_t> attrWords =
+            is_full ? BytesToUintWords(std::as_bytes(std::span{ mesh.FullAttributes }))
+                    : BytesToUintWords(std::as_bytes(std::span{ mesh.QuantizedAttributes }));
+        scene.AttributesWords.insert(scene.AttributesWords.end(), attrWords.begin(), attrWords.end());
+
         bases.MeshletBase = static_cast<uint32_t>(scene.CpuMeshlets.size());
         const std::vector<uint32_t> meshletWords =
             BytesToUintWords(std::as_bytes(std::span{ mesh.Meshlets }));
@@ -1379,7 +1438,7 @@ namespace
             MeshPartRecord part{};
             part.MeshletBase = bases.MeshletBase;
             part.PositionBaseVertex = bases.PosBaseVertex;
-            part.AttributeBaseVertex = 0u;
+            part.AttributeBaseVertex = bases.AttrBaseVertex;
             part.MeshletVertexBase = index32 ? bases.MvBase32 : bases.MvBase16;
             part.MeshletTriBase = bases.TriBase;
             part.FirstLod = static_cast<uint32_t>(scene.Lods.size());
@@ -2188,7 +2247,7 @@ namespace
     {
         constexpr BufferUsageBits k_Srv =
             BufferUsageBits::ComputeShaderSRV | BufferUsageBits::VertexShaderSRV |
-            BufferUsageBits::MeshShaderSRV;
+            BufferUsageBits::MeshShaderSRV | BufferUsageBits::FragmentShaderSRV;
         graph.Supply(k_ViewParamsKey,
                      UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "ViewParams"));
         graph.Supply(k_PartsKey,
@@ -3883,6 +3942,932 @@ namespace
         }
 
         return failures;
+    }
+
+    enum class SmokePath : uint8_t
+    {
+        Invalid = 0,
+        Indexed,
+        Meshlets,
+        MeshShaders,
+    };
+
+    struct SmokeRenderOutput
+    {
+        bool Ok{ false };
+        std::vector<uint8_t> Lambert;
+        std::vector<uint8_t> Normal;
+        std::vector<uint8_t> Debug;
+    };
+
+    struct SmokeCopyRequest
+    {
+        GraphicsResource Readback;
+        int32_t Width{ k_SmokeSize };
+        int32_t Height{ k_SmokeSize };
+
+        void Record(loom::RecordContext& context) const
+        {
+            rhi::CommandBuffer& cmd = context.CommandBuffer();
+            const uint64_t planeBytes =
+                static_cast<uint64_t>(Width) * static_cast<uint64_t>(Height) * 4u;
+            const std::array<loom::ResourceKey<loom::Image>, 3> targets
+            {
+                k_SmokeLambertKey,
+                k_SmokeNormalKey,
+                k_SmokeDebugKey,
+            };
+
+            for (size_t i = 0u; i < targets.size(); ++i)
+            {
+                const GraphicsResource img = context.ImageOf(targets[i]);
+                rhi::BufferImageCopy region{};
+                region.BufferOffset = static_cast<uint64_t>(i) * planeBytes;
+                region.Aspect = rhi::ImageAspect::Color;
+                region.LayerCount = 1u;
+                region.Width = static_cast<uint32_t>(Width);
+                region.Height = static_cast<uint32_t>(Height);
+                cmd.CopyImageToBuffer(rhi::ImageHandle{ img.VkHandle },
+                                      rhi::ImageLayout::TransferSource,
+                                      rhi::BufferHandle{ Readback.VkHandle },
+                                      std::span{ &region, 1u });
+            }
+
+            const rhi::GlobalBarrier toHost
+            {
+                rhi::PipelineStage::Copy,
+                rhi::Access::TransferWrite,
+                rhi::PipelineStage::Host,
+                rhi::Access::HostRead,
+            };
+            cmd.Barrier(rhi::DependencyInfo{ std::span{ &toHost, 1u }, {}, {} });
+        }
+    };
+
+    void DeclareSmokeColorImage(loom::GraphBuilder& builder, loom::ResourceKey<loom::Image> key)
+    {
+        builder.Declare(loom::ImageDeclaration
+        {
+            .Key = key,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Format = lodestone::TextureFormat::RGBA8Unorm,
+            .Extent = loom::ExtentSource::Fixed(k_SmokeSize, k_SmokeSize, 1),
+            .Mips = loom::MipSource::One(),
+            .Layers = loom::LayerSource::Fixed(1),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
+    }
+
+    void AttachSmokeTargets(loom::DrawBuilder& pass, bool clear)
+    {
+        pass.Color(0,
+                   k_SmokeLambertKey,
+                   clear ? loom::ColorLoad::Clear(0.07f, 0.09f, 0.12f, 1.0f) : loom::ColorLoad::Keep(),
+                   loom::AttachmentStore::Store,
+                   loom::BlendMode::Opaque);
+        pass.Color(1,
+                   k_SmokeNormalKey,
+                   clear ? loom::ColorLoad::Clear(0.0f, 0.0f, 0.0f, 1.0f) : loom::ColorLoad::Keep(),
+                   loom::AttachmentStore::Store,
+                   loom::BlendMode::Opaque);
+        pass.Color(2,
+                   k_SmokeDebugKey,
+                   clear ? loom::ColorLoad::Clear(0.04f, 0.05f, 0.07f, 1.0f) : loom::ColorLoad::Keep(),
+                   loom::AttachmentStore::Store,
+                   loom::BlendMode::Opaque);
+        pass.Depth(k_DepthKey,
+                   clear ? loom::DepthLoad::Clear(0.0f) : loom::DepthLoad::Keep(),
+                   loom::AttachmentStore::Store,
+                   loom::CompareOp::GreaterOrEqual,
+                   loom::DepthWrite::Enabled);
+    }
+
+    void AddSmokeReadbackPass(loom::SequenceBuilder& seq, SmokeCopyRequest& copy)
+    {
+        constexpr loom::PassKey k_SmokeRead{ "MeshSmoke.Readback" };
+        const auto buildRead = [&copy](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_SmokeLambertKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+            pass.Uses(k_SmokeNormalKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+            pass.Uses(k_SmokeDebugKey, loom::ResourceAccess::Read, loom::ImageUse::TransferSource);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<SmokeCopyRequest,
+                                                                     &SmokeCopyRequest::Record>(&copy));
+        };
+        seq.AddRecord(k_SmokeRead, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildRead);
+    }
+
+    SmokeRenderOutput ReadbackSmokePlanes(ResourceContext& resources, GraphicsResource readback)
+    {
+        SmokeRenderOutput out{};
+        const uint64_t planeBytes =
+            static_cast<uint64_t>(k_SmokeSize) * static_cast<uint64_t>(k_SmokeSize) * 4u;
+        const uint64_t totalBytes = planeBytes * 3u;
+        auto mapReply = resources.MapBuffer(readback, totalBytes, 0u);
+
+        if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete || mapReply.Get() == nullptr)
+        {
+            return out;
+        }
+
+        const auto* src = static_cast<const uint8_t*>(mapReply.Get());
+        out.Lambert.assign(src, src + planeBytes);
+        out.Normal.assign(src + planeBytes, src + (planeBytes * 2u));
+        out.Debug.assign(src + (planeBytes * 2u), src + totalBytes);
+        [[maybe_unused]] const rhi::FutureState unmapped =
+            resources.Wait(resources.UnmapBuffer(readback, totalBytes, 0u), k_TimeoutNs);
+        out.Ok = true;
+        return out;
+    }
+
+    void ImportSmokeIndexedBuffers(loom::GraphBuilder& builder,
+                                   const SceneData& scene,
+                                   size_t flat_param_count)
+    {
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_ViewParamsKey,
+            .ByteSize = static_cast<int64_t>(sizeof(MeshDrawViewParams)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_PartsKey,
+            .ByteSize = ClampedBufferBytes(scene.Parts.size(), sizeof(MeshPartRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_InstancesKey,
+            .ByteSize = ClampedBufferBytes(scene.Instances.size(), sizeof(InstanceRecord)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_PositionsHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.PositionsWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_AttributesHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.AttributesWords.size(), sizeof(uint32_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_IndexedParamsKey,
+            .ByteSize = ClampedBufferBytes(flat_param_count, sizeof(IndexedDrawParams)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_StaticIndices16Key,
+            .ByteSize = ClampedBufferBytes(scene.StaticIndices16.size(), sizeof(uint16_t)),
+        });
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_StaticIndices32Key,
+            .ByteSize = ClampedBufferBytes(scene.StaticIndices32.size(), sizeof(uint32_t)),
+        });
+        DeclareDepthImage(builder, k_SmokeSize, k_SmokeSize);
+        DeclareSmokeColorImage(builder, k_SmokeLambertKey);
+        DeclareSmokeColorImage(builder, k_SmokeNormalKey);
+        DeclareSmokeColorImage(builder, k_SmokeDebugKey);
+    }
+
+    void SupplySmokeIndexedBuffers(loom::Graph& graph,
+                                   ResourceContext& resources,
+                                   const SceneData& scene,
+                                   const MeshDrawViewParams& params,
+                                   std::span<const IndexedDrawParams> flat_params)
+    {
+        constexpr BufferUsageBits k_Srv =
+            BufferUsageBits::VertexShaderSRV | BufferUsageBits::FragmentShaderSRV;
+        graph.Supply(k_ViewParamsKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ &params, 1u }), k_Srv, "SmokeView"));
+        graph.Supply(k_PartsKey,
+                     UploadBuffer(resources, std::as_bytes(std::span{ scene.Parts }), k_Srv, "SmokeParts"));
+        graph.Supply(
+            k_InstancesKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.Instances }), k_Srv, "SmokeInst"));
+        graph.Supply(
+            k_PositionsHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.PositionsWords }), k_Srv, "SmokePos"));
+        graph.Supply(
+            k_AttributesHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.AttributesWords }), k_Srv, "SmokeAttr"));
+        graph.Supply(k_IndexedParamsKey,
+                     UploadBuffer(resources, std::as_bytes(flat_params), k_Srv, "SmokeIdxParams"));
+        graph.Supply(k_StaticIndices16Key,
+                     UploadBuffer(resources,
+                                  std::as_bytes(std::span{ scene.StaticIndices16 }),
+                                  BufferUsageBits::IndexInput,
+                                  "SmokeIdx16"));
+        graph.Supply(k_StaticIndices32Key,
+                     UploadBuffer(resources,
+                                  std::as_bytes(std::span{ scene.StaticIndices32 }),
+                                  BufferUsageBits::IndexInput,
+                                  "SmokeIdx32"));
+    }
+
+    SmokeRenderOutput RunSmokeIndexedGraph(HeadlessBoot& boot,
+                                           const SceneData& scene,
+                                           const MeshDrawViewParams& params)
+    {
+        SmokeRenderOutput out{};
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+
+        IndexedDrawList drawList = BuildIndexedDrawList(scene, params);
+
+        for (IndexedDrawEntry& entry : drawList.Entries)
+        {
+            entry.Params.Pad0 = entry.LodIndex;
+        }
+
+        std::vector<IndexedDrawParams> flatParams;
+        const std::vector<DrawGroup> groups = BuildDrawGroups(drawList, flatParams);
+
+        const uint64_t totalBytes =
+            static_cast<uint64_t>(k_SmokeSize) * static_cast<uint64_t>(k_SmokeSize) * 4u * 3u;
+        const std::optional<GraphicsResource> readbackOpt =
+            CreateReadbackBuffer(resources, totalBytes, "SmokeIndexedReadback");
+
+        if (!readbackOpt.has_value())
+        {
+            return out;
+        }
+
+        GraphicsResource readback = *readbackOpt;
+        SmokeCopyRequest copy{ .Readback = readback };
+
+        loom::GraphBuilder builder{ "MeshSmoke.Indexed", "MeshSmoke.Shaders" };
+        ImportSmokeIndexedBuffers(builder, scene, flatParams.size());
+
+        std::vector<std::string> groupNames;
+        groupNames.reserve(groups.size());
+
+        for (size_t i = 0u; i < groups.size(); ++i)
+        {
+            groupNames.push_back(std::format("MeshSmoke.IdxGroup{}", i));
+        }
+
+        const int32_t totalPasses = static_cast<int32_t>(groups.size()) + 1;
+        const auto steps = [&](loom::SequenceBuilder& seq)
+        {
+            for (size_t i = 0u; i < groups.size(); ++i)
+            {
+                const DrawGroup& group = groups[i];
+                const MeshPartRecord& part = scene.Parts[group.PartIndex];
+                const MeshLodRecord& lod = scene.Lods[part.FirstLod + group.LodIndex];
+                const bool index32 = (part.Flags & k_PartFlagIndex32Bit) != 0u;
+                const bool first = (i == 0u);
+                const auto buildDraw = [group, part, lod, index32, first](loom::DrawBuilder& pass)
+                {
+                    pass.Shaders("MeshDrawSmoke", "IndexedSmokeVS", "SmokeFS");
+                    pass.Bind("ViewParams", k_ViewParamsKey);
+                    pass.Bind("Parts", k_PartsKey);
+                    pass.Bind("Instances", k_InstancesKey);
+                    pass.Bind("PositionsHeap", k_PositionsHeapKey);
+                    pass.Bind("AttributesHeap", k_AttributesHeapKey);
+                    pass.Bind("IndexedParams", k_IndexedParamsKey);
+                    pass.Raster(loom::RasterState
+                    {
+                        .Cull = group.Cull,
+                        .Front = loom::FrontFace::CounterClockwise,
+                    });
+                    AttachSmokeTargets(pass, first);
+                    pass.IndexBuffer(index32 ? k_StaticIndices32Key : k_StaticIndices16Key,
+                                     index32 ? loom::IndexType::UInt32 : loom::IndexType::UInt16);
+                    pass.DrawIndexed(static_cast<int32_t>(lod.IndexCount),
+                                     static_cast<int32_t>(group.InstanceCount),
+                                     static_cast<int32_t>(part.IndexBase + lod.FirstIndex),
+                                     0,
+                                     static_cast<int32_t>(group.FirstInstance));
+                };
+                const loom::PassKey key = loom::PassKey::FromName(builder, groupNames[i]);
+                seq.AddDraw(key, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildDraw);
+            }
+
+            AddSmokeReadbackPass(seq, copy);
+        };
+        builder.AddSequence(k_StepsKey, steps);
+
+        loom::CollectingSink sink;
+        const loom::CompileInputs inputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+            .Capabilities = filter.Capabilities,
+            .ForcedPaths = {},
+        };
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            PrintDiagnostics(sink);
+            DestroyBuffer(resources, readback);
+            return out;
+        }
+
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            DestroyBuffer(resources, readback);
+            return out;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+        SupplySmokeIndexedBuffers(*graph, resources, scene, params, flatParams);
+
+        while (!graph->Ready())
+        {
+            std::this_thread::yield();
+        }
+
+        const bool ran = TickUntilAllRan(*graph, resources, totalPasses);
+
+        std::array<GraphicsResource, 8> owned
+        {
+            graph->BufferOf(k_ViewParamsKey),
+            graph->BufferOf(k_PartsKey),
+            graph->BufferOf(k_InstancesKey),
+            graph->BufferOf(k_PositionsHeapKey),
+            graph->BufferOf(k_AttributesHeapKey),
+            graph->BufferOf(k_IndexedParamsKey),
+            graph->BufferOf(k_StaticIndices16Key),
+            graph->BufferOf(k_StaticIndices32Key),
+        };
+        graph.reset();
+
+        if (ran)
+        {
+            out = ReadbackSmokePlanes(resources, readback);
+        }
+
+        for (GraphicsResource& res : owned)
+        {
+            DestroyBuffer(resources, res);
+        }
+
+        DestroyBuffer(resources, readback);
+        return out;
+    }
+
+    void AddSmokeMeshletOrMsDraws(loom::SequenceBuilder& seq, SmokePath path)
+    {
+        constexpr loom::PassKey k_Pass4{ "MeshSmoke.Pass4" };
+        constexpr loom::PassKey k_MsDraw{ "MeshSmoke.MsDraw" };
+        static constexpr std::array<loom::PassKey, k_BinCount> k_BinKeys
+        {
+            loom::PassKey{ "MeshSmoke.Bin0" },  loom::PassKey{ "MeshSmoke.Bin1" },
+            loom::PassKey{ "MeshSmoke.Bin2" },  loom::PassKey{ "MeshSmoke.Bin3" },
+            loom::PassKey{ "MeshSmoke.Bin4" },  loom::PassKey{ "MeshSmoke.Bin5" },
+            loom::PassKey{ "MeshSmoke.Bin6" },  loom::PassKey{ "MeshSmoke.Bin7" },
+            loom::PassKey{ "MeshSmoke.Bin8" },  loom::PassKey{ "MeshSmoke.Bin9" },
+            loom::PassKey{ "MeshSmoke.Bin10" }, loom::PassKey{ "MeshSmoke.Bin11" },
+        };
+
+        if (path == SmokePath::Meshlets)
+        {
+            const auto buildPass4 = [](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("MeshDrawKernels", "WriteIndicesCS");
+                pass.Bind("ViewParams", k_ViewParamsKey);
+                pass.Bind("Parts", k_PartsKey);
+                pass.Bind("Instances", k_InstancesKey);
+                pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
+                pass.Bind("MeshletTrianglesHeap", k_MeshletTrianglesHeapKey);
+                pass.Bind("Counters", k_CountersKey);
+                pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey);
+                pass.Bind("Indices", k_IndicesKey, loom::AccessModifier::WriteOnly);
+                pass.DispatchIndirect(k_DispatchArgsKey, 12);
+            };
+            seq.AddDispatch(k_Pass4, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildPass4);
+
+            for (uint32_t bin = 0u; bin < k_BinCount; ++bin)
+            {
+                const bool twoSided = (bin & 1u) != 0u;
+                const bool firstBin = (bin == 0u);
+                const int64_t argOffset = static_cast<int64_t>(bin) * 20;
+                const auto buildBin = [argOffset, twoSided, firstBin](loom::DrawBuilder& pass)
+                {
+                    pass.Shaders("MeshDrawSmoke", "MeshletSmokeVS", "SmokeFS");
+                    pass.Bind("ViewParams", k_ViewParamsKey);
+                    pass.Bind("Parts", k_PartsKey);
+                    pass.Bind("Lods", k_LodsKey);
+                    pass.Bind("Instances", k_InstancesKey);
+                    pass.Bind("PositionsHeap", k_PositionsHeapKey);
+                    pass.Bind("AttributesHeap", k_AttributesHeapKey);
+                    pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
+                    pass.Bind("MeshletVerticesHeap", k_MeshletVerticesHeapKey);
+                    pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey);
+                    pass.Raster(loom::RasterState
+                    {
+                        .Cull = twoSided ? loom::CullMode::None : loom::CullMode::Back,
+                        .Front = loom::FrontFace::CounterClockwise,
+                    });
+                    AttachSmokeTargets(pass, firstBin);
+                    pass.IndexBuffer(k_IndicesKey, loom::IndexType::UInt32);
+                    pass.DrawIndirect(k_DrawArgsKey, argOffset);
+                };
+                seq.AddDraw(
+                    k_BinKeys[bin], loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildBin);
+            }
+
+            return;
+        }
+
+        const auto buildMs = [](loom::DrawBuilder& pass)
+        {
+            pass.MeshShaders("MeshDrawSmoke", "", "MeshletSmokeMS", "SmokeFS");
+            pass.Bind("ViewParams", k_ViewParamsKey);
+            pass.Bind("Parts", k_PartsKey);
+            pass.Bind("Lods", k_LodsKey);
+            pass.Bind("Instances", k_InstancesKey);
+            pass.Bind("PositionsHeap", k_PositionsHeapKey);
+            pass.Bind("AttributesHeap", k_AttributesHeapKey);
+            pass.Bind("MeshletsHeap", k_MeshletsHeapKey);
+            pass.Bind("MeshletVerticesHeap", k_MeshletVerticesHeapKey);
+            pass.Bind("MeshletTrianglesHeap", k_MeshletTrianglesHeapKey);
+            pass.Bind("VisibleMeshlets", k_VisibleMeshletsKey);
+            pass.Bind("Counters", k_CountersKey);
+            pass.Raster(loom::RasterState
+            {
+                .Cull = loom::CullMode::Back,
+                .Front = loom::FrontFace::CounterClockwise,
+            });
+            AttachSmokeTargets(pass, true);
+            pass.DrawMeshTasksIndirect(k_DispatchArgsKey, 12);
+        };
+        seq.AddDraw(k_MsDraw, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, buildMs);
+    }
+
+    SmokeRenderOutput RunSmokeMeshletOrMsGraph(HeadlessBoot& boot,
+                                               const SceneData& scene,
+                                               const MeshDrawViewParams& params,
+                                               SmokePath path)
+    {
+        SmokeRenderOutput out{};
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+
+        const uint64_t totalBytes =
+            static_cast<uint64_t>(k_SmokeSize) * static_cast<uint64_t>(k_SmokeSize) * 4u * 3u;
+        const std::optional<GraphicsResource> readbackOpt =
+            CreateReadbackBuffer(resources, totalBytes, "SmokeReadback");
+
+        if (!readbackOpt.has_value())
+        {
+            return out;
+        }
+
+        GraphicsResource readback = *readbackOpt;
+        SmokeCopyRequest copy{ .Readback = readback };
+
+        loom::GraphBuilder builder{ "MeshSmoke.Graph", "MeshSmoke.Shaders" };
+        ImportMeshDrawSceneBuffers(builder, scene);
+        builder.Import(loom::BufferImportDeclaration
+        {
+            .Key = k_AttributesHeapKey,
+            .ByteSize = ClampedBufferBytes(scene.AttributesWords.size(), sizeof(uint32_t)),
+        });
+        DeclareFrameBuffer(builder, k_CountersKey, k_CounterWordCount * sizeof(uint32_t));
+        DeclareFrameBuffer(
+            builder,
+            k_ChunksKey,
+            std::max<uint64_t>(16u, static_cast<uint64_t>(params.MaxChunks) * sizeof(ChunkRecord)));
+        DeclareFrameBuffer(
+            builder,
+            k_VisibleMeshletsKey,
+            std::max<uint64_t>(16u,
+                               static_cast<uint64_t>(params.MaxVisibleMeshlets) *
+                                   sizeof(VisibleMeshletRecord)));
+        DeclareFrameBuffer(builder, k_DispatchArgsKey, k_DispatchArgWordCount * sizeof(uint32_t));
+        DeclareFrameBuffer(builder, k_DrawArgsKey, k_DrawArgWordCount * sizeof(uint32_t));
+
+        if (path == SmokePath::Meshlets)
+        {
+            DeclareFrameBuffer(
+                builder,
+                k_IndicesKey,
+                std::max<uint64_t>(16u, static_cast<uint64_t>(params.TriangleBudget) * 3u * sizeof(uint32_t)));
+        }
+
+        DeclareDepthImage(builder, k_SmokeSize, k_SmokeSize);
+        DeclareSmokeColorImage(builder, k_SmokeLambertKey);
+        DeclareSmokeColorImage(builder, k_SmokeNormalKey);
+        DeclareSmokeColorImage(builder, k_SmokeDebugKey);
+
+        const int32_t instanceGroups =
+            std::max(1, (static_cast<int32_t>(scene.Instances.size()) + 63) / 64);
+        const int32_t instGroupsX = std::min(instanceGroups, static_cast<int32_t>(k_MaxDispatchX));
+        const int32_t instGroupsY =
+            (instanceGroups + static_cast<int32_t>(k_MaxDispatchX) - 1) /
+            static_cast<int32_t>(k_MaxDispatchX);
+
+        static constexpr std::array<loom::PassKey, 5> k_ComputeKeys
+        {
+            loom::PassKey{ "MeshSmoke.Clear" },
+            loom::PassKey{ "MeshSmoke.Pass1" },
+            loom::PassKey{ "MeshSmoke.PrepPass2" },
+            loom::PassKey{ "MeshSmoke.Pass2" },
+            loom::PassKey{ "MeshSmoke.Pass3" },
+        };
+        const int32_t totalPasses =
+            (path == SmokePath::Meshlets) ? (5 + 1 + static_cast<int32_t>(k_BinCount) + 1) : (5 + 1 + 1);
+
+        const auto steps = [&](loom::SequenceBuilder& seq)
+        {
+            AddMeshDrawComputePasses(seq, instGroupsX, instGroupsY, k_ComputeKeys);
+            AddSmokeMeshletOrMsDraws(seq, path);
+            AddSmokeReadbackPass(seq, copy);
+        };
+        builder.AddSequence(k_StepsKey, steps);
+
+        loom::CollectingSink sink;
+        const loom::CompileInputs inputs
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+            .Capabilities = filter.Capabilities,
+            .ForcedPaths = {},
+        };
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            PrintDiagnostics(sink);
+            DestroyBuffer(resources, readback);
+            return out;
+        }
+
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (!realized.has_value())
+        {
+            DestroyBuffer(resources, readback);
+            return out;
+        }
+
+        std::unique_ptr<loom::Graph> graph = std::move(*realized);
+        SupplyMeshDrawSceneBuffers(*graph, resources, scene, params);
+        constexpr BufferUsageBits k_AttrSrv =
+            BufferUsageBits::VertexShaderSRV | BufferUsageBits::MeshShaderSRV;
+        graph->Supply(
+            k_AttributesHeapKey,
+            UploadBuffer(resources, std::as_bytes(std::span{ scene.AttributesWords }), k_AttrSrv, "Attrs"));
+
+        while (!graph->Ready())
+        {
+            std::this_thread::yield();
+        }
+
+        const bool ran = TickUntilAllRan(*graph, resources, totalPasses);
+
+        GraphicsResource attrBuf = graph->BufferOf(k_AttributesHeapKey);
+        DestroyMeshDrawSceneBuffers(*graph, resources);
+        graph.reset();
+
+        if (ran)
+        {
+            out = ReadbackSmokePlanes(resources, readback);
+        }
+
+        DestroyBuffer(resources, attrBuf);
+        DestroyBuffer(resources, readback);
+        return out;
+    }
+
+    vy::cook::CookedMesh BuildMultiLodSphereCooked()
+    {
+        vy::cook::CookedMesh cooked{};
+        math::Float3 minPos{ 1.0e9f, 1.0e9f, 1.0e9f };
+        math::Float3 maxPos{ -1.0e9f, -1.0e9f, -1.0e9f };
+
+        vy::cook::CookedMeshPart part{};
+        part.NodeName = "lod_sphere";
+        part.MaterialSlotName = "mat0";
+        part.MaterialSlotIndex = 0;
+        part.VertexOffset = 0;
+
+        AppendSphereLod(cooked, part, 20, 40, 0.0f, minPos, maxPos);
+        AppendSphereLod(cooked, part, 12, 24, 0.022f, minPos, maxPos);
+        AppendSphereLod(cooked, part, 8, 16, 0.048f, minPos, maxPos);
+        AppendSphereLod(cooked, part, 5, 10, 0.080f, minPos, maxPos);
+
+        part.VertexCount = static_cast<int32_t>(cooked.Vertices.size());
+        part.Bounds = vy::cook::CanonicalBounds{ .Min = minPos, .Max = maxPos };
+        cooked.Bounds = part.Bounds;
+        cooked.Parts.push_back(part);
+        return cooked;
+    }
+
+    // Two-part sphere mesh: part 0 uses 16-bit vertex indices (left), part 1 is padded past
+    // 65,536 vertices so it exercises 32-bit meshlet vertex indices (right) in one mesh.
+    vy::cook::CookedMesh BuildMixed16And32SmokeMesh()
+    {
+        constexpr int32_t k_PadVerts = 65600;
+        vy::cook::CookedMesh cooked{};
+        math::Float3 minPos{ 1.0e9f, 1.0e9f, 1.0e9f };
+        math::Float3 maxPos{ -1.0e9f, -1.0e9f, -1.0e9f };
+
+        vy::cook::CookedMeshPart part0{};
+        part0.NodeName = "smoke_part16";
+        part0.MaterialSlotName = "mat0";
+        part0.MaterialSlotIndex = 0;
+        part0.VertexOffset = 0;
+        AppendSphereLod(cooked, part0, 14, 28, 0.0f, minPos, maxPos);
+
+        for (vy::cook::CanonicalVertex& v : cooked.Vertices)
+        {
+            v.Position.x -= 1.25f;
+        }
+
+        part0.VertexCount = static_cast<int32_t>(cooked.Vertices.size());
+
+        vy::cook::CookedMeshPart part1{};
+        part1.NodeName = "smoke_part32";
+        part1.MaterialSlotName = "mat1";
+        part1.MaterialSlotIndex = 1;
+        part1.VertexOffset = part0.VertexCount;
+
+        const size_t padStart = cooked.Vertices.size();
+        cooked.Vertices.resize(padStart + static_cast<size_t>(k_PadVerts));
+
+        for (size_t i = padStart; i < cooked.Vertices.size(); ++i)
+        {
+            cooked.Vertices[i].Position = math::Float3{ 1.25f, 0.0f, 0.0f };
+            cooked.Vertices[i].Normal = math::Float3{ 0.0f, 1.0f, 0.0f };
+            cooked.Vertices[i].Tangent = math::Float4{ 1.0f, 0.0f, 0.0f, 1.0f };
+        }
+
+        const size_t part1SphereStart = cooked.Vertices.size();
+        AppendSphereLod(cooked, part1, 14, 28, 0.0f, minPos, maxPos);
+
+        for (size_t i = part1SphereStart; i < cooked.Vertices.size(); ++i)
+        {
+            cooked.Vertices[i].Position.x += 1.25f;
+        }
+
+        part1.VertexCount = static_cast<int32_t>(cooked.Vertices.size()) - part1.VertexOffset;
+        cooked.Bounds = vy::cook::ComputeCanonicalBounds(cooked.Vertices);
+        part0.Bounds = cooked.Bounds;
+        part1.Bounds = cooked.Bounds;
+        cooked.Parts.push_back(std::move(part0));
+        cooked.Parts.push_back(std::move(part1));
+        return cooked;
+    }
+
+    bool WriteBinaryFile(const std::filesystem::path& path, std::span<const uint8_t> bytes)
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+
+        if (!file.is_open())
+        {
+            std::cerr << std::format("[FAIL] Cannot open smoke output '{}'\n", path.string());
+            return false;
+        }
+
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        return file.good();
+    }
+
+    bool BuildGridSmokeScene(SceneData& out_scene, MeshDrawViewParams& out_params)
+    {
+        const std::optional<PackedMeshMeta> sphere =
+            AppendCookedMeshToScene(out_scene, BuildGeneratedSphereCooked(16, 32), 0u);
+
+        if (!sphere.has_value())
+        {
+            return false;
+        }
+
+        const std::array<std::pair<math::Float3, math::Float3>, 6> placements
+        {
+            std::pair{ math::Float3{ -2.35f, 1.2f, -7.8f }, math::Float3{ 1.0f, 1.0f, 1.0f } },
+            std::pair{ math::Float3{ 0.0f, 1.2f, -7.8f }, math::Float3{ 1.32f, 0.74f, 1.0f } },
+            std::pair{ math::Float3{ 2.35f, 1.2f, -7.8f }, math::Float3{ -1.0f, 1.0f, 1.0f } },
+            std::pair{ math::Float3{ -2.35f, -1.2f, -7.8f }, math::Float3{ 0.74f, 1.32f, 1.0f } },
+            std::pair{ math::Float3{ 0.0f, -1.2f, -7.8f }, math::Float3{ -1.25f, 0.80f, 1.0f } },
+            std::pair{ math::Float3{ 2.35f, -1.2f, -7.8f }, math::Float3{ 1.0f, 1.0f, 1.0f } },
+        };
+        out_scene.MaterialTable.assign(
+            placements.size(), PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
+
+        for (uint32_t i = 0u; i < static_cast<uint32_t>(placements.size()); ++i)
+        {
+            out_scene.Instances.push_back(
+                MakeInstance(*sphere, placements[i].first, placements[i].second, i, i));
+        }
+
+        FillCameraViewParams(out_params,
+                             math::Float3{ 0.0f, 0.0f, 0.0f },
+                             math::Float3{ 0.0f, 0.0f, -7.8f },
+                             0.85f,
+                             1.0f,
+                             0.1f,
+                             k_SmokeSize);
+        out_params.InstanceCount = static_cast<uint32_t>(out_scene.Instances.size());
+        out_params.MaxChunks = 64u;
+        out_params.MaxVisibleMeshlets = 4096u;
+        out_params.TriangleBudget = 200'000u;
+        out_params.Flags = k_ViewFlagForceLod;
+        out_params.ForcedLod = 0u;
+        out_params.Pad0 = 0u;
+        return true;
+    }
+
+    bool BuildLodSmokeScene(SceneData& out_scene, MeshDrawViewParams& out_params)
+    {
+        const std::optional<PackedMeshMeta> lodSphere =
+            AppendCookedMeshToScene(out_scene, BuildMultiLodSphereCooked(), 2u);
+
+        if (!lodSphere.has_value())
+        {
+            return false;
+        }
+
+        const std::array<math::Float3, 4> positions
+        {
+            math::Float3{ -1.25f, 0.90f, -5.0f },
+            math::Float3{ 1.55f, 1.05f, -7.8f },
+            math::Float3{ -2.45f, -1.75f, -13.5f },
+            math::Float3{ 4.30f, -3.10f, -25.0f },
+        };
+        out_scene.MaterialTable.assign(
+            positions.size(), PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false));
+
+        for (uint32_t i = 0u; i < static_cast<uint32_t>(positions.size()); ++i)
+        {
+            out_scene.Instances.push_back(
+                MakeInstance(*lodSphere, positions[i], math::Float3{ 1.0f, 1.0f, 1.0f }, i, i));
+        }
+
+        FillCameraViewParams(out_params,
+                             math::Float3{ 0.0f, 0.0f, 0.0f },
+                             math::Float3{ 0.0f, 0.0f, -10.0f },
+                             0.90f,
+                             1.0f,
+                             0.1f,
+                             k_SmokeSize);
+        out_params.MaxLodErrorPixels = 1.25f;
+        out_params.InstanceCount = static_cast<uint32_t>(out_scene.Instances.size());
+        out_params.MaxChunks = 64u;
+        out_params.MaxVisibleMeshlets = 4096u;
+        out_params.TriangleBudget = 200'000u;
+        out_params.Flags = 0u;
+        out_params.ForcedLod = 0u;
+        out_params.Pad0 = 1u;
+        return true;
+    }
+
+    int32_t RunSmokeDump(HeadlessBoot& boot,
+                         const std::filesystem::path& dump_dir,
+                         bool supports_mesh_shader)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(dump_dir, ec);
+
+        if (ec)
+        {
+            std::cerr << std::format("[FAIL] create_directories('{}'): {}\n", dump_dir.string(), ec.message());
+            return 1;
+        }
+
+        SceneData gridScene{};
+        MeshDrawViewParams gridParams{};
+        SceneData lodScene{};
+        MeshDrawViewParams lodParams{};
+
+        if (!BuildGridSmokeScene(gridScene, gridParams) || !BuildLodSmokeScene(lodScene, lodParams))
+        {
+            return 1;
+        }
+
+        SceneData mixedScene{};
+        const std::optional<PackedMeshMeta> mixed =
+            AppendCookedMeshToScene(mixedScene, BuildMixed16And32SmokeMesh(), 1u);
+
+        if (!mixed.has_value())
+        {
+            return 1;
+        }
+
+        mixedScene.MaterialTable =
+        {
+            PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false),
+            PackMaterialEntry(vy::cook::MaterialClass::StandardOpaque, false),
+        };
+        mixedScene.Instances.push_back(
+            MakeInstance(*mixed, math::Float3{ 0.0f, 0.0f, -6.2f }, math::Float3{ 1.0f, 1.0f, 1.0f }, 0u, 0u));
+
+        MeshDrawViewParams mixedParams{};
+        FillCameraViewParams(mixedParams,
+                             math::Float3{ 0.0f, 0.0f, 0.0f },
+                             math::Float3{ 0.0f, 0.0f, -6.2f },
+                             0.85f,
+                             1.0f,
+                             0.1f,
+                             k_SmokeSize);
+        mixedParams.InstanceCount = 1u;
+        mixedParams.MaxChunks = 64u;
+        mixedParams.MaxVisibleMeshlets = 4096u;
+        mixedParams.TriangleBudget = 200'000u;
+        mixedParams.Flags = k_ViewFlagForceLod;
+        mixedParams.ForcedLod = 0u;
+        mixedParams.Pad0 = 0u;
+
+        const SmokeRenderOutput mlGrid =
+            RunSmokeMeshletOrMsGraph(boot, gridScene, gridParams, SmokePath::Meshlets);
+        const SmokeRenderOutput idxGrid = RunSmokeIndexedGraph(boot, gridScene, gridParams);
+        const SmokeRenderOutput msGrid =
+            supports_mesh_shader
+                ? RunSmokeMeshletOrMsGraph(boot, gridScene, gridParams, SmokePath::MeshShaders)
+                : SmokeRenderOutput{ .Ok = true };
+        const SmokeRenderOutput mlMixed =
+            RunSmokeMeshletOrMsGraph(boot, mixedScene, mixedParams, SmokePath::Meshlets);
+        const SmokeRenderOutput mlLod =
+            RunSmokeMeshletOrMsGraph(boot, lodScene, lodParams, SmokePath::Meshlets);
+
+        if (!mlGrid.Ok || !idxGrid.Ok || !msGrid.Ok || !mlMixed.Ok || !mlLod.Ok)
+        {
+            std::cerr << "[FAIL] Smoke dump render pass failed\n";
+            return 1;
+        }
+
+        bool wrote = true;
+        wrote = wrote && WriteBinaryFile(dump_dir / "lambert_meshlets.rgba", mlGrid.Lambert);
+        wrote = wrote && WriteBinaryFile(dump_dir / "normals_meshlets.rgba", mlGrid.Normal);
+        wrote = wrote && WriteBinaryFile(dump_dir / "meshlet_ids.rgba", mlMixed.Debug);
+        wrote = wrote && WriteBinaryFile(dump_dir / "lod_levels.rgba", mlLod.Debug);
+        wrote = wrote && WriteBinaryFile(dump_dir / "parity_indexed.rgba", idxGrid.Lambert);
+
+        if (supports_mesh_shader)
+        {
+            wrote = wrote && WriteBinaryFile(dump_dir / "parity_meshshaders.rgba", msGrid.Lambert);
+        }
+
+        const std::string manifest = std::format(
+            "{{\n"
+            "  \"width\": {},\n"
+            "  \"height\": {},\n"
+            "  \"supports_mesh_shader\": {},\n"
+            "  \"tiles\": [\n"
+            "    {{ \"id\": \"lambert_meshlets\", \"label\": \"Lambert (Meshlets)\", \"file\": \"lambert_meshlets.rgba\" }},\n"
+            "    {{ \"id\": \"normals_meshlets\", \"label\": \"World Normals (GBuffer)\", \"file\": \"normals_meshlets.rgba\" }},\n"
+            "    {{ \"id\": \"meshlet_ids\", \"label\": \"Meshlet IDs (16/32b)\", \"file\": \"meshlet_ids.rgba\" }},\n"
+            "    {{ \"id\": \"lod_levels\", \"label\": \"LOD Color (Near->Far)\", \"file\": \"lod_levels.rgba\" }},\n"
+            "    {{ \"id\": \"parity_indexed\", \"label\": \"Path: Indexed (Lambert)\", \"file\": \"parity_indexed.rgba\" }},\n"
+            "    {{ \"id\": \"parity_meshshaders\", \"label\": \"Path: MeshShaders\", \"file\": \"{}\" }}\n"
+            "  ]\n"
+            "}}\n",
+            k_SmokeSize,
+            k_SmokeSize,
+            supports_mesh_shader ? "true" : "false",
+            supports_mesh_shader ? "parity_meshshaders.rgba" : "");
+
+        std::ofstream manifestFile(dump_dir / "manifest.json", std::ios::trunc);
+        manifestFile << manifest;
+        wrote = wrote && manifestFile.good();
+
+        if (!wrote)
+        {
+            return 1;
+        }
+
+        std::cout << std::format("[Smoke] Wrote {}x{} smoke tiles to '{}'\n",
+                                 k_SmokeSize,
+                                 k_SmokeSize,
+                                 dump_dir.string());
+        return 0;
     }
 
     std::vector<bootstrap::Need> TestNeeds()

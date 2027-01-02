@@ -7,7 +7,8 @@ lodestone_add_shader_cook(meshlet_draw_test_shaders
     MODULES
         "${PROJECT_SOURCE_DIR}/assets/shaders/compute/MeshDraw/MeshDrawCommon.slang"
         "${PROJECT_SOURCE_DIR}/assets/shaders/compute/MeshDraw/MeshDrawKernels.slang"
-        "${PROJECT_SOURCE_DIR}/assets/shaders/compute/MeshDraw/MeshDrawRaster.slang")
+        "${PROJECT_SOURCE_DIR}/assets/shaders/compute/MeshDraw/MeshDrawRaster.slang"
+        "${PROJECT_SOURCE_DIR}/assets/shaders/compute/MeshDraw/MeshDrawSmoke.slang")
 set_target_properties(meshlet_draw_test_shaders PROPERTIES FOLDER "Tests/Integration Tests")
 
 ADD_INTEGRATION_TEST(MeshletDrawTest
