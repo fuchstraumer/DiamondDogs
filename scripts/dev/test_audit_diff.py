@@ -163,6 +163,49 @@ class AuditDiffTests(unittest.TestCase):
         )
         self.assertIn("DD-HAND-ENUM-LADDER", {f.rule_id for f in enum_findings})
 
+    def test_cc_kind_contracts_ignore_comments_and_strings(self) -> None:
+        comment_only_kind_hdr = (
+            "#pragma once\n"
+            "#ifndef DD_COMMENT_KIND_HPP\n"
+            "#define DD_COMMENT_KIND_HPP\n"
+            "struct MeshCommentKind\n"
+            "{\n"
+            "    static constexpr std::array Slots { cc::Slot{} };\n"
+            "    static constexpr std::array Outputs { cc::Output{} };\n"
+            "    // StoreUse::Disk is not actually set here.\n"
+            "    /* ParamsSchema RamBytes() */\n"
+            "    static constexpr const char* k_Note = \"StoreUse::Disk ParamsSchema RamBytes()\";\n"
+            "    static Task Run();\n"
+            "};\n"
+            "#endif // !DD_COMMENT_KIND_HPP\n"
+        )
+        hdr_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/include/verity/cook/MeshCommentKind.hpp",
+            comment_only_kind_hdr,
+            changed_lines=None,
+            check_guard=True,
+        )
+        hdr_rules = {f.rule_id for f in hdr_findings}
+        self.assertIn("DD-CC-DISK-CACHE", hdr_rules)
+        self.assertIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
+        self.assertIn("DD-CC-RAM-BYTES", hdr_rules)
+
+        comment_only_run_cpp = (
+            "Task MeshCommentKind::Run(const Params&, cc::Inputs, cc::Context&)\n"
+            "{\n"
+            "    // TODO: offload to Workers() or RunTool() later.\n"
+            + ("    int step = 0;\n" * 40)
+            + "    co_return cc::KindResult{};\n"
+            "}\n"
+        )
+        run_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/src/MeshCommentKind.cpp",
+            comment_only_run_cpp,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertIn("DD-CC-WORKER-OFFLOAD", {f.rule_id for f in run_findings})
+
     def test_ir_clone_clustering_detects_renamed_clones_and_skips_stl(self) -> None:
         sample_body = (
             "  %1 = load i32, ptr %a\n"

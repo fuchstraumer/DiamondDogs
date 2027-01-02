@@ -385,7 +385,7 @@ def check_cc_kind_contracts(
         return []
 
     findings: list[Finding] = []
-    lines = text.splitlines()
+    lines = [code_part for code_part, _ in split_code_and_comment(text)]
 
     # 1. Header check: struct FooKind { ... static constexpr std::array Slots ... Outputs ... }
     if pathlib.Path(rel_path).suffix.lower() in HEADER_EXTENSIONS:
