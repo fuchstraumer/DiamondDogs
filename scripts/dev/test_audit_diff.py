@@ -237,6 +237,51 @@ class AuditDiffTests(unittest.TestCase):
         )
         self.assertEqual(tool_findings, [])
 
+    def test_digit_separator_and_raw_strings(self) -> None:
+        digit_sep_code = "int n = 65'536; std::mutex lock;\n"
+        findings = audit_diff.audit_file_text(
+            "modules/World/src/DigitSep.cpp",
+            digit_sep_code,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertIn("DD-LOCK-APPROVAL", {f.rule_id for f in findings})
+
+        raw_str_line = (
+            'const char* k_Raw = R"delim(// not a comment std::mutex fake;)delim"; '
+            "int ok = 1; // real comment\n"
+        )
+        split = audit_diff.split_code_and_comment(raw_str_line)
+        self.assertEqual(len(split), 1)
+        code_part, comment_part = split[0]
+        self.assertIn("int ok = 1;", code_part)
+        self.assertNotIn("std::mutex", code_part)
+        self.assertEqual(comment_part, "// real comment")
+        raw_findings = audit_diff.audit_file_text(
+            "modules/World/src/RawStr.cpp",
+            raw_str_line,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertEqual(raw_findings, [])
+
+        multiline_raw = (
+            'const char* k_Multi = R"tag(\n'
+            "// not a comment\n"
+            "std::mutex fake;\n"
+            ')tag"; std::mutex real;\n'
+        )
+        multi_findings = audit_diff.audit_file_text(
+            "modules/World/src/MultiRaw.cpp",
+            multiline_raw,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertEqual(
+            [(f.rule_id, f.line) for f in multi_findings],
+            [("DD-LOCK-APPROVAL", 4)],
+        )
+
     def test_diff_hunk_filtering_ignores_untouched_legacy_lines(self) -> None:
         text = "int m_legacy = 0;\nint clean = 1;\n"
         findings = audit_diff.audit_file_text(

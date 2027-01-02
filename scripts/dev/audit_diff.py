@@ -249,6 +249,8 @@ def split_code_and_comment(text: str) -> list[tuple[str, str]]:
     """Splits a C++ file into (code_only, comment_only) per line, stripping string literals from code."""
     results: list[tuple[str, str]] = []
     in_block_comment = False
+    in_raw_string = False
+    raw_end = ""
 
     for raw_line in text.splitlines():
         code_chars: list[str] = []
@@ -272,6 +274,17 @@ def split_code_and_comment(text: str) -> list[tuple[str, str]]:
                 i += 1
                 continue
 
+            if in_raw_string:
+                if raw_line.startswith(raw_end, i):
+                    code_chars.append(" " * len(raw_end))
+                    i += len(raw_end)
+                    in_raw_string = False
+                    raw_end = ""
+                    continue
+                code_chars.append(" ")
+                i += 1
+                continue
+
             if in_string:
                 if ch == "\\" and i + 1 < n:
                     code_chars.append("  ")
@@ -291,6 +304,36 @@ def split_code_and_comment(text: str) -> list[tuple[str, str]]:
                 in_block_comment = True
                 comment_chars.append("/*")
                 i += 2
+                continue
+
+            if ch == "R" and nxt == '"':
+                prefix_ok = (
+                    i == 0
+                    or not (raw_line[i - 1].isalnum() or raw_line[i - 1] == "_")
+                    or (
+                        raw_line[i - 1] in ("u", "U", "L")
+                        and (i == 1 or not (raw_line[i - 2].isalnum() or raw_line[i - 2] == "_"))
+                    )
+                    or (
+                        i >= 2
+                        and raw_line[i - 2 : i] == "u8"
+                        and (i == 2 or not (raw_line[i - 3].isalnum() or raw_line[i - 3] == "_"))
+                    )
+                )
+                if prefix_ok:
+                    open_paren = raw_line.find("(", i + 2)
+                    if open_paren != -1:
+                        delim = raw_line[i + 2 : open_paren]
+                        if len(delim) <= 16 and not any(c.isspace() or c in ("\\", ")") for c in delim):
+                            in_raw_string = True
+                            raw_end = ")" + delim + '"'
+                            code_chars.append(" " * (open_paren + 1 - i))
+                            i = open_paren + 1
+                            continue
+
+            if ch == "'" and 0 < i < n - 1 and raw_line[i - 1].isalnum() and raw_line[i + 1].isalnum():
+                code_chars.append(ch)
+                i += 1
                 continue
 
             if ch in ('"', "'"):
