@@ -22,6 +22,7 @@ set(FOUNDATION_TEST_SOURCES
 
     # Reflection tests
     reflect/test_describe.cpp
+    reflect/test_finite_check.cpp
     reflect/test_schema_hash.cpp
     reflect/test_type_info.cpp
     reflect/test_value_access.cpp

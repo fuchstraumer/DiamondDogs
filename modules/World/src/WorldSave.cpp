@@ -1,11 +1,11 @@
 #include "world/WorldSave.hpp"
 #include "io/TextFile.hpp"
 #include "math/MathDouble.hpp"
+#include "reflect/FiniteCheck.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/WorldTypes.hpp"
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -48,26 +48,9 @@ namespace
         return true;
     }
 
-    bool IsFinitePose(const world::CameraPose& pose) noexcept
-    {
-        if (!std::isfinite(pose.Position.x) ||
-            !std::isfinite(pose.Position.y) ||
-            !std::isfinite(pose.Position.z))
-        {
-            return false;
-        }
-
-        return std::isfinite(pose.YawDeg) && std::isfinite(pose.PitchDeg);
-    }
-
     bool IsValidSaveState(const world::WorldSaveState& state) noexcept
     {
-        if (!IsFinitePose(state.Pose))
-        {
-            return false;
-        }
-
-        return std::isfinite(state.TimeOfDayHours) &&
+        return foundation::reflect::AllFinite(state) &&
                state.TimeOfDayHours >= 0.0f &&
                state.TimeOfDayHours <= 24.0f;
     }

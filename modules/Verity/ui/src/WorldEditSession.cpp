@@ -1,5 +1,6 @@
 #include "verity/ui/WorldEditSession.hpp"
 #include "math/MathDouble.hpp"
+#include "reflect/FiniteCheck.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
@@ -14,7 +15,6 @@
 #include "world/WorldTypes.hpp"
 #include <array>
 #include <charconv>
-#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -27,11 +27,6 @@ namespace vy::ui
 namespace
 {
 constexpr std::string_view k_WorldPlacedItemType{ "world.PlacedItem" };
-
-bool IsFiniteDouble3(const math::Double3& value) noexcept
-{
-    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-}
 
 void AppendJsonDouble(std::string& out, double value)
 {
@@ -77,7 +72,7 @@ void AppendFloat4Json(std::string& out, const std::array<float, 4>& value)
 
 std::optional<std::string> MakeDouble3Json(const math::Double3& value)
 {
-    if (!IsFiniteDouble3(value))
+    if (!foundation::reflect::AllFinite(value))
     {
         return std::nullopt;
     }
@@ -302,7 +297,7 @@ void WorldEditSession::UpdateTransformPreview(const AssetId& item_id,
                                               const math::Double3& position,
                                               const std::array<float, 4>& rotation)
 {
-    if (!item_id.IsValid() || !IsFiniteDouble3(position))
+    if (!item_id.IsValid() || !foundation::reflect::AllFinite(position))
     {
         return;
     }

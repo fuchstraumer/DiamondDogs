@@ -10,7 +10,7 @@
 #include "io/TextFile.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
-#include "reflect/SchemaHash.hpp"
+#include "reflect/FiniteCheck.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
@@ -21,9 +21,7 @@
 #include "verity/VerityResult.hpp"
 #include "world/WorldTypes.hpp"
 #include <algorithm>
-#include <array>
 #include <charconv>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -57,16 +55,12 @@ namespace
         });
     }
 
-    bool IsFiniteDouble3(const math::Double3& value) noexcept
-    {
-        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-    }
-
     bool IsPositiveFiniteFloat3(const math::Float3& value) noexcept
     {
-        return std::isfinite(value.x) && value.x > 0.0f &&
-               std::isfinite(value.y) && value.y > 0.0f &&
-               std::isfinite(value.z) && value.z > 0.0f;
+        return foundation::reflect::AllFinite(value) &&
+               value.x > 0.0f &&
+               value.y > 0.0f &&
+               value.z > 0.0f;
     }
 
     void ValidateWorldFrameHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
@@ -78,7 +72,7 @@ namespace
 
         const world::Frame& frame = *static_cast<const world::Frame*>(value);
 
-        if (!IsFiniteDouble3(frame.OriginFromRoot))
+        if (!foundation::reflect::AllFinite(frame.OriginFromRoot))
         {
             AddError(diagnostics, VerityCode::NonFiniteNumber, "OriginFromRoot",
                      "Frame OriginFromRoot must contain finite coordinates.");
@@ -92,7 +86,7 @@ namespace
 
         if (const auto* plane = std::get_if<world::FlatPlaneFrame>(&frame.Shape))
         {
-            if (!std::isfinite(plane->ExtentMeters) || plane->ExtentMeters <= 0.0)
+            if (!foundation::reflect::AllFinite(plane->ExtentMeters) || plane->ExtentMeters <= 0.0)
             {
                 AddError(diagnostics, VerityCode::FieldOutOfRange, "Shape.ExtentMeters",
                          "FlatPlaneFrame ExtentMeters must be finite and positive.");
@@ -109,15 +103,15 @@ namespace
 
         const world::Level& level = *static_cast<const world::Level*>(value);
 
-        if (!IsFiniteDouble3(level.StartPose.Position) ||
-            !std::isfinite(level.StartPose.YawDeg) ||
-            !std::isfinite(level.StartPose.PitchDeg))
+        if (!foundation::reflect::AllFinite(level.StartPose))
         {
             AddError(diagnostics, VerityCode::NonFiniteNumber, "StartPose",
                      "Level StartPose must contain finite values.");
         }
 
-        if (!std::isfinite(level.TimeOfDayHours) || level.TimeOfDayHours < 0.0f || level.TimeOfDayHours > 24.0f)
+        if (!foundation::reflect::AllFinite(level.TimeOfDayHours) ||
+            level.TimeOfDayHours < 0.0f ||
+            level.TimeOfDayHours > 24.0f)
         {
             AddError(diagnostics, VerityCode::FieldOutOfRange, "TimeOfDayHours",
                      "Level TimeOfDayHours must be in [0, 24].");
@@ -133,7 +127,7 @@ namespace
 
         const world::PlacedItem& item = *static_cast<const world::PlacedItem*>(value);
 
-        if (!IsFiniteDouble3(item.Position))
+        if (!foundation::reflect::AllFinite(item.Position))
         {
             AddError(diagnostics, VerityCode::NonFiniteNumber, "Position",
                      "PlacedItem Position must contain finite coordinates.");
@@ -165,15 +159,15 @@ namespace
                          "PlaceholderBoxPayload Scale must be positive.");
             }
 
-            const std::array<float, 3> colorComponents{ box->Color.x, box->Color.y, box->Color.z };
-            for (const float channel : colorComponents)
+            const bool colorInRange = foundation::reflect::AllFinite(box->Color) &&
+                                      box->Color.x >= 0.0f && box->Color.x <= 1.0f &&
+                                      box->Color.y >= 0.0f && box->Color.y <= 1.0f &&
+                                      box->Color.z >= 0.0f && box->Color.z <= 1.0f;
+
+            if (!colorInRange)
             {
-                if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
-                {
-                    AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Color",
-                             "PlaceholderBoxPayload Color components must be in [0, 1].");
-                    break;
-                }
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Color",
+                         "PlaceholderBoxPayload Color components must be in [0, 1].");
             }
         }
         else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&item.Payload))
