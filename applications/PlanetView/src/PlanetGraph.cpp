@@ -53,40 +53,6 @@ namespace planet_view
         constexpr float k_MaxLogLum = 4.0f;
         constexpr float k_AutoExposureSpeed = 1.5f;
 
-        [[nodiscard]] std::string_view TonemapperTypeName(color::TonemapperKind kind) noexcept
-        {
-            switch (kind)
-            {
-            case color::TonemapperKind::Passthrough:
-                return "Passthrough";
-            case color::TonemapperKind::FalseColorEv:
-                return "FalseColorEv";
-            case color::TonemapperKind::KhronosNeutral:
-                return "KhronosNeutral";
-            case color::TonemapperKind::AgX:
-                return "AgX";
-            case color::TonemapperKind::AgXPunchy:
-                return "AgXPunchy";
-            default:
-                return "";
-            }
-        }
-
-        [[nodiscard]] std::string_view EncodingCaseName(color::DisplayEncoding encoding) noexcept
-        {
-            switch (encoding)
-            {
-            case color::DisplayEncoding::SrgbNonlinear:
-                return "SrgbNonlinear";
-            case color::DisplayEncoding::ScRgbLinear:
-                return "ScRgbLinear";
-            case color::DisplayEncoding::Hdr10Pq:
-                return "Hdr10Pq";
-            default:
-                return "";
-            }
-        }
-
         [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateBuffer(ResourceContext& resource_context,
                                                                          std::span<const std::byte> bytes,
                                                                          ResourceDomain domain,
@@ -153,8 +119,8 @@ namespace planet_view
             {
                 namespace entryPoint = host::ColorComposite::ColorCompositeFS;
                 pass.Shaders("ColorComposite", "ColorCompositeVS", "ColorCompositeFS");
-                pass.Pin("TONEMAPPER", loom::AxisValue::Interface(TonemapperTypeName(tonemapper)));
-                pass.Pin("ENCODE", loom::AxisValue::EnumCase(EncodingCaseName(encoding)));
+                pass.Pin("TONEMAPPER", loom::AxisValue::Interface(color::ToString(tonemapper)));
+                pass.Pin("ENCODE", loom::AxisValue::EnumCase(color::ToString(encoding)));
                 pass.Bind(entryPoint::SceneTarget, ocean::OceanTemporalGraph::HdrResolvedKey());
                 pass.Bind(entryPoint::UiTarget, k_UiPlaceholder);
                 pass.Bind(entryPoint::BloomTarget, k_BloomPlaceholder);

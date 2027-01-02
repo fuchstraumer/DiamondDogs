@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace color
 {
@@ -84,6 +85,12 @@ namespace color
 
     /** @brief Combines the capabilities of the display, the chosen surface and the overrides. */
     [[nodiscard]] DisplayTarget ResolveDisplayTarget(const DisplayColorCapabilities& capabilities, const SurfaceChoice& surface, const DisplayOverrides& overrides) noexcept;
+
+    /** @brief Returns the shader variant enum case name for `encoding`, or an empty view for Invalid. */
+    [[nodiscard]] std::string_view ToString(DisplayEncoding encoding) noexcept;
+
+    /** @brief Returns the shader variant type name for `kind`, or an empty view for Invalid. */
+    [[nodiscard]] std::string_view ToString(TonemapperKind kind) noexcept;
 
     /** @brief Returns the peak divided by the paper white: how far above SDR white the display goes. */
     [[nodiscard]] double HeadroomOf(const DisplayTarget& target) noexcept;

@@ -68,7 +68,6 @@ namespace
         uint32_t FirstInstance{ 0u };
     };
 
-    [[nodiscard]] std::string_view EncodingName(color::DisplayEncoding encoding) noexcept;
     [[nodiscard]] loom::ImageDeclaration ScreenImage(loom::ResourceKey<loom::Image> key,
                                                      lodestone::TextureFormat format);
     [[nodiscard]] loom::BufferDeclaration UploadBuffer(loom::ResourceKey<loom::Buffer> key, int64_t byte_size);
@@ -149,7 +148,7 @@ void DeclareSvarogGraph(loom::GraphBuilder& graph,
         pass.After(k_WorldDrawn);
         pass.Shaders("ColorComposite", "ColorCompositeVS", "ColorCompositeFS");
         pass.Pin("TONEMAPPER", loom::AxisValue::Interface("Passthrough"));
-        pass.Pin("ENCODE", loom::AxisValue::EnumCase(EncodingName(encoding)));
+        pass.Pin("ENCODE", loom::AxisValue::EnumCase(color::ToString(encoding)));
         pass.Bind(composite::SceneTarget, k_Scene);
         pass.Bind(composite::UiTarget, k_Ui);
         pass.Bind(composite::BloomTarget, k_Bloom);
@@ -243,19 +242,6 @@ void DestroySceneResources(ResourceContext& resources, const SceneResources& sce
 
 namespace
 {
-    std::string_view EncodingName(color::DisplayEncoding encoding) noexcept
-    {
-        switch (encoding)
-        {
-        case color::DisplayEncoding::ScRgbLinear:
-            return "ScRgbLinear";
-        case color::DisplayEncoding::Hdr10Pq:
-            return "Hdr10Pq";
-        default:
-            return "SrgbNonlinear";
-        }
-    }
-
     loom::ImageDeclaration ScreenImage(loom::ResourceKey<loom::Image> key, lodestone::TextureFormat format)
     {
         return loom::ImageDeclaration

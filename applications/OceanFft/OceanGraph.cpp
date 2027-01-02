@@ -97,8 +97,6 @@ namespace ocean_loom
         constexpr int32_t k_PatchGridQuads = 64;
 
         [[nodiscard]] CascadeParameters MakeCascadeParameters() noexcept;
-        [[nodiscard]] std::string_view TonemapperTypeName(color::TonemapperKind kind) noexcept;
-        [[nodiscard]] std::string_view EncodingCaseName(color::DisplayEncoding encoding) noexcept;
         [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateUniform(ResourceContext& rsrc_context,
                                                                           std::span<const std::byte> data_bytes,
                                                                           size_t size,
@@ -741,8 +739,8 @@ namespace ocean_loom
                         : ManualExposureEv;
 
                 pass.Shaders("ColorComposite", "ColorCompositeVS", "ColorCompositeFS");
-                pass.Pin("TONEMAPPER", loom::AxisValue::Interface(TonemapperTypeName(tonemapper)));
-                pass.Pin("ENCODE", loom::AxisValue::EnumCase(EncodingCaseName(encoding)));
+                pass.Pin("TONEMAPPER", loom::AxisValue::Interface(color::ToString(tonemapper)));
+                pass.Pin("ENCODE", loom::AxisValue::EnumCase(color::ToString(encoding)));
                 pass.Bind(entryPoint::SceneTarget, sceneKey);
                 pass.Bind(entryPoint::UiTarget, k_UiImage);
                 pass.Bind(entryPoint::BloomTarget, BloomPlaceholder);
@@ -794,40 +792,6 @@ namespace ocean_loom
             const ocean::CascadeParameters legacyParams = ocean::MakeCascadeParameters(static_cast<uint32_t>(k_IfftSize));
             std::memcpy(&cascadeParams, &legacyParams, sizeof(CascadeParameters));
             return cascadeParams;
-        }
-
-        std::string_view TonemapperTypeName(color::TonemapperKind kind) noexcept
-        {
-            switch (kind)
-            {
-            case color::TonemapperKind::Passthrough:
-                return "Passthrough";
-            case color::TonemapperKind::FalseColorEv:
-                return "FalseColorEv";
-            case color::TonemapperKind::KhronosNeutral:
-                return "KhronosNeutral";
-            case color::TonemapperKind::AgX:
-                return "AgX";
-            case color::TonemapperKind::AgXPunchy:
-                return "AgXPunchy";
-            default:
-                return "";
-            }
-        }
-
-        std::string_view EncodingCaseName(color::DisplayEncoding encoding) noexcept
-        {
-            switch (encoding)
-            {
-            case color::DisplayEncoding::SrgbNonlinear:
-                return "SrgbNonlinear";
-            case color::DisplayEncoding::ScRgbLinear:
-                return "ScRgbLinear";
-            case color::DisplayEncoding::Hdr10Pq:
-                return "Hdr10Pq";
-            default:
-                return "";
-            }
         }
 
         BufferDeclaration HostWrittenBuffer(ResourceKey<Buffer> key, size_t byte_size) noexcept

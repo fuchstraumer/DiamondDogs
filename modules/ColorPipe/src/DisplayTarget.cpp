@@ -6,6 +6,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace color
 {
@@ -77,6 +78,40 @@ namespace color
         target.Encoding = surface.Encoding;
 
         return target;
+    }
+
+    std::string_view ToString(DisplayEncoding encoding) noexcept
+    {
+        switch (encoding)
+        {
+        case DisplayEncoding::SrgbNonlinear:
+            return "SrgbNonlinear";
+        case DisplayEncoding::ScRgbLinear:
+            return "ScRgbLinear";
+        case DisplayEncoding::Hdr10Pq:
+            return "Hdr10Pq";
+        default:
+            return "";
+        }
+    }
+
+    std::string_view ToString(TonemapperKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case TonemapperKind::Passthrough:
+            return "Passthrough";
+        case TonemapperKind::FalseColorEv:
+            return "FalseColorEv";
+        case TonemapperKind::KhronosNeutral:
+            return "KhronosNeutral";
+        case TonemapperKind::AgX:
+            return "AgX";
+        case TonemapperKind::AgXPunchy:
+            return "AgXPunchy";
+        default:
+            return "";
+        }
     }
 
     double HeadroomOf(const DisplayTarget& target) noexcept
