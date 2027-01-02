@@ -89,8 +89,6 @@ namespace
                             size_t source_slots,
                             HostRunState& io_host,
                             std::vector<float>& io_records);
-
-    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
 }
     bool CreateSimResources(ResourceContext& resources,
                             loom::Graph& graph,
@@ -1438,7 +1436,7 @@ namespace
                     continue;
                 }
 
-                const double env = MantleEnvelopeHost(spec, timeMidMy);
+                const double env = SourceEnvelope(spec, timeMidMy);
 
                 if (env <= 0.0)
                 {
@@ -2018,13 +2016,6 @@ namespace
             ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
             std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
         WriteUpload(bufs.MantleSources, io_records);
-    }
-
-    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
-    {
-        const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-        const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-        return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
     }
 
     bool TickSolverGroup(void* user_data, loom::PassGroupKey group)
