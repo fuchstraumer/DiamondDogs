@@ -4,7 +4,7 @@ import LodestoneAttributes;
 // Loom step 6 on the GPU (images, samplers, history rings, run policies), and the shaders of loom_tests' step 6 runtime
 // tests. Every value is a small integer, in float or uint, so the comparison with the CPU is exact.
 //
-//  - PaintCS writes Painted, a storage image (General). SampleCS samples it in the next level (ShaderReadOnly), so
+//  - PaintCS writes Painted, a storage image (General). SampleCS samples it in the next level (ReadOnly), so
 //    Loom must change its layout between them. SampleCS also samples Lut, an imported image, with a point sampler at
 //    texel centers, and covers Lut's extent, which Loom learns only when Lut is supplied.
 //  - AccumulateCS adds 1 to last frame's count, through BindPrevious on a history buffer. AccumulateImageCS does the

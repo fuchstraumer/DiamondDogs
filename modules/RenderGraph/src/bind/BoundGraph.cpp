@@ -103,6 +103,11 @@ namespace
 
 }
 
+bool IsStoredValue(const BindingSlot& slot) noexcept
+{
+    return slot.Form == lodestone::PlacementKind::Pointer || slot.Form == lodestone::PlacementKind::Handle;
+}
+
 std::optional<BoundGraph> Bind(FrozenGraph& frozen, const ResolvedGraph& resolved, DiagnosticSink& sink)
 {
     using namespace bind;

@@ -5,8 +5,11 @@
 #include <vulkan/vulkan_core.h>
 #include <cstdint>
 
-// AddressBlocks.cpp: the graph's mapped buffer of address blocks (the README, "Device addresses"). Passes with
-// compatible blocks share a slice (runtime/AddressSlices.hpp).
+struct GraphicsResource;
+
+// AddressBlocks.cpp: the graph's mapped buffer of address blocks, which store device addresses and descriptor handles (the
+// README, "Device addresses" and "Descriptor handles"). Passes with compatible blocks share a slice
+// (runtime/AddressSlices.hpp).
 namespace loom
 {
 
@@ -22,8 +25,9 @@ void CreateAddressBlocks(GraphImpl& graph, int32_t frame_slots);
 // The descriptor of an AddressBlock slot in one set instance
 [[nodiscard]] VkDescriptorBufferInfo AddressBlockInfo(const GraphImpl& graph, int32_t slot_index, int32_t instance);
 
-// Writes a buffer's device address where a Pointer slot stores it
-void WriteAddress(GraphImpl& graph, int32_t slot_index, int32_t instance, uint64_t address);
+// Writes the value that the shader reads for `object` where a Pointer or a Handle slot stores it: a device address, or a
+// descriptor handle
+void WriteStoredValue(GraphImpl& graph, int32_t slot_index, int32_t instance, const GraphicsResource& object);
 
 }
 

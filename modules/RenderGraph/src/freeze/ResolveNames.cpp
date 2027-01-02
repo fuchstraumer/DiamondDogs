@@ -268,6 +268,62 @@ namespace loom::freeze
         }
     }
 
+    namespace
+    {
+        // The app stores the handle before Tick, and Tick can give these images another object: a ring turns each
+        // frame, and an OfTarget image follows a resize. The stored handle would then name the wrong object.
+        bool TickReplacesObject(const FrozenGraph& graph, ResourceIndex image)
+        {
+            const FrozenResource& resource = graph.Resources[image.Value];
+
+            if (resource.Origin != ResourceOrigin::Declared)
+            {
+                return false;
+            }
+
+            const ImageDeclaration& declaration = graph.Images[resource.DeclarationIndex].Declaration;
+            return declaration.HistoryDepth > 0 || declaration.Extent.Kind == ExtentSource::Kind::Target;
+        }
+
+        // ReadsByHandle: whole images (LM118), each with one object (LM128)
+        std::vector<FrozenUse> ResolveHandleReads(FreezeContext& context, const PassRecord& pass)
+        {
+            std::vector<FrozenUse> frozen;
+            frozen.reserve(pass.Uses.size());
+
+            for (const UseRecord& use : pass.Uses)
+            {
+                const ResourceIndex image = ResolveWholeImage(context, use.Resource, use.Where);
+
+                if (!image.IsValid())
+                {
+                    continue;
+                }
+
+                if (TickReplacesObject(context.Graph, image))
+                {
+                    Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM128, use.Where);
+                    diag.Pass = pass.Key;
+                    diag.Resource = use.Resource;
+                    context.Sink.Report(diag);
+                    continue;
+                }
+
+                frozen.push_back(FrozenUse
+                {
+                    .Kind = use.Kind,
+                    .Target = use.Target,
+                    .Resource = image,
+                    .Access = use.Access,
+                    .AsImage = use.AsImage,
+                    .Where = use.Where,
+                });
+            }
+
+            return frozen;
+        }
+    }
+
     void ResolveShaderStatements(FreezeContext& context, const PassRecord& pass, FrozenPass& frozen)
     {
         if (pass.Shaders.size() != 1)
@@ -281,6 +337,7 @@ namespace loom::freeze
         }
 
         frozen.Binds = ResolveBinds(context, pass.Key, pass.Binds);
+        frozen.Uses = ResolveHandleReads(context, pass);
         frozen.Params = pass.Params;
     }
 

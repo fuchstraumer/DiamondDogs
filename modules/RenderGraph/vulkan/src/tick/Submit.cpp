@@ -177,6 +177,18 @@ void DropSubmittedWaits(GraphImpl& graph)
         return pending;
     };
 
+    const bool lanes = graph.ComputeQueue.IsValid();
+
+    for (UploadWait& upload : graph.UploadWaits)
+    {
+        for (size_t lane = 0u; lane < k_QueueLaneCount; ++lane)
+        {
+            // the test that GatherWaits made
+            const bool submitted = !lanes || graph.Plan.FirstSegments[lane] >= 0;
+            upload.Pending[lane] = upload.Pending[lane] && !submitted;
+        }
+    }
+
     for (const SubmittedWait& submitted : graph.SubmittedWaits)
     {
         RowRuntime& row = graph.Rows[submitted.Row];
@@ -382,6 +394,17 @@ namespace
             if (graphics && target.Acquired.has_value() && target.Acquired->Acquired.IsValid())
             {
                 waits.push_back(rhi::SemaphoreSubmitInfo{ target.Acquired->Acquired, rhi::PipelineStage::AllCommands });
+            }
+        }
+
+        // a lane with no segment submits nothing, so its wait stays for a later frame
+        const bool submits = !lane.has_value() || graph.Plan.FirstSegments[LaneIndex(waitLane)] >= 0;
+
+        for (const UploadWait& upload : graph.UploadWaits)
+        {
+            if (submits && upload.Pending[LaneIndex(waitLane)])
+            {
+                AddWait(waits, upload.Wait);
             }
         }
 

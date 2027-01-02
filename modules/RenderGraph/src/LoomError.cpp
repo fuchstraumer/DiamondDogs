@@ -77,6 +77,8 @@ namespace loom
                               "A CpuAccess::Upload buffer has a HistoryDepth above 0 or a NoHistoryAction. The CPU writes it with Graph::Write, and it keeps its contents, so it has no history." },
             CatalogEntry{ LM127, "LM127", k_Error,
                               "An anchor is exposed between two passes of one parallel scope, which have no order. Expose it before the scope or after it." },
+            CatalogEntry{ LM128, "LM128", k_Error,
+                               "ReadsByHandle names an image that Tick can give another object: a history ring turns each frame, and an OfTarget image follows a resize. The handle that the app stored before Tick would then name the old object. Bind the image by name." },
 
             CatalogEntry{ LM201, "LM201", k_Error,
                               "Unknown module or entry point." },
@@ -118,11 +120,11 @@ namespace loom
             CatalogEntry{ LM312, "LM312", k_Error,
                                "BindArray names a binding that is not a texture array of the same element count, or Bind names an array binding (use BindArray)." },
             CatalogEntry{ LM313, "LM313", k_Error,
-                               "A uniform block has buffer device addresses and plain data. Loom fills the block, and it has no value for the data: move the data to Params or to a group with no buffers." },
+                               "A uniform block has device addresses or descriptor handles, and plain data. Loom fills the block, and it has no value for the data: move the data to Params or to a group with no resources." },
             CatalogEntry{ LM314, "LM314", k_Error,
-                               "A buffer that is an entry point parameter has its device address in the push constants, which Loom does not fill yet. Move the buffer to module scope or to a binding group." },
+                               "A resource that is an entry point parameter has its device address or its descriptor handle in the push constants, which Loom does not fill yet. Move it to module scope or to a binding group." },
             CatalogEntry{ LM315, "LM315", k_Error,
-                               "A Bind names a uniform block of buffer device addresses. Loom fills that block: bind each buffer in it by its own name." },
+                               "A Bind names a uniform block of device addresses or descriptor handles. Loom fills that block: bind each resource in it by its own name." },
 
             CatalogEntry{ LM401, "LM401", k_Error,
                                "A binding needs a byte size, an extent or a layer count that the resource does not have." },
@@ -156,6 +158,8 @@ namespace loom
                                "A vertex shader has a vertex input, and Loom has no vertex format for it." },
             CatalogEntry{ LM604, "LM604", k_Error,
                                "A pass reads an image that it also writes as a target." },
+            CatalogEntry{ LM605, "LM605", k_Error,
+                               "A pass uses an image through a descriptor handle, and the descriptor table has no descriptor for that use. The table states ReadOnly for a sampled image and General for a storage image. Two uses of the image in one pass or in one level need another layout, or its format has depth and stencil. Order the two passes, or bind the image." },
 
             CatalogEntry{ LM701, "LM701", k_Error,
                                "A supplied future does not match its ImportDeclaration." },
@@ -177,6 +181,8 @@ namespace loom
                                "The ResourceContext did not register the graph's timeline, so a plain DestroyResource does not wait for this graph. Give the destroy the graph's LastSubmit()." },
             CatalogEntry{ LM710, "LM710", k_Error,
                                "RealizeInputs::SoleQueue puts the whole graph on a compute queue, and this pass or frame target needs a graphics queue: a Draw pass, a render target, a vertex or index buffer use, or a frame target." },
+            CatalogEntry{ LM711, "LM711", k_Error,
+                               "A shader reads the descriptor table, and the ResourceContext has none: the device lacks a feature in rhi::bindless::k_RequiredFeatures, or the context was made without DescriptorTableEnabled. Use the spirv profile on this device." },
         };
 
         consteval bool CatalogIsSorted()

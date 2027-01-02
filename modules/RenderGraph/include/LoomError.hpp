@@ -60,6 +60,7 @@ namespace loom
         LM125 = 125, // A key made with FromName has a name that is not Module.Name
         LM126 = 126, // A CpuAccess::Upload buffer has history or a NoHistoryAction
         LM127 = 127, // An anchor is exposed between two passes of one parallel scope
+        LM128 = 128, // ReadsByHandle names an image that Tick can give another object (a history ring, an OfTarget image)
 
         // Resolve
         LM201 = 201, // Unknown module or entry point
@@ -83,9 +84,9 @@ namespace loom
         LM310 = 310, // A binding's tag string has a tag name Loom does not know (a warning)
         LM311 = 311, // A binding's tag string repeats a tag, or gives a bad value
         LM312 = 312, // BindArray and the binding's array count differ, or a Bind names an array binding
-        LM313 = 313, // A uniform block has buffer device addresses and plain data
-        LM314 = 314, // A buffer device address is in the push constants
-        LM315 = 315, // A Bind names a block of buffer device addresses
+        LM313 = 313, // A uniform block has device addresses or descriptor handles, and plain data
+        LM314 = 314, // A device address or a descriptor handle is in the push constants
+        LM315 = 315, // A Bind names a block of device addresses or descriptor handles
 
         // Size
         LM401 = 401, // A binding needs a byte size that the resource does not have
@@ -107,6 +108,7 @@ namespace loom
         LM602 = 602, // Color targets do not match the attachments
         LM603 = 603, // Vertex input semantic not found
         LM604 = 604, // A pass reads an image that it also writes as a target
+        LM605 = 605, // The descriptor table has no descriptor for a pass's use of an image through a handle
 
         // Runtime
         LM701 = 701, // A supplied future does not match its ImportDeclaration
@@ -119,6 +121,7 @@ namespace loom
         LM708 = 708, // Write names no CpuAccess::Upload buffer, or gives more bytes than the buffer has
         LM709 = 709, // Warning: the ResourceContext did not register the graph's timeline
         LM710 = 710, // RealizeInputs::SoleQueue is set, and the graph needs a graphics queue
+        LM711 = 711, // A shader reads the descriptor table, and the ResourceContext has none
     };
 
     [[nodiscard]] constexpr DiagnosticStage StageOf(DiagnosticCode code) noexcept

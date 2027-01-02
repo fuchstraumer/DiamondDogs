@@ -6,10 +6,12 @@
 #include "ShaderBundle.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestDevice.hpp"
+#include "ShaderManifestFormat.hpp"
 #include "alias/Lifetimes.hpp"
 #include "bind/BoundGraph.hpp"
 #include "bind/Helpers.hpp"
 #include "compile/ChoosePaths.hpp"
+#include "compile/Handles.hpp"
 #include "compile/Pipelines.hpp"
 #include "compile/Uses.hpp"
 #include "compile/CompiledData.hpp"
@@ -110,7 +112,11 @@ namespace loom
         }
 
         auto data = std::make_unique<CompiledData>();
-        data->CodeFormat = inputs.Bundle.Profile().CodeFormat;
+        const lodestone::manifest::Profile& profile = inputs.Bundle.Profile();
+        data->CodeFormat = profile.CodeFormat;
+        data->HeapLowering = profile.HeapLowering;
+        const bool hasTable = profile.HeapLowering != lodestone::manifest::DescriptorHeapLowering::None;
+        data->DescriptorTableSet = hasTable ? static_cast<int32_t>(profile.DescriptorHeapSet) : -1;
         data->RuntimeNames = builder.Record().RuntimeNames;
 
         // the slot sources view into the bundle: keep only the reflected access
@@ -134,6 +140,15 @@ namespace loom
         compile::GatherFrameTargets(*data);
         compile::GatherCopies(*data);
         compile::GatherUses(*data);
+
+        const int32_t errorsBefore = sink.ErrorCount();
+        compile::CheckHandles(*data, bound->Sources, sink);
+
+        if (sink.ErrorCount() != errorsBefore)
+        {
+            return std::nullopt;
+        }
+
         compile::GatherParams(*data);
         compile::ComputeSpans(*data);
         compile::MarkUnusedRows(*data);

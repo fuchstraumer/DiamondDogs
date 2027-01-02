@@ -29,7 +29,10 @@ namespace
 
     bool SamePlacement(const lsm::PlacementPayload& lhs, const lsm::PlacementPayload& rhs);
 
-    bool IsAddressInUniformBuffer(const lsm::ResolvedResource& resource);
+    // A buffer device address or a descriptor handle
+    bool IsStoredValue(const lsm::ResolvedResource& resource);
+
+    bool IsStoredInUniformBuffer(const lsm::ResolvedResource& resource);
 
     // The byte offsets of every handle and address that the module stores in the uniform buffer at `container`. An
     // entry point sees only the values that it reads, so this looks at the whole variant.
@@ -53,7 +56,7 @@ std::vector<BlockKind> ClassifyBlocks(const ResolvedPass& resolved, std::span<co
 
         const auto isStoredHere = [&block](const lsm::MergedResource& other)
         {
-            return IsAddressInUniformBuffer(other.Resource) &&
+            return IsStoredInUniformBuffer(other.Resource) &&
                    SamePlacement(other.Resource.PlacementValue(), block.PlacementValue());
         };
 
@@ -82,7 +85,7 @@ void CheckAddresses(BindContext& context, const FrozenPass& pass, const PassLayo
     for (size_t position = 0u; position < layout.Resources.size(); ++position)
     {
         const lsm::ResolvedResource& resource = layout.Resources[position].Resource;
-        const bool pushed = resource.Placement() == lodestone::PlacementKind::Pointer &&
+        const bool pushed = IsStoredValue(resource) &&
                             resource.ValueContainer() == lodestone::StoredValueContainer::PushConstants;
         const bool mixed = layout.Blocks[position] == BlockKind::Mixed;
 
@@ -152,10 +155,15 @@ namespace
         return lhs.Word0 == rhs.Word0 && lhs.Word1 == rhs.Word1;
     }
 
-    bool IsAddressInUniformBuffer(const lsm::ResolvedResource& resource)
+    bool IsStoredValue(const lsm::ResolvedResource& resource)
     {
-        return resource.Placement() == lodestone::PlacementKind::Pointer &&
-               resource.ValueContainer() == lodestone::StoredValueContainer::UniformBuffer;
+        return resource.Placement() == lodestone::PlacementKind::Pointer ||
+               resource.Placement() == lodestone::PlacementKind::Handle;
+    }
+
+    bool IsStoredInUniformBuffer(const lsm::ResolvedResource& resource)
+    {
+        return IsStoredValue(resource) && resource.ValueContainer() == lodestone::StoredValueContainer::UniformBuffer;
     }
 
     std::vector<uint32_t> StoredOffsets(const ResolvedPass& resolved, const lsm::PlacementPayload& container)

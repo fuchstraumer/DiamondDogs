@@ -297,6 +297,8 @@ namespace
         case rhi::ImageLayout::TransferSource:
             return SyncScope{ .Stages = rhi::PipelineStage::AllTransfer, .Accesses = rhi::Access::TransferRead };
         case rhi::ImageLayout::ShaderReadOnly:
+            [[fallthrough]];
+        case rhi::ImageLayout::ReadOnly:
             return SyncScope{ .Stages = rhi::PipelineStage::AllCommands, .Accesses = rhi::Access::ShaderSampledRead };
         default:
             break;

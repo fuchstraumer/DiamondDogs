@@ -8,8 +8,8 @@
 #include <string_view>
 #include <vector>
 
-// AddressBlocks.cpp: the uniform buffers that store buffer device addresses (the README, "Device addresses"), and what
-// Loom refuses in them (LM313, LM314).
+// AddressBlocks.cpp: the uniform buffers that store buffer device addresses and descriptor handles (the README, "Device
+// addresses" and "Descriptor handles"), and what Loom refuses in them (LM313, LM314).
 namespace loom
 {
     struct FrozenPass;
@@ -23,9 +23,9 @@ namespace loom
         enum class BlockKind : uint8_t
         {
             Invalid = 0,
-            Ordinary = 1,       // every binding that stores no address that the pass reads
+            Ordinary = 1,       // every binding that stores no address or handle that the pass reads
             Address = 2,        // a uniform buffer with stored values only: Loom fills it
-            Mixed = 3           // a uniform buffer with addresses and plain data (LM313)
+            Mixed = 3           // a uniform buffer with addresses or handles, and plain data (LM313)
         };
 
         // [resource] the kind of each merged resource of the pass's pipeline
@@ -35,7 +35,7 @@ namespace loom
         // True when the app cannot bind the resource, because Loom owns the buffer or refuses it
         [[nodiscard]] bool StoresAddresses(const PassLayout& layout, size_t position);
 
-        // LM313 for each mixed block, LM314 for each address in the push constants
+        // LM313 for each mixed block, LM314 for each address or handle in the push constants
         void CheckAddresses(BindContext& context, const FrozenPass& pass, const PassLayout& layout);
 
         // True when another profile of the bundle has a uniform buffer of this name in the pass's module. A generated

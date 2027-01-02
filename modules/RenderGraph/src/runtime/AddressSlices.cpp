@@ -19,12 +19,15 @@ namespace
 
     constexpr uint32_t k_AddressBytes = 8u;
 
-    // The buffer object that one field of a block stores. Copy -1: no pass that shares the slice reads the field.
-    // FrameSlot -1: the object is the same in every frame slot.
+    // What one field of a block stores. Copy -1: no pass that shares the slice reads the field. FrameSlot -1: the object
+    // is the same in every frame slot. View and Storage tell the handles of one image apart: a view has its own slot in
+    // the descriptor table, and the storage handle of an image is another number than its sampled handle.
     struct FieldObject
     {
         int32_t Copy{ -1 };
         int32_t FrameSlot{ -1 };
+        int32_t View{ -1 };
+        bool Storage{ false };
 
         bool operator==(const FieldObject&) const noexcept = default;
     };
@@ -37,7 +40,7 @@ namespace
 
     bool ObjectCanChange(const CompiledData& data, int32_t row);
 
-    // The slots of the pass that store their address in `block`
+    // The slots of the pass that store their address or handle in `block`
     std::vector<int32_t> AddressesIn(const CompiledData& data, const BoundPass& bound, const BindingSlot& block);
 
     std::vector<FieldObject> FieldsOf(const CompiledData& data, const BindingSlot& block, std::span<const int32_t> addresses,
@@ -111,7 +114,8 @@ namespace
 
     bool ObjectCanChange(const CompiledData& data, int32_t row)
     {
-        return data.Frozen.Resources[row].Origin != ResourceOrigin::Declared || IsHostWrittenRow(data, row);
+        return data.Frozen.Resources[row].Origin != ResourceOrigin::Declared || IsHostWrittenRow(data, row) ||
+               IsTargetSized(data, row);
     }
 
     std::vector<int32_t> AddressesIn(const CompiledData& data, const BoundPass& bound, const BindingSlot& block)
@@ -121,8 +125,7 @@ namespace
         for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
         {
             const BindingSlot& slot = data.Slots[slotIndex];
-            const bool inBlock = slot.Form == lodestone::PlacementKind::Pointer && slot.Group == block.Group &&
-                                 slot.Binding == block.Binding;
+            const bool inBlock = IsStoredValue(slot) && slot.Group == block.Group && slot.Binding == block.Binding;
 
             if (inBlock)
             {
@@ -148,6 +151,8 @@ namespace
             {
                 .Copy = CopyOf(data, row, phase, slot.Previous),
                 .FrameSlot = ObjectCanChange(data, row) ? frame_slot : -1,
+                .View = slot.View,
+                .Storage = slot.Kind == lodestone::BindingKind::StorageTexture,
             };
         }
 

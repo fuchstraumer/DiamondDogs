@@ -134,7 +134,8 @@ namespace
         return rhi::Access::None;
     }
 
-    // The layout that a bound slot needs. Storage images are General; sampled reads are ShaderReadOnly.
+    // The layout that a bound slot needs. Storage images are General; sampled reads are ReadOnly, the layout that an
+    // upload leaves and that the descriptor table states.
     rhi::ImageLayout LayoutOf(const BindingSlot& slot)
     {
         switch (slot.Kind)
@@ -146,7 +147,7 @@ namespace
         case lodestone::BindingKind::CombinedTextureSampler:
             [[fallthrough]];
         case lodestone::BindingKind::InputRenderTarget:
-            return rhi::ImageLayout::ShaderReadOnly;
+            return rhi::ImageLayout::ReadOnly;
         default:
             break;
         }
@@ -223,7 +224,8 @@ namespace
             {
                 .Scope = SyncScope{ .Stages = rhi::PipelineStage::EarlyFragmentTests | rhi::PipelineStage::LateFragmentTests,
                                     .Accesses = accesses },
-                .Layout = Writes(access) ? rhi::ImageLayout::DepthAttachment : rhi::ImageLayout::DepthReadOnly,
+                // ReadOnly serves a depth test and a sample of one image in one pass
+                .Layout = Writes(access) ? rhi::ImageLayout::DepthAttachment : rhi::ImageLayout::ReadOnly,
             };
         }
         case AttachmentRole::Invalid:
@@ -241,7 +243,7 @@ namespace
             return UseShape
             {
                 .Scope = SyncScope{ .Stages = k_RecordShaderStages, .Accesses = rhi::Access::ShaderSampledRead },
-                .Layout = rhi::ImageLayout::ShaderReadOnly,
+                .Layout = rhi::ImageLayout::ReadOnly,
             };
         case ImageUse::Storage:
             return UseShape
@@ -522,6 +524,42 @@ namespace
         }
     }
 
+    // Every stage that a shader pass of this kind can have: a pass that declares an image does not say which stage reads it
+    rhi::PipelineStage StagesOfPass(const FrozenPass& frozen_pass)
+    {
+        if (frozen_pass.Kind == PassKind::Dispatch)
+        {
+            return rhi::PipelineStage::ComputeShader;
+        }
+
+        if (!frozen_pass.Shader.Mesh)
+        {
+            return rhi::PipelineStage::VertexShader | rhi::PipelineStage::FragmentShader;
+        }
+
+        const rhi::PipelineStage mesh = rhi::PipelineStage::MeshShader | rhi::PipelineStage::FragmentShader;
+        return frozen_pass.Shader.TaskEntryPoint.empty() ? mesh : mesh | rhi::PipelineStage::TaskShader;
+    }
+
+    // ReadsByHandle: the images that a shader pass can find through handles in a buffer
+    void GatherHandleReads(CompiledData& data, const FrozenPass& frozen_pass, int32_t first_use)
+    {
+        for (const FrozenUse& read : frozen_pass.Uses)
+        {
+            const UseShape shape = ImageUseShape(read.AsImage, read.Access);
+            const PassUse use
+            {
+                .Resource = read.Resource.Value,
+                .Access = read.Access,
+                .Scope = SyncScope{ .Stages = StagesOfPass(frozen_pass), .Accesses = shape.Scope.Accesses },
+                .Layout = shape.Layout,
+                .Optional = true,
+            };
+
+            AddUse(data.Uses, first_use, use);
+        }
+    }
+
     int32_t HistoryDepthOf(const FrozenGraph& frozen, int32_t row)
     {
         const FrozenResource& resource = frozen.Resources[row];
@@ -697,6 +735,10 @@ namespace
             if (frozenPass.Kind == PassKind::Record)
             {
                 GatherRecordUses(data, frozenPass, pass.FirstUse);
+            }
+            else
+            {
+                GatherHandleReads(data, frozenPass, pass.FirstUse);
             }
 
             if (frozenPass.Predicate.Buffer.IsValid())

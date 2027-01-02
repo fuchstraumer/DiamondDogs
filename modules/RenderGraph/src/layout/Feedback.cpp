@@ -188,6 +188,8 @@ namespace
         {
             GatherDrawTargets(context.Frozen, pass, targets);
             GatherBoundReads(context, pass_index, reads);
+            // ReadsByHandle: these uses are all sampled reads
+            GatherRecordUses(context.Frozen, pass, targets, reads);
         }
 
         // one report per read: the first target that writes the same image

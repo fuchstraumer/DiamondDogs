@@ -46,7 +46,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - **Build:** clang-cl only; she builds msvc before a merge. From `cmd /c "<vcvars64.bat> >nul && cmake --build
   build/ninja-clang-cl --config Debug --target ..."` with VS 18 BuildTools, never VS 2022. Output to a scratchpad log. Never
   pipe a build into `Select-Object -First N`: it kills ninja.
-- **The usual set:** `loom_tests`, LoomCompute and Image (also with `--sole-queue`), Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
+- **The usual set:** `loom_tests`, LoomCompute and Image (also with `--sole-queue`), Draw, View, Mesh, Async, Threads, Iterate, Handle, `ContentGpuTest`, `GpuPyramidTest`,
   `LoomTriangleTest --frames=120 --resize`, `ImGuiTest --backend=loom --frames=120 --resize`: about 10 s in total. `VideoEncodeTest` takes over a minute in Debug: run its scenarios in parallel (`--scenario=<name>`). Then OceanFft and
   PlanetView (`--frames=400`; PlanetView
   needs `--capture=<dir> --time-my=<t>`), and PlanetContinuumSphere (`--order=6 --span-my=3 --validation=full`).
@@ -69,12 +69,19 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
-## 4. State (2027-01-01, night)
+## 4. State (2027-01-02, early morning)
 
-Nothing is in flight. All of my work is committed on `workstream0`: `dfbff573` (`OpenParallel`, LM127) and `4b06c84c` (a full barrier when pass
-timestamps are on). This machine has an RTX 5080 now; older notes say 4080.
+**Staged, waits for her review: bindless textures, steps A and B** (`docs/agent-briefs/loom-bindless.md`, `docs/bindless-design.md`). Handles bound by name,
+`ReadsByHandle`, `WaitForUpload`, LM128, LM605, LM711, and one read-only image layout in all of Loom. Tests: suites `Handles` and `ReadsByHandle`, `LoomHandleTest`.
+- It needs RhiResources' layout change in `DescriptorTable.cpp` and RhiSystem's change in `DevicePlanner.cpp`. Both are that agent's, not committed, not in my staging.
+- It needs Lodestone's D5 (not committed there) for `LoomTiles.slang`. She commits Lodestone on 2027-01-02.
+- She asked me not to message RhiResources again: she does it herself.
+- Not proven: that the submit has the wait of `WaitForUpload` (a plant that drops it is not seen), and that wait on a compute lane. Not run: msvc, WebGPU, PlanetView.
 
-**Handed to PlanetGen:** it puts the end of `MgSetupGroup` in an `OpenParallel` scope, `GalInvertCS` first. In my trial: 905 -> about 800 us, same bits.
+Earlier work is committed: `dfbff573` (`OpenParallel`, LM127) and `4b06c84c` (a full barrier when pass timestamps are on). This machine has an RTX 5080
+now; older notes say 4080.
+
+**PlanetGen uses `OpenParallel`** in five places of `SphereMgSetup.cpp`: set-up 3.39 -> 3.24 ms per step, same bits.
 
 **The NVIDIA timestamp fault** (RTX 5080, driver 621.47; the same symptom on the older card in December 2026): the END timestamp of a pass, just before a
 barrier, can stop the barrier from holding back the next dispatch. Our code follows the spec and validation is clean.
@@ -186,7 +193,8 @@ Not yet: wait for her word, and bring it up when a graph has many passes that co
 
 
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313, her decision to refuse for now.
-2. **Bindless:** waits for the descriptor heap in RhiResources. Bind accepts handles as stored values; Realize refuses them.
+2. **Bindless, still open** (textures and samplers are done, see section 4): bindless buffers, a handle that Loom itself writes into an app's buffer (it would
+   lift LM128 for rings and OfTarget images), the typed heap profile, and conversions of existing passes. No speed gain is measured or promised.
 3. **`AddIterated` body form** (`build(SequenceBuilder&, const Iteration&)`): removes the `% N` tricks for 2 and 3 pass bodies. No answer yet.
 
 **Small, mine:** Loom's comments say that a `Failed` row stops a pass "for good" (`FramePlan.hpp`, `DecideRuns.cpp`, LM702). It stops it until the

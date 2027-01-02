@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Copies each pipeline's code out of the bundle (G4), with the facts a backend needs to build its layouts: the
@@ -74,6 +75,41 @@ namespace
         return 1;
     }
 
+    // True when the code declares a variable in `descriptor_set`. A shader that finds its handles in a buffer has no
+    // binding that says so, so only the code can tell.
+    bool DeclaresSet(std::span<const uint32_t> spirv_words, int32_t descriptor_set)
+    {
+        constexpr size_t k_HeaderWords = 5u;
+        constexpr uint32_t k_OpDecorate = 71u;
+        constexpr uint32_t k_DecorationDescriptorSet = 34u;
+        constexpr size_t k_DecorateWords = 4u;
+        size_t at = k_HeaderWords;
+
+        while (at < spirv_words.size())
+        {
+            const uint32_t opcode = spirv_words[at] & 0xFFFFu;
+            const size_t wordCount = spirv_words[at] >> 16u;
+
+            // no instruction has zero words: the code is broken, and the driver will refuse it
+            if (wordCount == 0u || at + wordCount > spirv_words.size())
+            {
+                return false;
+            }
+
+            const bool setsGroup = opcode == k_OpDecorate && wordCount == k_DecorateWords &&
+                                   spirv_words[at + 2u] == k_DecorationDescriptorSet;
+
+            if (setsGroup && std::cmp_equal(spirv_words[at + 3u], descriptor_set))
+            {
+                return true;
+            }
+
+            at += wordCount;
+        }
+
+        return false;
+    }
+
 }
 
     void CopyPipelines(const ResolvedGraph& resolved, CompiledData& data)
@@ -106,8 +142,11 @@ namespace
 
                 if (spirv)
                 {
-                    const std::span<const std::byte> bytes = std::as_bytes(instance.SpirvWords());
+                    const std::span<const uint32_t> words = instance.SpirvWords();
+                    const std::span<const std::byte> bytes = std::as_bytes(words);
                     stage.ShaderCode.assign(bytes.begin(), bytes.end());
+                    pipeline.ReadsDescriptorTable = pipeline.ReadsDescriptorTable ||
+                                                    (data.DescriptorTableSet >= 0 && DeclaresSet(words, data.DescriptorTableSet));
                 }
                 else if (wgsl)
                 {

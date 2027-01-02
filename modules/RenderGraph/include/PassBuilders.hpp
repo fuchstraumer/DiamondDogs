@@ -79,6 +79,14 @@ namespace loom
         void BindArray(std::string_view binding_name, std::span<const ResourceKey<Image>> elements,
                        ResourceKey<Image> filler, std::source_location where = std::source_location::current());
 
+        // Declares the graph images that the shader can find through descriptor handles in a buffer, which Loom cannot
+        // see. Each one is a sampled read, so its writers run first and it has its barrier. An image that does not exist
+        // yet does not stop the pass and gets no barrier: put its handle in the buffer only when Graph::ImageOf returns
+        // it. A texture that no pass writes needs no declaration. Each image is whole (LM118 for a view), and has one
+        // object for the life of the graph or of its Supply: no history ring, and no OfTarget extent (LM128).
+        void ReadsByHandle(std::span<const ResourceKey<Image>> images,
+                           std::source_location where = std::source_location::current());
+
         // Binds each name to the key named <prefix><name>, where the prefix is the sequence's
         // (SequenceBuilder::SetBindPrefix) and empty outside a sequence. Pass the generated ep::Bindings or
         // ep::SomeVariantsBindings, or a list. Freeze resolves the names, so declaration order does not matter: a name

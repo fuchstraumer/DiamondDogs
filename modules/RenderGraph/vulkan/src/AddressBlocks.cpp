@@ -15,6 +15,7 @@
 #include "compile/CompiledData.hpp"
 #include "runtime/AddressSlices.hpp"
 #include <vulkan/vulkan_core.h>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -33,18 +34,31 @@ namespace
 
     std::byte* MappedBlocks(const GraphImpl& graph);
 
+    // The 8 bytes that the shader reads: the device address of a buffer, or the descriptor handle of an image or a sampler
+    uint64_t StoredValueOf(const GraphImpl& graph, const BindingSlot& slot, const GraphicsResource& object);
+
 }
 
 void CreateAddressBlocks(GraphImpl& graph, int32_t frame_slots)
 {
     const CompiledData& data = graph.Compiled.Data();
     graph.AddressedRows.assign(static_cast<size_t>(data.RowCount), uint8_t{ 0u });
+    graph.HandledRows.assign(static_cast<size_t>(data.RowCount), uint8_t{ 0u });
 
     for (const BindingSlot& slot : data.Slots)
     {
         if (slot.Form == lodestone::PlacementKind::Pointer)
         {
             graph.AddressedRows[slot.Resource.Value] = 1u;
+        }
+
+        // a view has a place in the table of its own, and the graph makes the view and the samplers
+        const bool ownView = slot.Form == lodestone::PlacementKind::Handle && slot.View < 0 &&
+                             slot.Kind != lodestone::BindingKind::Sampler;
+
+        if (ownView)
+        {
+            graph.HandledRows[slot.Resource.Value] = 1u;
         }
     }
 
@@ -104,7 +118,7 @@ ResourceReadiness PollAddressBlocks(GraphImpl& graph)
 
     if (blocks.Mapped.State() == rhi::FutureState::Complete)
     {
-        // an address that no pass reads stays 0
+        // an address or a handle that no pass reads stays 0
         std::memset(MappedBlocks(graph), 0, graph.AddressSlices.ByteSize);
         graph.AddressBlocksReadiness = ResourceReadiness::Complete;
     }
@@ -122,10 +136,11 @@ VkDescriptorBufferInfo AddressBlockInfo(const GraphImpl& graph, int32_t slot_ind
     };
 }
 
-void WriteAddress(GraphImpl& graph, int32_t slot_index, int32_t instance, uint64_t address)
+void WriteStoredValue(GraphImpl& graph, int32_t slot_index, int32_t instance, const GraphicsResource& object)
 {
-    // a slice can serve passes that a frame in flight already runs: they read this field only when it has this address
-    std::memcpy(MappedBlocks(graph) + graph.AddressSlices.OffsetOf(slot_index, instance), &address, sizeof(address));
+    const uint64_t value = StoredValueOf(graph, graph.Compiled.Data().Slots[slot_index], object);
+    // a slice can serve passes that a frame in flight already runs: they read this field only when it has this value
+    std::memcpy(MappedBlocks(graph) + graph.AddressSlices.OffsetOf(slot_index, instance), &value, sizeof(value));
 }
 
 namespace
@@ -141,6 +156,29 @@ namespace
     std::byte* MappedBlocks(const GraphImpl& graph)
     {
         return static_cast<std::byte*>(graph.AddressBlocks.Mapped.Get());
+    }
+
+    uint64_t StoredValueOf(const GraphImpl& graph, const BindingSlot& slot, const GraphicsResource& object)
+    {
+        if (slot.Form == lodestone::PlacementKind::Pointer)
+        {
+            return object.DeviceAddress;
+        }
+
+        // a view's slot reads its own view of the parent (PollRows made it for this epoch)
+        const GraphicsResource& viewed = slot.View >= 0 ? graph.Views[slot.View].Future.Get() : object;
+
+        switch (slot.Kind)
+        {
+        case lodestone::BindingKind::Sampler:
+            return std::bit_cast<uint64_t>(graph.Resources.SamplerHandle(viewed));
+        case lodestone::BindingKind::StorageTexture:
+            return std::bit_cast<uint64_t>(graph.Resources.StorageHandle(viewed));
+        default:
+            break;
+        }
+
+        return std::bit_cast<uint64_t>(graph.Resources.SampledHandle(viewed));
     }
 
 }

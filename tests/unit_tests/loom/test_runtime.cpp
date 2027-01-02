@@ -1131,7 +1131,7 @@ TEST(Runtime, ExplainLastTickNamesEachDecision)
     EXPECT_EQ(text, "Runtime.Fill: ran\nRuntime.Again: skipped, 'Runtime.Output2' does not exist yet\n");
 }
 
-// Step 6 images. A storage write is General, a sampled read ShaderReadOnly, and each descriptor names its use's layout.
+// Step 6 images. A storage write is General, a sampled read ReadOnly, and each descriptor names its use's layout.
 // A sampler has no layout.
 TEST(Runtime, ImageUsesCarryTheirLayouts)
 {
@@ -1151,7 +1151,7 @@ TEST(Runtime, ImageUsesCarryTheirLayouts)
     ASSERT_NE(sampler, nullptr);
     EXPECT_EQ(write->Layout, rhi::ImageLayout::General);
     EXPECT_EQ(write->Scope.Accesses, rhi::Access::ShaderStorageWrite);
-    EXPECT_EQ(read->Layout, rhi::ImageLayout::ShaderReadOnly);
+    EXPECT_EQ(read->Layout, rhi::ImageLayout::ReadOnly);
     EXPECT_EQ(read->Scope.Accesses, rhi::Access::ShaderSampledRead);
     EXPECT_EQ(sampler->Layout, rhi::ImageLayout::Undefined);
 
@@ -1166,7 +1166,7 @@ TEST(Runtime, ImageUsesCarryTheirLayouts)
         }
 
         const bool storage = data.Slots[slotIndex].Kind == lodestone::BindingKind::StorageTexture;
-        EXPECT_EQ(data.SlotLayouts[slotIndex], storage ? rhi::ImageLayout::General : rhi::ImageLayout::ShaderReadOnly);
+        EXPECT_EQ(data.SlotLayouts[slotIndex], storage ? rhi::ImageLayout::General : rhi::ImageLayout::ReadOnly);
         storageSlots += storage ? 1 : 0;
         sampledSlots += storage ? 0 : 1;
     }
@@ -1175,7 +1175,7 @@ TEST(Runtime, ImageUsesCarryTheirLayouts)
     EXPECT_EQ(sampledSlots, 1);
 }
 
-// Frame 0: Painted changes from Undefined to General at frame start, then to ShaderReadOnly before Sample, waiting for
+// Frame 0: Painted changes from Undefined to General at frame start, then to ReadOnly before Sample, waiting for
 // Paint's write. The imported Lut starts in the layout of its handoff usage, so Sample's read needs no barrier. Frame 1:
 // back to General, waiting for frame 0's read.
 TEST(Runtime, ImageLayoutsChangeAtTheBatches)
@@ -1189,7 +1189,7 @@ TEST(Runtime, ImageLayoutsChangeAtTheBatches)
     loom::FramePlan plan;
     loom::PrepareFramePlan(*compiled, plan);
     std::vector<loom::ResourceState> resources = AllComplete(*compiled);
-    resources[lut].InitialLayout = rhi::ImageLayout::ShaderReadOnly;
+    resources[lut].InitialLayout = rhi::ImageLayout::ReadOnly;
     std::vector<loom::PassControl> controls(compiled->PassCount());
     std::vector<loom::ResourceSync> sync(compiled->Data().CopyRows.size());
 
@@ -1209,7 +1209,7 @@ TEST(Runtime, ImageLayoutsChangeAtTheBatches)
     const loom::PlannedBarrier* toRead = BarrierOf(plan, beforeSample, painted);
     ASSERT_NE(toRead, nullptr);
     EXPECT_EQ(toRead->OldLayout, rhi::ImageLayout::General);
-    EXPECT_EQ(toRead->NewLayout, rhi::ImageLayout::ShaderReadOnly);
+    EXPECT_EQ(toRead->NewLayout, rhi::ImageLayout::ReadOnly);
     EXPECT_EQ(toRead->Before, (loom::SyncScope{ .Stages = rhi::PipelineStage::ComputeShader, .Accesses = rhi::Access::ShaderStorageWrite }));
     EXPECT_EQ(toRead->After, (loom::SyncScope{ .Stages = rhi::PipelineStage::ComputeShader, .Accesses = rhi::Access::ShaderSampledRead }));
 
@@ -1225,7 +1225,7 @@ TEST(Runtime, ImageLayoutsChangeAtTheBatches)
     ASSERT_FALSE(plan.Batches.empty());
     const loom::PlannedBarrier* again = BarrierOf(plan, plan.Batches.front(), painted);
     ASSERT_NE(again, nullptr);
-    EXPECT_EQ(again->OldLayout, rhi::ImageLayout::ShaderReadOnly);
+    EXPECT_EQ(again->OldLayout, rhi::ImageLayout::ReadOnly);
     EXPECT_EQ(again->NewLayout, rhi::ImageLayout::General);
     EXPECT_NE(again->Before.Stages & rhi::PipelineStage::ComputeShader, rhi::PipelineStage::None);
 }

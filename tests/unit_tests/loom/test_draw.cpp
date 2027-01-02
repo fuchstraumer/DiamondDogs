@@ -416,7 +416,7 @@ TEST(Draw, DepthUsesFollowTheWriteStatement)
     const loom::PassUse* tested = UseOf(data, k_GBufferPass, depthRow);
     ASSERT_NE(tested, nullptr);
     EXPECT_EQ(tested->Access, loom::ResourceAccess::Read);
-    EXPECT_EQ(tested->Layout, rhi::ImageLayout::DepthReadOnly);
+    EXPECT_EQ(tested->Layout, rhi::ImageLayout::ReadOnly);
     EXPECT_EQ(tested->Scope.Accesses, rhi::Access::DepthStencilAttachmentRead);
 }
 
@@ -679,7 +679,7 @@ TEST(Draw, DepthMovesToReadOnlyBetweenPrepassAndGBuffer)
     const loom::PlannedBarrier* depth = BarrierOf(tick.Plan, *gbufferBatch, depthRow);
     ASSERT_NE(depth, nullptr);
     EXPECT_EQ(depth->OldLayout, rhi::ImageLayout::DepthAttachment);
-    EXPECT_EQ(depth->NewLayout, rhi::ImageLayout::DepthReadOnly);
+    EXPECT_EQ(depth->NewLayout, rhi::ImageLayout::ReadOnly);
     EXPECT_NE(depth->Before.Accesses & rhi::Access::DepthStencilAttachmentWrite, rhi::Access::None);
 
     // the culling writes reach the indirect reads
@@ -738,7 +738,7 @@ TEST(Draw, RecordTargetUsesBecomeKeepAndStoreAttachments)
 
     const loom::PassUse* sampled = UseOf(data, k_RecordPass, RowOf(*compiled, k_GAlbedo.ToRef()));
     ASSERT_NE(sampled, nullptr);
-    EXPECT_EQ(sampled->Layout, rhi::ImageLayout::ShaderReadOnly);
+    EXPECT_EQ(sampled->Layout, rhi::ImageLayout::ReadOnly);
     EXPECT_EQ(sampled->Scope.Accesses, rhi::Access::ShaderSampledRead);
 
     const loom::PassUse* screen = UseOf(data, k_RecordPass, ScreenRow(*compiled));

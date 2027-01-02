@@ -163,6 +163,8 @@ namespace
             return "SoleQueueUnusable";
         case RealizeError::SoleQueueGraphicsWork:
             return "SoleQueueGraphicsWork";
+        case RealizeError::DescriptorTableUnavailable:
+            return "DescriptorTableUnavailable";
         }
 
         return "Invalid";
@@ -491,6 +493,42 @@ namespace
         }
 
         SupplyRow(*impl, row, std::move(future), ImageLayoutOfUsage(usage_at_handoff), supplier_wait);
+    }
+
+    bool Graph::WaitForUpload(const rhi::GpuWait& upload)
+    {
+        // an object that was created with no data has nothing to wait for
+        if (upload.Value == 0u)
+        {
+            return true;
+        }
+
+        uint64_t reached = 0u;
+        const VkResult read = vkGetSemaphoreCounterValue(impl->VulkanDevice, upload.Semaphore.As<VkSemaphore>(), &reached);
+
+        // a wait for a value that the GPU has not reached would hold the whole queue
+        if (read != VK_SUCCESS || reached < upload.Value)
+        {
+            return false;
+        }
+
+        const auto sameSemaphore = [&upload](const UploadWait& wait)
+        {
+            return wait.Wait.Semaphore == upload.Semaphore;
+        };
+
+        auto wait = std::ranges::find_if(impl->UploadWaits, sameSemaphore);
+
+        if (wait == impl->UploadWaits.end())
+        {
+            wait = impl->UploadWaits.insert(wait, UploadWait{ .Wait = upload });
+        }
+
+        wait->Wait.Value = std::max(wait->Wait.Value, upload.Value);
+        wait->Wait.Submitted = true;
+        // only a graph with a compute queue has a second lane to wait on
+        wait->Pending = { true, impl->ComputeQueue.IsValid() };
+        return true;
     }
 
     void Graph::Enable(PassKey pass, bool enabled)

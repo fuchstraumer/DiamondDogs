@@ -162,9 +162,9 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
             // a history ring's copy for this frame; an instance always meets the same copies (Phases)
             const GraphicsResource& object = FutureOfCopy(graph, CopyOf(data, row, graph.FrameIndex, slot.Previous)).Get();
 
-            if (slot.Form == lodestone::PlacementKind::Pointer)
+            if (IsStoredValue(slot))
             {
-                WriteAddress(graph, slotIndex, instance, object.DeviceAddress);
+                WriteStoredValue(graph, slotIndex, instance, object);
                 continue;
             }
 

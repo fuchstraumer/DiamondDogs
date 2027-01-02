@@ -18,9 +18,11 @@
 #include "VulkanMapping.hpp"
 #include "CommandPool.hpp"
 #include "CompiledGraph.hpp"
+#include "DescriptorHandles.hpp"
 #include "Device.hpp"
 #include "LoomGraph.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "ResourcePlacement.hpp"
 #include "ResourceTypes.hpp"
 #include "SoleQueue.hpp"
@@ -126,15 +128,17 @@ namespace loom
                 continue;
             }
 
-            if (slot.Form != lodestone::PlacementKind::Bound)
-            {
-                return RealizeError::PlacementNotBound;
-            }
-
             if (!SlotIsSupported(slot))
             {
                 return RealizeError::BindingNotYet;
             }
+        }
+
+        const RealizeError table = CheckDescriptorTable(data, inputs);
+
+        if (table != RealizeError::Invalid)
+        {
+            return table;
         }
 
         return CheckSoleQueue(data, inputs);
@@ -149,6 +153,10 @@ namespace loom
         graph.PipelineAtomics = std::vector<std::atomic<PipelineReadiness>>(pipelineCount);
         graph.PipelineStates.assign(pipelineCount, PipelineReadiness::Pending);
         graph.PipelineReported.assign(pipelineCount, uint8_t{ 0u });
+        // null handles when the context has no table: CheckDescriptorTable let no pipeline that reads it through
+        const rhi::bindless::DescriptorTable table = rhi::bindless::GetDescriptorTable(graph.Resources);
+        graph.DescriptorTable = table.Set;
+        graph.DescriptorTableLayout = table.Layout.As<VkDescriptorSetLayout>();
 
         for (size_t index = 0u; index < pipelineCount; ++index)
         {
@@ -182,9 +190,11 @@ namespace loom
                     return;
                 }
 
-                const bool made = MakeShaderObjects(graph.Device, graph.ShaderCache,
-                                                    compiledData.Pipelines[job.Pipeline], job,
-                                                    graph.Pipelines[job.Pipeline]);
+                const CompiledPipeline& compiledPipeline = compiledData.Pipelines[job.Pipeline];
+                // the cache key has the bindings of each layout, and the table's counts are the context's: two contexts
+                // with tables of different sizes would share a binary
+                rhi::ShaderBinaryCache* const cache = compiledPipeline.ReadsDescriptorTable ? nullptr : graph.ShaderCache;
+                const bool made = MakeShaderObjects(graph.Device, cache, compiledPipeline, job, graph.Pipelines[job.Pipeline]);
                 const PipelineReadiness state = made ? PipelineReadiness::Ready : PipelineReadiness::Failed;
                 graph.PipelineAtomics[job.Pipeline].store(state, std::memory_order_release);
             }
@@ -235,7 +245,7 @@ namespace loom
 
             const BoundPass& bound = data.BoundPasses[passIndex];
             PassRuntime& pass = graph.Passes[passIndex];
-            pass.GroupCount = static_cast<int32_t>(graph.Pipelines[pipeline].SetLayouts.size());
+            pass.GroupCount = graph.Pipelines[pipeline].GroupCount;
             pass.Phases = PhasesOf(data, bound);
             const int32_t instances = frame_slots * pass.Phases;
 

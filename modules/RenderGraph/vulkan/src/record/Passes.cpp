@@ -71,7 +71,7 @@ namespace
 
     // The descriptor sets and the params of a pass that has a pipeline
     void BindPassResources(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t pass_index, int32_t frame_slot,
-                           rhi::PipelineBindPoint bind_point);
+                           rhi::PipelineBindPoint bind_point, bool pipeline_changed);
 
     VkBuffer BufferOfStatement(const GraphImpl& graph, ResourceIndex resource);
 
@@ -386,7 +386,7 @@ namespace
                 target.HasStencil = stencil;
                 target.DepthLoadOp = ToLoadOp(attachment.Load);
                 // a read-only depth use must not store: STORE and DONT_CARE are both writes, with no barrier for them
-                const bool readOnly = layout == rhi::ImageLayout::DepthReadOnly;
+                const bool readOnly = layout == rhi::ImageLayout::ReadOnly;
                 target.DepthStoreOp = readOnly ? rhi::StoreOp::None : store;
                 target.StencilStoreOp = readOnly ? rhi::StoreOp::None : rhi::StoreOp::DontCare;
                 target.ClearValue = rhi::ClearDepthStencilValue{ attachment.ClearValue.x, 0u };
@@ -413,7 +413,7 @@ namespace
     }
 
     void BindPassResources(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t pass_index, int32_t frame_slot,
-                           rhi::PipelineBindPoint bind_point)
+                           rhi::PipelineBindPoint bind_point, bool pipeline_changed)
     {
         const CompiledData& data = graph.Compiled.Data();
         const PipelineRuntime& pipeline = graph.Pipelines[data.LaidOut.Passes[pass_index].Pipeline];
@@ -431,6 +431,13 @@ namespace
             };
 
             command_buffer.BindDescriptorSets(bind_point, pipeline.LayoutHandle, 0u, descriptorSets);
+        }
+
+        // after the other sets: a set bound with the layout of another pipeline disturbs every set above it
+        if (pipeline.TableSet >= 0 && pipeline_changed)
+        {
+            command_buffer.BindDescriptorSets(bind_point, pipeline.LayoutHandle, static_cast<uint32_t>(pipeline.TableSet),
+                                              std::span<const rhi::DescriptorSetHandle>{ &graph.DescriptorTable, 1u });
         }
 
         const int32_t params = data.Passes[pass_index].Params;
@@ -460,8 +467,10 @@ namespace
         const PipelineDescription& description = data.LaidOut.Pipelines[pipelineIndex];
         const VkCommandBuffer vulkanCommandBuffer = command_buffer.Handle().As<VkCommandBuffer>();
 
+        const bool pipelineChanged = pipelineIndex != bound_pipeline;
+
         // the draw state belongs to the pipeline, so it is set again only when the pipeline changes
-        if (pipelineIndex != bound_pipeline)
+        if (pipelineChanged)
         {
             if (command_buffer.BindShaders(*pipeline.Program).IsFailure())
             {
@@ -479,7 +488,7 @@ namespace
             bound_pipeline = pipelineIndex;
         }
 
-        BindPassResources(graph, command_buffer, pass_index, frame_slot, rhi::PipelineBindPoint::Graphics);
+        BindPassResources(graph, command_buffer, pass_index, frame_slot, rhi::PipelineBindPoint::Graphics, pipelineChanged);
 
         const CompiledPass& pass = data.Passes[pass_index];
         const FrozenPass& frozen = data.Frozen.Passes[pass_index];
@@ -556,10 +565,11 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const LaidOutPass& laidOut = data.LaidOut.Passes[pass_index];
         const PipelineRuntime& pipeline = graph.Pipelines[laidOut.Pipeline];
+        const bool pipelineChanged = laidOut.Pipeline != bound_pipeline;
 
         // Because our pipelines are flattened and deduplicated tables, if the indices
         // are the same we can skip binding the pipeline again!
-        if (laidOut.Pipeline != bound_pipeline)
+        if (pipelineChanged)
         {
             if (command_buffer.BindShaders(*pipeline.Program).IsFailure())
             {
@@ -569,7 +579,7 @@ namespace
             bound_pipeline = laidOut.Pipeline;
         }
 
-        BindPassResources(graph, command_buffer, pass_index, frame_slot, rhi::PipelineBindPoint::Compute);
+        BindPassResources(graph, command_buffer, pass_index, frame_slot, rhi::PipelineBindPoint::Compute, pipelineChanged);
         const LaidOutDispatch& dispatch = laidOut.Dispatch;
 
         if (dispatch.Source == GroupCountSource::Indirect)

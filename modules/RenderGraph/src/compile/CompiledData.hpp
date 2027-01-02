@@ -9,6 +9,7 @@
 #include "Records.hpp"
 #include "RhiFlags.hpp"
 #include "ShaderLibraryTypes.hpp"
+#include "ShaderManifestFormat.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/PathChoice.hpp"
 #include "freeze/FrozenGraph.hpp"
@@ -54,6 +55,8 @@ namespace loom
         uint32_t ConstantsBinding{ 0u };
         uint32_t ConstantsBytes{ 0u };
         int32_t LayoutPass{ -1 };
+        // Some stage reads the descriptor table, through a handle in a block or one that it finds in a buffer
+        bool ReadsDescriptorTable{ false };
     };
 
     // One pass's use of one resource row, merged over its slots and statements. Scope is what the barriers need.
@@ -67,7 +70,7 @@ namespace loom
         bool Initializes{ false };
         bool Previous{ false };     // BindPrevious: reads last frame's copy, never this frame's
         bool FrameStart{ false };   // BindFrameStart: every read of this use runs before this frame's writers
-        // BindArray elements only: a row that is not recordable does not stop the pass, and gets no barrier
+        // BindArray elements and ReadsByHandle: a row that is not recordable does not stop the pass, and gets no barrier
         bool Optional{ false };
     };
 
@@ -143,6 +146,9 @@ namespace loom
     struct CompiledData
     {
         lodestone::ShaderCodeFormat CodeFormat{ lodestone::ShaderCodeFormat::None };
+        // The descriptor set that the profile keeps for the descriptor table, or -1 for a profile with no handles
+        int32_t DescriptorTableSet{ -1 };
+        lodestone::manifest::DescriptorHeapLowering HeapLowering{ lodestone::manifest::DescriptorHeapLowering::None };
         // if the graph contains passes that run when inputs to them change, this flag is true:
         // otherwise, it is false as it saves us quite a bit of work and overhead
         bool HasWhenInputsChangesPasses{ false };

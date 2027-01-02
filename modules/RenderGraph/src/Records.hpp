@@ -243,6 +243,7 @@ namespace loom
     };
 
     // One Uses statement of a Record pass. Use is the ImageUse or BufferUse value that Kind selects.
+    // A Record pass's Uses, or an image of a shader pass's ReadsByHandle
     struct UseRecord
     {
         KeyRef Resource;
@@ -298,8 +299,10 @@ namespace loom
         std::vector<VertexBufferRecord> VertexBuffers;
         std::vector<IndexBufferRecord> IndexBuffers;
 
-        // Record passes
+        // Record passes: Uses. Dispatch and draw passes: ReadsByHandle
         std::vector<UseRecord> Uses;
+
+        // Record passes
         std::vector<RecorderRecord> Recorders;
 
         // At most one (LM113); a vector lets Freeze see two

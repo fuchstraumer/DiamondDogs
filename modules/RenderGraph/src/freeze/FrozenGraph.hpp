@@ -291,8 +291,10 @@ namespace loom
         std::vector<FrozenVertexBuffer> VertexBuffers;
         FrozenIndexBuffer Index;
 
-        // Record passes
+        // Record passes: Uses. Dispatch and draw passes: ReadsByHandle, each one a sampled read of an image
         std::vector<FrozenUse> Uses;
+
+        // Record passes
         Delegate<void(RecordContext&)> Recorder;
 
         FrozenPredicate Predicate;

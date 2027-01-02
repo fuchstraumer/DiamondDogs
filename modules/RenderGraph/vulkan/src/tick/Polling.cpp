@@ -92,6 +92,8 @@ namespace
     // A pass reads the buffer through its device address, and the buffer has none (it has no storage usage)
     ImportMismatch MissingAddress();
 
+    ImportMismatch MissingTableSlot();
+
     void ReportMismatch(GraphImpl& graph, int32_t row, const ImportMismatch& mismatch);
 
 }
@@ -138,6 +140,12 @@ void PollRows(GraphImpl& graph)
             {
                 // a dispatch to address 0 is a GPU fault. The graph's own storage buffers always have an address
                 mismatch = MissingAddress();
+            }
+
+            if (mismatch.FieldName.empty() && graph.HandledRows[row] != 0u && runtime.Future.Get().ViewSlot == 0u)
+            {
+                // the pass would read the checkerboard of the descriptor table
+                mismatch = MissingTableSlot();
             }
 
             runtime.ImportChecked = true;
@@ -554,6 +562,14 @@ namespace
         return ImportMismatch{ .FieldName = "DeviceAddress",
                                .Kind = DiagnosticValueKind::Text,
                                .ExpectedText = "an address (a storage usage)",
+                               .ActualText = "0" };
+    }
+
+    ImportMismatch MissingTableSlot()
+    {
+        return ImportMismatch{ .FieldName = "ViewSlot",
+                               .Kind = DiagnosticValueKind::Text,
+                               .ExpectedText = "a slot in the descriptor table (a view with a sampled or storage usage)",
                                .ActualText = "0" };
     }
 

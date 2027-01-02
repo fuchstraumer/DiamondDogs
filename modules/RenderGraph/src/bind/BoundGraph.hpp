@@ -22,7 +22,7 @@ namespace loom
     {
         None = 0,
         LoomFrame = 1,          // a uniform block named k_LoomFrameBindingName (LoomFrame.hpp)
-        AddressBlock = 2        // a uniform block of buffer device addresses: BlockBytes is its size
+        AddressBlock = 2        // a uniform block of device addresses and descriptor handles: BlockBytes is its size
     };
 
     // One resource of one pass's pipeline, in placement order (guide section 3). A Bound resource is a descriptor at
@@ -48,6 +48,9 @@ namespace loom
         // BindArray: Resource is the filler, and the elements are ArrayElements[FirstElement, FirstElement + ArrayCount)
         int32_t FirstElement{ -1 };
     };
+
+    // True for a Pointer or a Handle: 8 bytes that Loom writes into a block, and no descriptor of its own
+    [[nodiscard]] bool IsStoredValue(const BindingSlot& slot) noexcept;
 
     // The entry point constants of one pass. ParamsIndex points into FrozenPass::Params, and is -1 when the pass has no
     // Params statement (its shader then has no constants of its own, at most stored values that Loom writes).

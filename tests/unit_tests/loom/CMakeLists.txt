@@ -14,6 +14,9 @@ set(LOOM_TEST_SOURCES
     test_bind.cpp
     test_bind_array.cpp
     test_addresses.cpp
+    test_handles.cpp
+    profile_test_helpers.hpp
+    profile_test_helpers.cpp
     test_size.cpp
     test_layout.cpp
     test_levels.cpp
@@ -45,10 +48,11 @@ lodestone_add_shader_cook(loom_test_shaders
     INCLUDE_DIRS "${LOOM_SHADER_DIR}"
     MODULES shaders/LoomResolveTest.slang shaders/LoomResolveOther.slang shaders/LoomBindTest.slang shaders/LoomSizeTest.slang
     shaders/LoomLayoutTest.slang shaders/LoomViewTest.slang shaders/LoomArrayTest.slang
-    shaders/LoomAddressTest.slang
+    shaders/LoomAddressTest.slang shaders/LoomHandleTest.slang
     # the runtime tests share the GPU tests' shaders, so the GPU test and the GPU-free one read one source
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomComputeTest/LoomHashFill.slang"
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomComputeTest/LoomAddresses.slang"
+    "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomHandleTest/LoomHandles.slang"
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomImageTest/LoomImages.slang"
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomDrawTest/LoomDraw.slang"
     "${CMAKE_SOURCE_DIR}/tests/integration_tests/LoomMeshTest/LoomMesh.slang")

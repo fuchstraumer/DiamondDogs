@@ -61,6 +61,14 @@ namespace loom
         QueueLane Lane{ QueueLane::Graphics };
     };
 
+    // Graph::WaitForUpload: an upload that the GPU has finished, and the queues whose next submit waits for it. One entry
+    // per semaphore, with the largest value.
+    struct UploadWait
+    {
+        rhi::GpuWait Wait;
+        std::array<bool, k_QueueLaneCount> Pending{};
+    };
+
     // One view (FrozenGraph::Views): its object for the parent row's current epoch. An empty future: none made yet.
     struct ViewRuntime
     {
@@ -68,10 +76,13 @@ namespace loom
         uint32_t Epoch{ 0u };           // the parent epoch that Future was made for
     };
 
-    // The Vulkan objects of one pipeline. The set layouts are one per group, 0 to the highest group the slots use.
+    // The Vulkan objects of one pipeline. The set layouts are one per group, 0 to the highest group the slots use. A
+    // pipeline that reads the descriptor table then has an empty layout for each set below the table's set.
     struct PipelineRuntime
     {
         foundation::SmallVector<VkDescriptorSetLayout, 6> SetLayouts;
+        int32_t GroupCount{ 0 };        // the sets that the passes allocate: the first GroupCount layouts
+        int32_t TableSet{ -1 };         // where the descriptor table binds, or -1
         VkPipelineLayout Layout{ VK_NULL_HANDLE };
         rhi::PipelineLayoutHandle LayoutHandle;
         std::unique_ptr<rhi::ShaderProgram> Program;
@@ -230,6 +241,10 @@ namespace loom
         ResourceReadiness AddressBlocksReadiness{ ResourceReadiness::Pending };
         AddressSliceLayout AddressSlices;
         std::vector<uint8_t> AddressedRows;             // [row]
+        // Descriptor handles. HandledRows[row] is 1 for an image that some pass reads through the handle of its own view
+        std::vector<uint8_t> HandledRows;               // [row]
+        rhi::DescriptorSetHandle DescriptorTable;       // the context's set; null when it has none
+        VkDescriptorSetLayout DescriptorTableLayout{ VK_NULL_HANDLE };
         FramePlan Plan;
 
         // Tick's scratch, sized at Realize
@@ -245,6 +260,7 @@ namespace loom
         std::vector<uint64_t> PassTimerHashes;          // [pass]: rhi::HashGpuTimerName of the pass name, at Realize
         uint32_t CreatedRowCount{ 0u };
         uint32_t SupplierWaitRows{ 0u };   // the rows whose SupplierWait has a value
+        std::vector<UploadWait> UploadWaits;
         bool AllRowsSettled{ false };
         bool AllRowsRecordable{ false };   // every row Created or Complete (DecideHints); frame-target rows always are
         uint64_t SupplyGeneration{ 1u };

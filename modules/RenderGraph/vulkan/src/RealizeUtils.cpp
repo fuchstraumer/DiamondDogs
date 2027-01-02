@@ -285,6 +285,32 @@ RealizeError CreatePipeline(GraphImpl& graph, int32_t pipeline_index, const Comp
         pipeline.SetLayouts.push_back(setLayout);
     }
 
+    pipeline.GroupCount = groups;
+    SmallVector<VkDescriptorSetLayout, 8> layouts(pipeline.SetLayouts.begin(), pipeline.SetLayouts.end());
+
+    if (compiled.ReadsDescriptorTable)
+    {
+        pipeline.TableSet = data.DescriptorTableSet;
+
+        // a pipeline layout has no holes
+        while (std::cmp_less(pipeline.SetLayouts.size(), pipeline.TableSet))
+        {
+            const VkDescriptorSetLayoutCreateInfo emptyInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 0u, nullptr };
+            VkDescriptorSetLayout empty = VK_NULL_HANDLE;
+
+            if (vkCreateDescriptorSetLayout(graph.VulkanDevice, &emptyInfo, nullptr, &empty) != VK_SUCCESS)
+            {
+                return RealizeError::DescriptorLayoutFailed;
+            }
+
+            pipeline.SetLayouts.push_back(empty);
+            layouts.push_back(empty);
+        }
+
+        // the context owns this one, so it is not in SetLayouts, which the graph destroys
+        layouts.push_back(graph.DescriptorTableLayout);
+    }
+
     // Slang puts every stage's push constant block at offset 0, so one range covers the pipeline
     const VkPushConstantRange pushRange{ ToVkShaderStages(compiled.PushConstantStages), 0u, compiled.PushConstantBytes };
     const bool hasPush = compiled.PushConstantBytes > 0u;
@@ -294,8 +320,8 @@ RealizeError CreatePipeline(GraphImpl& graph, int32_t pipeline_index, const Comp
         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         nullptr,
         0,
-        static_cast<uint32_t>(pipeline.SetLayouts.size()),
-        pipeline.SetLayouts.data(),
+        static_cast<uint32_t>(layouts.size()),
+        layouts.data(),
         hasPush ? 1u : 0u,
         hasPush ? &pushRange : nullptr
     };
@@ -311,11 +337,11 @@ RealizeError CreatePipeline(GraphImpl& graph, int32_t pipeline_index, const Comp
 
     // the shader objects come later, on the compile thread: the job keeps what their create call needs
     job.Pipeline = pipeline_index;
-    job.LayoutHandles.resize(pipeline.SetLayouts.size());
+    job.LayoutHandles.resize(layouts.size());
 
-    for (size_t index = 0u; index < pipeline.SetLayouts.size(); ++index)
+    for (size_t index = 0u; index < layouts.size(); ++index)
     {
-        job.LayoutHandles[index].Set(pipeline.SetLayouts[index]);
+        job.LayoutHandles[index].Set(layouts[index]);
     }
 
     job.PushConstant = rhi::PushConstantRange{ pipeline.PushStages, 0u, compiled.PushConstantBytes };

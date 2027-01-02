@@ -120,7 +120,7 @@ namespace loom
         PassKindNotYet = 4,             // no longer used: Draw and Record passes run since step 7
         ResourceKindNotYet = 5,         // a cube image, a format that RhiResources cannot create, or more frame targets
                                         // than LoomFrame holds (k_LoomMaxFrameTargets)
-        PlacementNotBound = 6,          // a Handle form: bindless is not built yet (T2)
+        PlacementNotBound = 6,          // a profile whose handles the ResourceContext's descriptor table cannot serve
         BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target, a
                                         // bound vertex buffer (step 7 Q8: vertices are pulled), or a view of a
                                         // declared image or of a history ring
@@ -138,7 +138,8 @@ namespace loom
         MeshShaderUnavailable = 19,             // a MeshShaders pass, and the device has no VK_EXT_mesh_shader
         DeviceAddressesUnavailable = 20,        // a shader reads buffers by address, and the ResourceContext has none
         SoleQueueUnusable = 21,                 // RealizeInputs::SoleQueue says which queues it takes
-        SoleQueueGraphicsWork = 22              // the sink has an LM710 for each pass and frame target
+        SoleQueueGraphicsWork = 22,             // the sink has an LM710 for each pass and frame target
+        DescriptorTableUnavailable = 23         // the sink has an LM711 for each pass that reads the table
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
@@ -202,6 +203,12 @@ namespace loom
         // As above, with a wait: the rules of the buffer form with a wait apply.
         void Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,
                     ImageUsageBits usage_at_handoff, const rhi::GpuWait& supplier_wait);
+        // For a texture that a shader finds through a handle in a buffer, and that no import names. Call it with the
+        // Completion() of the upload before you store the handle. True: the GPU has finished the upload, and the graph's
+        // next submit on each queue waits for it. That wait makes the contents visible, and it holds nothing. False: the
+        // upload is still running, and nothing waits. Keep the other handle, and ask again in a later frame. Never blocks.
+        // The semaphore must live until the next submit on each queue finishes. Vulkan only.
+        [[nodiscard]] bool WaitForUpload(const rhi::GpuWait& upload);
         void Enable(PassKey pass, bool enabled);
         // An OnTrigger pass runs on the next Tick whose readiness allows it. Triggers before that run count as one.
         // A pass key, or the base key of an AddIterated family (every pass of it). Returns false when nothing fires,
