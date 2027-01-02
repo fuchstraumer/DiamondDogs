@@ -91,8 +91,8 @@ Order (each step waits for her go):
 
    **Next, in order:**
    1. The switch for GPU-assisted validation: done, with two open items (section 4.1).
-   2. The brief for the PlanetGen agents, after the author has reviewed Loom's work. Bring it to her first.
-   3. Bindless. Bring her a design before any code: the rules of the slot table also decide how streaming works.
+   2. Bindless: the next round (the author, 2027-01-01). Section 4.3.
+   3. The brief for the PlanetGen agents to move to addresses. Bring it to her first. It waits for the open `LoomComputeTest` item of 4.1.
 
 3. **Bindless,** with step 2 or when a pass needs more than `BindArray`: one slot table, two backends, descriptor indexing first. A slot goes
    back to the free list when its resource retires. `descriptor_heap` comes second, and probably needs a new Lodestone
@@ -128,8 +128,31 @@ buffers one at a time. The README ("Maps and readbacks") has the rule: persisten
 - **Coherent costs nothing on desktop.** NVIDIA and AMD here expose no host-visible type that is not coherent. Native mobile is not
   a target (the author, 2027-01-01): WebGPU covers it, so do not build a path for cached memory that is not coherent.
 - The desktop GPU is an RTX 5080 now (driver 621.47). Results in this file that name a 4080 are older.
-Callers in PlanetGen still use the old form: `SphereSurfaceReadback::Collect` (ten fields, each step), `ReadbackBytes` and
-`UploadHostFloats` in `SphereGpu.cpp`, `ClimateGpuContext.cpp`, `ErosionGpu.cpp`.
+The PlanetGen agent converts its own callers (the author has the prompt): tectonics first, then erosion, then climate. Do not edit them here.
+
+### 4.3 Bindless: the design round (next, no code yet)
+
+The author wants a design first, then the code, in one round. She enjoys design: bring forks with a recommendation and the reason.
+
+**Who waits for whom** (checked 2027-01-01):
+- Lodestone is ready. `spirv-modern-mutable` (samplers at binding 0, combined at 1, the rest at 2) and `spirv-modern-typed` (one binding for each
+  descriptor type) put the heap in set 3, always reserved. A handle is a `uint2` in a uniform block. Read its `USAGE.md` (the profiles)
+  and `FORMAT.md` (versions 18 and 19).
+- Loom waits for this module. Bind accepts handles as stored values, and Realize refuses them (`PlacementNotBound`, `LoomGraph.hpp`).
+  `BindArray` is its bound form of a texture array, with optional uses and a filler.
+- WebGPU has no bindless in the pinned Dawn headers. Those shaders stay on texture arrays.
+
+**Questions, with my first leaning:**
+1. Slot reuse: free the slot when the resource is freed, which already waits for the GPU (retirement).
+2. Who allocates: the worker, when it creates a view or a sampler. The slot comes back with the resource, so no lock.
+3. An empty or stale slot: an obvious "missing" texture, and not undefined reads. Does a freed slot get it at once?
+4. Barriers: Loom cannot see which textures a shader indexes. A pass must declare the set that it may read, as `BindArray` does.
+5. The mechanism: descriptor indexing with update-after-bind first, `VK_EXT_descriptor_heap` later behind the same slot numbers.
+6. Also open: mutable or typed profile as the default, the table size, one slot or more for an image that is both sampled and storage, and how a
+   view that Loom makes gets its slot.
+
+The first real user is probably terrain tile streaming, so design the slot rules with eviction in mind. GPU-assisted validation checks descriptor
+indices too, so the tests can use it as `GpuValidationTest` does.
 
 ## 5. Invariants
 

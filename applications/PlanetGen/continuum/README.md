@@ -254,6 +254,7 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 - **Rock of sediment:** Basin fill and margin sediment take the basaltic share of the rock under them, at most the mean (1/3), not the mix of the land that wore off.
 - **`BasinFill` does not change marker rock family:** Marker family controls whole-column stiffness (`Trait`). Cover must be read from `BasinFill` over the basement family. Similarly, metamorphic relabeling on unroofing is intentionally off so exhumed cratons stay stiff and old sutures stay weak.
 - **No solver setup lag:** The Galerkin hierarchy must rebuild every step. Reusing it across steps diverges because coefficients shift up to 26%/step and brittle transitions jump $C$ by ~260×.
+- **Coarse operators:** `GalApCS` and `GalRapCS` make one block per thread. The host lists the terms of each sum once, from the mesh (`BuildProductTerms`, `BuildCoarseTerms`), so the shaders do not search and the sum order is fixed.
 - **Fixed `dt` ignores heat-driven rifts:** `dt` is computed once from the scheduled peak mantle drive (`max(50 km/My, peak)`), so late heat-driven rifts can raise local CFL above the initial estimate.
 - **A few solves are too slow:** in some starting maps with few blocks or shallow cuts between them, the velocity solver reaches its safety stop. The run ends with a message (`HISTORY.md`, C-MG-12). Take another seed.
 - **Some rift seas stay narrow** and keep a long strip of land in the middle.

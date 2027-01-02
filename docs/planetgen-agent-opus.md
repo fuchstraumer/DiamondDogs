@@ -31,7 +31,19 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: step B, fast, parallel scopes are in (2027-01-01, 17:29)
+### START HERE: step B, fast, the side thread is the wall (2027-01-01, 18:14)
+
+- **Steps:** A (stable) is done. B (fast): 22.6 → about 17.5 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Staged by her:** C-PERF-07 and C-PERF-08. The code in the tree is exactly that: `bin/rap1` and `bin/rap2`, 77 unit, 41/41 physics, same bits. **Not staged:** only notes (card C-PERF-09, the crash trap in C-PERF-08, this block).
+- **CPU waits tried and taken out** (C-PERF-09): one wait per solve gives nothing in a normal run.
+- **Paused 2027-01-01, evening:** other agents build and run on this machine (bindless for the engine core). Before the first build or GPU run, ask her if the machine is free.
+- **Next, she said yes ("full permission to explore that"), for 2027-01-02:** the side thread. It works 71 ms per update, and the main thread waits for it in almost every update. With rivers and waves off the same GPU work takes 15.9 ms per step, not 17.5. Largest parts: `FloodLand` 17.7 ms, `SolveRivers` 13.4, `SolveSeaMud` 9.3, `UpdateVolcanoes` 8.9. Volcanoes and waves do not need the rivers, so they can run beside them. One more thread is allowed for this: hand the work over through an atomic, as `SideThread` does, no locks. Measure waves first (not timed yet). Prove the bits, then `loop606.py` and `nsys_side.py`. After it, B is done: last check (ask first, about 20 minutes of GPU).
+- **Her steer:** do not spend effort on faults that only show with dozens of programs at once.
+- **Crashes with many programs at once:** a limit of the driver at about 39 programs, not our code and not memory.
+- **Not checked:** whole histories, order 9 (memory and time).
+- **New tools:** `startup.py`, `mem_peak.py`, `crash_many.py`, `iters.py`, `free_side.py`, `solve_list.py`. Test programs of today to delete after her yes: `bin/par1`, `par2`, `rap2`, `skip1` to `skip3`.
+
+### Before: step B, fast, parallel scopes are in (2027-01-01, 17:29)
 
 - **Steps:** A (stable) is done. B (fast): 22.6 → about 17.8 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
 - **Done, not staged:** card C-PERF-07, `SphereMgSetup.cpp`. `bin/par2` = the tree: same bits, 75 unit, 41/41 physics, validation clean. Set-up 3.39 → 3.24 ms per step.

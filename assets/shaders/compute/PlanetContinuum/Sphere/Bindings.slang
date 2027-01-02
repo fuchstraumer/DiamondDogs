@@ -581,20 +581,23 @@ StructuredBuffer<float> FineProlongNormIn;
 StructuredBuffer<float4> CoarseCellPosIn;
 StructuredBuffer<uint4> FineGalFrameWIn;
 StructuredBuffer<uint> FineApRowStartIn;
-StructuredBuffer<uint> FineApColsIn;
 StructuredBuffer<float4> FineApBlocksIn;
 StructuredBuffer<uint> CoarseRestrictStartIn;
 StructuredBuffer<uint> CoarseRestrictListIn;
 StructuredBuffer<float> CoarseGalInverseIn;
 
 // ==== [setup] R A P factors, smoother blocks and the coarsest inverse: rebuilt once per step ====
-// A P on a fine level: block CSR with coarse columns (ascending), and the row of each block
+// A P on a fine level: block CSR, and the terms of each block (MultigridData in SphereTypes.hpp)
 [ls_resource_tags("SameAs:ApRowStart")]
 StructuredBuffer<uint> ApRowStartIn;
-[ls_resource_tags("SameAs:ApCols")]
-StructuredBuffer<uint> ApColsIn;
-[ls_resource_tags("SameAs:ApRowOf")]
-StructuredBuffer<uint> ApRowOfIn;
+[ls_resource_tags("SameAs:ApEntry")]
+StructuredBuffer<uint> ApEntryIn;              // row * 256 + the first term in the row
+[ls_resource_tags("SameAs:ApTerms")]
+StructuredBuffer<uint> ApTermsIn;              // four 8-bit terms: block in the row * 4 + slot
+[ls_resource_tags("SameAs:RapTermStart")]
+StructuredBuffer<uint> RapTermStartIn;
+[ls_resource_tags("SameAs:RapTerms")]
+StructuredBuffer<uint> RapTermsIn;             // two 16-bit terms: restriction entry in the row * 256 + block in the A P row
 [ls_resource_tags("Access:WriteOnly SameAs:ApBlocks")]
 RWStructuredBuffer<float4> ApBlocksOut;
 [ls_resource_tags("SameAs:GalFrameW")]

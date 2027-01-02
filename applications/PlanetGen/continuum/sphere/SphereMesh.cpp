@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,10 @@ namespace continuum::sphere
 
     namespace
     {
+        // Terms of a product pack the position in a row into 6 or 8 bits (MultigridData)
+        constexpr size_t k_MaxRowBlocks = 64u;
+        constexpr size_t k_TermWordBytes = sizeof(uint32_t);
+
         // The distinct columns of one sparse row. The candidates repeat much, so a stamp drops the repeats
         // before the sort
         struct RowColumns
@@ -54,6 +59,8 @@ namespace continuum::sphere
                                  std::vector<uint32_t>& out_cols);
         void BuildProductPattern(MultigridData& data, size_t level);
         void BuildCoarsePattern(MultigridData& data, size_t level);
+        void BuildProductTerms(MultigridData& data, size_t level);
+        void BuildCoarseTerms(MultigridData& data, size_t level);
         void ColourStencil(MultigridData& data);
         [[nodiscard]] RowColumns MakeRowColumns(size_t column_count);
         void AddColumns(RowColumns& set, std::span<const uint32_t> columns, uint32_t stamp) noexcept;
@@ -117,6 +124,10 @@ namespace continuum::sphere
         data.GalCols.resize(levelCount);
         data.ApRowStart.resize(levelCount);
         data.ApCols.resize(levelCount);
+        data.ApEntry.resize(levelCount);
+        data.ApTerms.resize(levelCount);
+        data.RapTermStart.resize(levelCount);
+        data.RapTerms.resize(levelCount);
 
         for (uint32_t order = fine.Order; order > k_MgCoarsestOrder; --order)
         {
@@ -145,6 +156,8 @@ namespace continuum::sphere
                              data.RestrictList[level + 1u]);
             BuildProductPattern(data, level);
             BuildCoarsePattern(data, level);
+            BuildProductTerms(data, level);
+            BuildCoarseTerms(data, level);
         }
 
         return data;
@@ -500,6 +513,118 @@ namespace continuum::sphere
                 AppendSortedRow(set, cols);
                 start[row + 1u] = static_cast<uint32_t>(cols.size());
             }
+        }
+
+        // (A P)[a, J] sums A[a, b] W[b, q] over the blocks b of row a and the slots q whose target is J. Each pair of a
+        // block and a slot is one term of one J, so the terms of a row start at 4 times its first block. Scalar: each
+        // write depends on the one before (SIMD exception b).
+        void BuildProductTerms(MultigridData& data, size_t level)
+        {
+            const std::vector<uint32_t>& rowStart = data.GalRowStart[level];
+            const std::vector<uint32_t>& targets = data.ProlongIdx[level];
+            const std::vector<uint32_t>& apStart = data.ApRowStart[level];
+            std::vector<uint32_t>& entries = data.ApEntry[level];
+            std::vector<uint8_t>& terms = data.ApTerms[level];
+            const size_t rowCount = rowStart.size() - 1u;
+            std::vector<uint32_t> slotOf(data.RestrictStart[level + 1u].size() - 1u, 0u);
+            entries.resize(data.ApCols[level].size() + 1u);
+            terms.resize(data.GalCols[level].size() * 4u);
+
+            for (size_t row = 0; row < rowCount; ++row)
+            {
+                const std::span<const uint32_t> blocks = RowOf(rowStart, data.GalCols[level], row);
+                const std::span<const uint32_t> columns = RowOf(apStart, data.ApCols[level], row);
+                assert(blocks.size() <= k_MaxRowBlocks);
+                std::array<uint32_t, (k_MaxRowBlocks * 4u) + 1u> fill{};
+
+                for (size_t slot = 0; slot < columns.size(); ++slot)
+                {
+                    slotOf[columns[slot]] = static_cast<uint32_t>(slot);
+                }
+
+                for (const uint32_t block : blocks)
+                {
+                    for (size_t q = 0; q < 4u; ++q)
+                    {
+                        ++fill[slotOf[targets[(size_t{ block } * 4u) + q]] + 1u];
+                    }
+                }
+
+                std::partial_sum(fill.begin(), fill.begin() + static_cast<ptrdiff_t>(columns.size()) + 1, fill.begin());
+
+                for (size_t slot = 0; slot < columns.size(); ++slot)
+                {
+                    entries[apStart[row] + slot] = (static_cast<uint32_t>(row) << 8u) | fill[slot];
+                }
+
+                const size_t base = size_t{ rowStart[row] } * 4u;
+
+                for (size_t term = 0; term < blocks.size() * 4u; ++term)
+                {
+                    const uint32_t target = targets[(size_t{ blocks[term / 4u] } * 4u) + (term % 4u)];
+                    terms[base + fill[slotOf[target]]++] = static_cast<uint8_t>(term);
+                }
+            }
+
+            entries.back() = static_cast<uint32_t>(rowCount) << 8u;
+        }
+
+        // A_c[I, J] sums W[a, q]^T (A P)[a, J] over the restriction entries (a, q) of row I whose row of A P has J. Scalar:
+        // as BuildProductTerms.
+        void BuildCoarseTerms(MultigridData& data, size_t level)
+        {
+            const std::vector<uint32_t>& gatherStart = data.RestrictStart[level + 1u];
+            const std::vector<uint32_t>& gatherList = data.RestrictList[level + 1u];
+            const std::vector<uint32_t>& rowStart = data.GalRowStart[level + 1u];
+            const std::vector<uint32_t>& cols = data.GalCols[level + 1u];
+            std::vector<uint32_t>& termStart = data.RapTermStart[level + 1u];
+            std::vector<uint16_t>& terms = data.RapTerms[level + 1u];
+            const size_t rowCount = rowStart.size() - 1u;
+            std::vector<uint32_t> blockOf(rowCount, 0u);
+            std::vector<uint32_t> fill(cols.size(), 0u);
+            termStart.assign(cols.size() + 1u, 0u);
+
+            const auto forEachTerm = [&](auto&& visit)
+            {
+                for (size_t row = 0; row < rowCount; ++row)
+                {
+                    for (uint32_t block = rowStart[row]; block < rowStart[row + 1u]; ++block)
+                    {
+                        blockOf[cols[block]] = block;
+                    }
+
+                    const std::span<const uint32_t> gathered = RowOf(gatherStart, gatherList, row);
+
+                    for (size_t entry = 0; entry < gathered.size(); ++entry)
+                    {
+                        const std::span<const uint32_t> apRow = RowOf(data.ApRowStart[level], data.ApCols[level], gathered[entry] / 4u);
+                        assert(gathered.size() <= 256u && apRow.size() <= 256u);
+
+                        for (size_t slot = 0; slot < apRow.size(); ++slot)
+                        {
+                            visit(blockOf[apRow[slot]], static_cast<uint16_t>((entry << 8u) | slot));
+                        }
+                    }
+                }
+            };
+
+            const auto count = [&termStart](uint32_t block, uint16_t)
+            {
+                ++termStart[size_t{ block } + 1u];
+            };
+            forEachTerm(count);
+
+            std::partial_sum(termStart.begin(), termStart.end(), termStart.begin());
+            std::copy(termStart.begin(), termStart.end() - 1, fill.begin());
+            // the shader reads whole words
+            const size_t perWord = k_TermWordBytes / sizeof(uint16_t);
+            terms.assign((size_t{ termStart.back() } + perWord - 1u) / perWord * perWord, uint16_t{ 0u });
+
+            const auto place = [&terms, &fill](uint32_t block, uint16_t term)
+            {
+                terms[fill[block]++] = term;
+            };
+            forEachTerm(place);
         }
 
         // Level 0 probe colours: two cells may share a colour only if no row holds both (greedy, in cell

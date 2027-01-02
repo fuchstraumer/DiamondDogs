@@ -141,8 +141,12 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
     GalFrameWOut[idx] = turns;
 }
 
+// The terms of a product block that load together: one after the other, each term waits for the one before
+internal static const uint k_ProductBatch = 4u;
+
 // One block of A P per thread, bound on the fine level: (A P)[a, J] = sum over the blocks (a, b) of row a and the
-// prolongation slots q of b whose target is J, of A[a, b] W[b, q]. The thread owns its block, so the sum order is fixed.
+// prolongation slots q of b whose target is J, of A[a, b] W[b, q]. The host lists these terms in the order of the row, so
+// the sum order is fixed.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void GalApCS(uint3 tid : SV_DispatchThreadID)
@@ -154,30 +158,39 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint a = ApRowOfIn[s];
+    const uint entry = ApEntryIn[s];
+    const uint a = entry >> 8u;
 
     if (!IsLand(a))
     {
         return;
     }
 
-    const uint col = ApColsIn[s];
-    const uint begin = GalRowStartIn[a];
-    const uint end = GalRowStartIn[a + 1u];
+    const uint next = ApEntryIn[s + 1u];
+    const uint rowBegin = GalRowStartIn[a];
+    const uint rowTerms = 4u * (GalRowStartIn[a + 1u] - rowBegin);
+    const uint begin = entry & 255u;
+    const uint end = ((next >> 8u) == a) ? (next & 255u) : rowTerms;
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    for (uint fs = begin; fs < end; ++fs)
+    for (uint first = begin; first < end; first += k_ProductBatch)
     {
-        const uint b = GalColsIn[fs];
-        const uint4 src = ProlongIdxIn[b];
+        float4 parts[k_ProductBatch];
 
         [unroll]
-        for (uint q = 0u; q < 4u; ++q)
+        for (uint i = 0u; i < k_ProductBatch; ++i)
         {
-            if (src[q] == col)
-            {
-                acc += BlockMul(GalBlocksIn[fs], UnpackTurn(GalFrameWIn[b][q]));
-            }
+            const uint at = (4u * rowBegin) + min(first + i, end - 1u);
+            const uint term = (ApTermsIn[at >> 2u] >> (8u * (at & 3u))) & 255u;
+            const uint fs = rowBegin + (term >> 2u);
+            const float4 part = BlockMul(GalBlocksIn[fs], UnpackTurn(GalFrameWIn[GalColsIn[fs]][term & 3u]));
+            parts[i] = (first + i < end) ? part : float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+
+        [unroll]
+        for (uint j = 0u; j < k_ProductBatch; ++j)
+        {
+            acc += parts[j];
         }
     }
 
@@ -185,8 +198,8 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
 }
 
 // One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I of
-// W[a, q]^T (A P)[a, J]. Bound on the coarse level; the Fine* slots are the level below. Each thread owns its block,
-// so the sum order is fixed.
+// W[a, q]^T (A P)[a, J]. Bound on the coarse level; the Fine* slots are the level below. The host lists the terms in the
+// order of the restriction row, so the sum order is fixed.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void GalRapCS(uint3 tid : SV_DispatchThreadID)
@@ -199,44 +212,35 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint row = GalRowOfIn[s];
-    const uint col = GalColsIn[s];
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     if (IsLand(row))
     {
-        const uint rBegin = RestrictStartIn[row];
-        const uint rEnd = RestrictStartIn[row + 1u];
+        const uint gatherBegin = RestrictStartIn[row];
+        const uint begin = RapTermStartIn[s];
+        const uint end = RapTermStartIn[s + 1u];
 
-        for (uint e = rBegin; e < rEnd; ++e)
+        for (uint first = begin; first < end; first += k_ProductBatch)
         {
-            const uint entry = RestrictListIn[e];
-            const uint a = entry / 4u;
-            const uint turn = FineGalFrameWIn[a][entry & 3u];
+            float4 parts[k_ProductBatch];
 
-            if (turn == 0u)
+            [unroll]
+            for (uint i = 0u; i < k_ProductBatch; ++i)
             {
-                continue;
+                const uint at = min(first + i, end - 1u);
+                const uint term = (RapTermsIn[at >> 1u] >> (16u * (at & 1u))) & 65535u;
+                const uint entry = RestrictListIn[gatherBegin + (term >> 8u)];
+                const uint a = entry / 4u;
+                const uint turn = FineGalFrameWIn[a][entry & 3u];
+                const float4 part = BlockMul(BlockTranspose(UnpackTurn(turn)), FineApBlocksIn[FineApRowStartIn[a] + (term & 255u)]);
+                // a block of an ocean row of A P is never written
+                parts[i] = (first + i < end && turn != 0u) ? part : float4(0.0f, 0.0f, 0.0f, 0.0f);
             }
 
-            const float4 left = BlockTranspose(UnpackTurn(turn));
-
-            // The columns of a row of A P ascend; stop at the first one past col
-            const uint aBegin = FineApRowStartIn[a];
-            const uint aEnd = FineApRowStartIn[a + 1u];
-
-            for (uint t = aBegin; t < aEnd; ++t)
+            [unroll]
+            for (uint j = 0u; j < k_ProductBatch; ++j)
             {
-                const uint apCol = FineApColsIn[t];
-
-                if (apCol >= col)
-                {
-                    if (apCol == col)
-                    {
-                        acc += BlockMul(left, FineApBlocksIn[t]);
-                    }
-
-                    break;
-                }
+                acc += parts[j];
             }
         }
     }

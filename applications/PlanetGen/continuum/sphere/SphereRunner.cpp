@@ -402,6 +402,8 @@ namespace
                 }
 
                 supplyBytes(keys.GalRowOf, std::as_bytes(std::span{ rowOf }), keys.Prefix + "GalRowOf");
+                supplyBytes(keys.RapTermStart, std::as_bytes(std::span{ mg.RapTermStart[level] }), keys.Prefix + "RapTermStart");
+                supplyBytes(keys.RapTerms, std::as_bytes(std::span{ mg.RapTerms[level] }), keys.Prefix + "RapTerms");
             }
 
             if (level + 1u < level_keys.size())
@@ -409,19 +411,8 @@ namespace
                 supplyBytes(keys.ProlongIdx, std::as_bytes(std::span{ mg.ProlongIdx[level] }), keys.Prefix + "ProlongIdx");
                 supplyBytes(keys.ProlongW, std::as_bytes(std::span{ mg.ProlongW[level] }), keys.Prefix + "ProlongW");
                 supplyBytes(keys.ApRowStart, std::as_bytes(std::span{ mg.ApRowStart[level] }), keys.Prefix + "ApRowStart");
-                supplyBytes(keys.ApCols, std::as_bytes(std::span{ mg.ApCols[level] }), keys.Prefix + "ApCols");
-                const std::vector<uint32_t>& apStart = mg.ApRowStart[level];
-                std::vector<uint32_t> apRowOf(mg.ApCols[level].size(), 0u);
-
-                for (size_t row = 0; row + 1u < apStart.size(); ++row)
-                {
-                    for (uint32_t s = apStart[row]; s < apStart[row + 1u]; ++s)
-                    {
-                        apRowOf[s] = static_cast<uint32_t>(row);
-                    }
-                }
-
-                supplyBytes(keys.ApRowOf, std::as_bytes(std::span{ apRowOf }), keys.Prefix + "ApRowOf");
+                supplyBytes(keys.ApEntry, std::as_bytes(std::span{ mg.ApEntry[level] }), keys.Prefix + "ApEntry");
+                supplyBytes(keys.ApTerms, std::as_bytes(std::span{ mg.ApTerms[level] }), keys.Prefix + "ApTerms");
             }
         }
 

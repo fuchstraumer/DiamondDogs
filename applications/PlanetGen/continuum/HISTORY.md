@@ -82,6 +82,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-PERF-05 | Perf | Fixed | The mantle pass walked through all sources in each cell, the solver read 16 bytes to learn one bit, and the GPU stood still 7 ms per slow update for the CPU's copies: 22.6 → 18.8 ms/step | `MantleAwakeCS`, `LandBits`, `SurfaceReadback` |
 | C-PERF-06 | Perf | Fixed | The frame weights of the V-cycle took 50 MB at level 0 → two 16-bit numbers each: 18.4 → 17.8 ms/step. Independent passes never overlap, because each waits at a barrier | `PackTurn`, `GalBottomCS`, `RestrictList`, `GalInvertCS` |
 | C-PERF-07 | Perf | Fixed | Independent passes of the solver set-up run in parallel scopes: set-up 3.39 → 3.24 ms per step, same bits. The one-workgroup inversion slows down when it shares its SM | `OpenParallel`, `BuildMgSetupGroup`, `k_SmootherLevelsBesideInversion` |
+| C-PERF-08 | Perf | Fixed | Each block of A P and R A P searched its rows for the terms of its sum → the host lists the terms once: the solver set-up 3.24 → 2.24 ms in the trace, 18.0 → 17.4 ms/step, same bits | `ApEntry`, `ApTerms`, `RapTermStart`, `RapTerms`, `GalApCS`, `GalRapCS` |
+| C-PERF-09 | Perf | Rejected | Spare solver steps that the GPU skips, so that the CPU waits once per solve: no gain. The side thread sets the pace now: 17.5 ms/step with it, 15.9 without | `RunIf`, `SolveVelocity`, `SideThread` |
 | C-STAB-01 | Stability | Fixed, budget accepted | Checks before the lock: seed 202 and 110 random planets solve; the crust budget is off by rounding; `worn_km` without wear, `--dump-groups` and two MSVC tests | `WearStepCS`, `ledger_rel_err`, C40, C41 |
 
 ---
@@ -1094,6 +1096,25 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   - In the first version, the passes of level 2 and smaller started only after the inversion ended, although no barrier was between them. Cause not known.
   - A scope is one level: a long pass cannot run beside a chain of short ones (`ArcPropagateCS`, the small A P and R A P).
 - **Not done:** `OceanStepCS`, `SeaMudStepCS` and `SlabStepCS` follow each other, but each already reads at the limit of the VRAM (840 to 875 GB/s). Overlap has little to gain there.
+
+### [C-PERF-08] Listed Terms for A P and R A P (`Fixed` · 2027-01-01)
+- **Case:** As C-PERF-07.
+- **Problem:** Each thread makes one block of a product. To find the terms of its sum, `GalApCS` compared 36 (level 0) to about 108 pairs of a block and a slot, and used about 4 to 6 of them. `GalRapCS` searched one row of A P per restriction entry.
+- **Fix:** The pattern depends on the mesh only, so the host lists the terms once. `ApTerms` has 8 bits per term, `RapTerms` 16. `ApEntry` packs the row and the first term into one word. The shaders load four terms at a time.
+- **Result in the trace (A P and R A P, all levels, with the smoothers beside them):** 1,920 → 950 us. Level 0 A P 353 → 237, level 1 R A P 545 → 281. Both now read VRAM at about 800 GB/s, so the search was the limit before, and VRAM is now.
+- **Whole step:** 18.0 → 17.4 ms (`loop606.py`, three rounds; the ranges overlap a little). The trace has a lower clock, so it shows a larger gain. With rivers and waves off, so that the side thread does not set the pace: 17.4 → 15.9 ms (C-PERF-09).
+- **Checks:** Same bits over 20 My (order 7), 77 unit (two new: `test_multigrid.cpp`), 41/41 physics, no validation messages with both assemblies.
+- **Cost:** 148 MB more GPU memory at order 8 (about four times that at order 9), and 0.7 s more start time at order 8 (`tools/startup.py`).
+- **Limits of the packing:** 2^24 cells (order 10), 64 blocks per row, 256 restriction entries per row.
+- **Trap, many programs at once:** about 39 programs can use the GPU at the same time. The next ones crash in `nvoglv64.dll` while the device starts (write to address 0x60). It is not memory: 45 planets of order 4 crash with 36 of 67 GB in use, and 30 of order 7 run with 59 GB and 15.6 GB on the GPU. The program before this change does the same (`tools/crash_many.py`). The physics tests start up to 45 programs when their three groups run together, so run the groups one after the other (`phys.sh`).
+
+### [C-PERF-09] One Wait per Solve (`Rejected` · 2027-01-01)
+- **Idea:** The host sends one step fewer than the last solve took, reads the state, sends more, and reads again at the end. 83 % of the solves need more than the first batch, and about 14 % waste V-cycles. Instead: send spare steps that do nothing on the GPU, and wait once.
+- **With `RunIf` on each pass of a step:** same bits, but conditional rendering stalls about 3 us at each pass: 865 → 1,065 us per solver step in the trace.
+- **With a flag that the V-cycle shaders read:** same bits, about 20 us more per solver step. The trace showed 1.1 ms less per step.
+- **In a normal run: no gain.** 17.5 ms before, 17.6 to 17.9 with 0 to 3 spare steps. With rivers and waves off: 15.9 before, 15.8 to 16.2 after. The waits in the traces were mostly an effect of the trace. Taken out. The code is in `tools/skip_steps.patch`.
+- **Found on the way:** the main thread waits 2 to 23 ms for the side thread in almost every slow update (`tools/nsys_side.py`). With rivers and waves off (`tools/free_side.py`), C-PERF-08 alone gives 17.4 → 15.9 ms. With them, most of that gain is hidden.
+- **Trap:** Do not take GPU idle time from a trace with counters as a gain. Build the change, then measure a normal run.
 
 ### [C-STAB-01] Stability Checks Before the Lock (`Fixed` · 2027-01-01)
 - **Symbols / Files:** `WearStepCS`, `GpuMgDebugPoint`, `Batch.inl`, `MathDoubleBackendAVX.inl`, C40, C41; tools `volc202.py`, `safe_controls.py`, `ledger_parts.py`, `flow_rounding.py`

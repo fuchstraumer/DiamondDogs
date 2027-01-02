@@ -63,8 +63,10 @@ namespace continuum::sphere::detail
                     .GalRowOf = runtimeKey(prefix + "GalRowOf"),
                     .GalFrameW = runtimeKey(prefix + "GalFrameW"),
                     .ApRowStart = runtimeKey(prefix + "ApRowStart"),
-                    .ApCols = runtimeKey(prefix + "ApCols"),
-                    .ApRowOf = runtimeKey(prefix + "ApRowOf"),
+                    .ApEntry = runtimeKey(prefix + "ApEntry"),
+                    .ApTerms = runtimeKey(prefix + "ApTerms"),
+                    .RapTermStart = runtimeKey(prefix + "RapTermStart"),
+                    .RapTerms = runtimeKey(prefix + "RapTerms"),
                     .ApBlocks = runtimeKey(prefix + "ApBlocks"),
                     .GalInverse = runtimeKey(prefix + "GalInverse"),
                     .GalSmoothInv = runtimeKey(prefix + "GalSmoothInv"),
@@ -97,6 +99,12 @@ namespace continuum::sphere::detail
                     });
                     DeclarePersistentBuffer(graph, keys.CellCoeff, levelF1 * 4, cfg);
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.RapTermStart, .ByteSize = (galEntries + 1) * 4 });
+                    graph.Import(loom::BufferImportDeclaration
+                    {
+                        .Key = keys.RapTerms,
+                        .ByteSize = static_cast<int64_t>(cfg.LevelRapTerms[static_cast<size_t>(level)]) * static_cast<int64_t>(sizeof(uint16_t)),
+                    });
                 }
                 else if (cfg.GalAssemble == GalAssembleKind::Probe)
                 {
@@ -119,8 +127,8 @@ namespace continuum::sphere::detail
                     DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 4, cfg);
                     const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
-                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
-                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApEntry, .ByteSize = (apEntries + 1) * 4 });
+                    graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApTerms, .ByteSize = galEntries * 4 });
                     DeclarePersistentBuffer(graph, keys.ApBlocks, apEntries * 16, cfg);
                     DeclarePersistentBuffer(graph, keys.GalSmoothInv, levelF1 * 4, cfg);
                     DeclarePersistentBuffer(graph, keys.MgXMid, levelF1 * 2, cfg);

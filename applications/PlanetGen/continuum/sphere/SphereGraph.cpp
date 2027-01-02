@@ -318,6 +318,13 @@ namespace continuum::sphere
             levelApEntries.push_back(static_cast<int32_t>(cols.size()));
         }
 
+        std::vector<int32_t> levelRapTerms;
+        levelRapTerms.reserve(mg.RapTerms.size());
+        for (const std::vector<uint16_t>& terms : mg.RapTerms)
+        {
+            levelRapTerms.push_back(static_cast<int32_t>(terms.size()));
+        }
+
         if (levelCells.back() != k_GalDirectCells)
         {
             std::println(stderr, "PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}", levelCells.back(), k_GalDirectCells);
@@ -371,6 +378,7 @@ namespace continuum::sphere
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .LevelApEntries = std::move(levelApEntries),
+            .LevelRapTerms = std::move(levelRapTerms),
             .ProbeColours = mg.ColourCount,
             .CornerCount = static_cast<int32_t>(mesh.CornerCells.size() / 4u),
             .GalAssemble = options.GalAssemble,

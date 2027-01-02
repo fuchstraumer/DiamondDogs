@@ -275,6 +275,11 @@ namespace continuum::sphere
         std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
         std::vector<std::vector<uint32_t>> ApRowStart;         // per level as the fine side: A P row offsets (cells + 1)
         std::vector<std::vector<uint32_t>> ApCols;             // per level as the fine side: A P coarse columns, ascending
+        // The sums of the two products, listed once: GalApCS and GalRapCS do not search.
+        std::vector<std::vector<uint32_t>> ApEntry;            // per A P block: row * 256 + its first term in the row; one more at the end
+        std::vector<std::vector<uint8_t>> ApTerms;             // 4 per block of A, row by row: block in the row * 4 + slot
+        std::vector<std::vector<uint32_t>> RapTermStart;       // per level as the coarse side: blocks + 1 offsets
+        std::vector<std::vector<uint16_t>> RapTerms;           // restriction entry in the row * 256 + block in the A P row
         std::vector<uint32_t> Colour;                          // level 0: probe colour of each cell
         uint32_t ColourCount;
     };
@@ -302,6 +307,7 @@ namespace continuum::sphere
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         std::vector<int32_t> LevelApEntries;
+        std::vector<int32_t> LevelRapTerms;
         uint32_t ProbeColours;
         int32_t CornerCount;
         GalAssembleKind GalAssemble;
@@ -332,8 +338,10 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalRowOf;
         loom::ResourceKey<loom::Buffer> GalFrameW;
         loom::ResourceKey<loom::Buffer> ApRowStart;
-        loom::ResourceKey<loom::Buffer> ApCols;
-        loom::ResourceKey<loom::Buffer> ApRowOf;
+        loom::ResourceKey<loom::Buffer> ApEntry;
+        loom::ResourceKey<loom::Buffer> ApTerms;
+        loom::ResourceKey<loom::Buffer> RapTermStart;
+        loom::ResourceKey<loom::Buffer> RapTerms;
         loom::ResourceKey<loom::Buffer> ApBlocks;
         loom::ResourceKey<loom::Buffer> GalInverse;
         loom::ResourceKey<loom::Buffer> GalSmoothInv;
