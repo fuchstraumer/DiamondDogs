@@ -86,6 +86,22 @@ struct PreparedMeshPart
     std::vector<uint32_t> Indices;
 };
 
+struct DebrisCompBox
+{
+    bool Valid{ false };
+    math::Float3 Min{ 0.0f, 0.0f, 0.0f };
+    math::Float3 Max{ 0.0f, 0.0f, 0.0f };
+    float Diag{ 0.0f };
+};
+
+void PrunePartDebris(PreparedMeshPart& part,
+                     size_t part_vertex_offset,
+                     std::span<const uint32_t> position_remap,
+                     std::vector<int32_t>& parent,
+                     std::span<const DebrisCompBox> boxes,
+                     int32_t largest_root,
+                     float threshold);
+
 void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relative_size);
 
 [[nodiscard]] bool PreparePart(const vy::cook::CanonicalMesh& source,
@@ -867,6 +883,88 @@ void FilterDegenerateTriangles(std::span<const vy::cook::CanonicalVertex> vertic
     }
 }
 
+void PrunePartDebris(PreparedMeshPart& part,
+                     size_t part_vertex_offset,
+                     std::span<const uint32_t> position_remap,
+                     std::vector<int32_t>& parent,
+                     std::span<const DebrisCompBox> boxes,
+                     int32_t largest_root,
+                     float threshold)
+{
+    constexpr double k_DebrisAreaKeepFraction = 0.001;
+
+    std::vector<uint32_t>& indices = part.Indices;
+    double partTotalArea = 0.0;
+    double partSmallArea = 0.0;
+    int32_t partLargestRoot = -1;
+    float partLargestDiag = -1.0f;
+
+    for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+    {
+        const math::Vector p0 = math::ToVector(part.Vertices[indices[i]].Position);
+        const math::Vector p1 = math::ToVector(part.Vertices[indices[i + 1u]].Position);
+        const math::Vector p2 = math::ToVector(part.Vertices[indices[i + 2u]].Position);
+        const double triArea = 0.5 * static_cast<double>((p1 - p0).Cross(p2 - p0).Length<3>());
+        const int32_t root =
+            FindRoot(parent, static_cast<int32_t>(position_remap[part_vertex_offset + indices[i]]));
+        const float diag = boxes[static_cast<size_t>(root)].Diag;
+
+        partTotalArea += triArea;
+
+        if (root != largest_root && diag < threshold)
+        {
+            partSmallArea += triArea;
+        }
+
+        if (diag > partLargestDiag)
+        {
+            partLargestDiag = diag;
+            partLargestRoot = root;
+        }
+    }
+
+    // Keep all small pieces when they make up more than 0.1% of this part's area (e.g. spines, leaves, bolts).
+    if (partTotalArea > 0.0 && partSmallArea > (partTotalArea * k_DebrisAreaKeepFraction))
+    {
+        return;
+    }
+
+    std::vector<uint32_t> kept;
+    kept.reserve(indices.size());
+
+    for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+    {
+        const int32_t root =
+            FindRoot(parent, static_cast<int32_t>(position_remap[part_vertex_offset + indices[i]]));
+        const float diag = boxes[static_cast<size_t>(root)].Diag;
+
+        if (root == largest_root || diag >= threshold)
+        {
+            kept.push_back(indices[i]);
+            kept.push_back(indices[i + 1u]);
+            kept.push_back(indices[i + 2u]);
+        }
+    }
+
+    if (kept.empty() && partLargestRoot >= 0)
+    {
+        for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
+        {
+            const int32_t root =
+                FindRoot(parent, static_cast<int32_t>(position_remap[part_vertex_offset + indices[i]]));
+
+            if (root == partLargestRoot)
+            {
+                kept.push_back(indices[i]);
+                kept.push_back(indices[i + 1u]);
+                kept.push_back(indices[i + 2u]);
+            }
+        }
+    }
+
+    indices = std::move(kept);
+}
+
 void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relative_size)
 {
     if (debris_relative_size <= 0.0f || parts.empty())
@@ -927,13 +1025,6 @@ void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relati
         }
     }
 
-    struct CompBox
-    {
-        bool Valid{ false };
-        math::Float3 Min{ 0.0f, 0.0f, 0.0f };
-        math::Float3 Max{ 0.0f, 0.0f, 0.0f };
-    };
-
     math::Vector wholeMin = math::ToVector(allPositions[0]);
     math::Vector wholeMax = wholeMin;
 
@@ -951,7 +1042,7 @@ void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relati
         return;
     }
 
-    std::vector<CompBox> boxes(totalVerts);
+    std::vector<DebrisCompBox> boxes(totalVerts);
 
     for (size_t p = 0u; p < parts.size(); ++p)
     {
@@ -961,7 +1052,7 @@ void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relati
         {
             const size_t globalIdx = base + idx;
             const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[globalIdx]));
-            CompBox& box = boxes[static_cast<size_t>(root)];
+            DebrisCompBox& box = boxes[static_cast<size_t>(root)];
             const math::Float3& pos = allPositions[globalIdx];
 
             if (!box.Valid)
@@ -990,38 +1081,24 @@ void PruneDebrisTriangles(std::span<PreparedMeshPart> parts, float debris_relati
         }
 
         const math::Vector ext = math::ToVector(boxes[i].Max) - math::ToVector(boxes[i].Min);
-        const float diag = ext.Length<3>();
+        boxes[i].Diag = ext.Length<3>();
 
-        if (diag > largestDiag)
+        if (boxes[i].Diag > largestDiag)
         {
-            largestDiag = diag;
+            largestDiag = boxes[i].Diag;
             largestRoot = static_cast<int32_t>(i);
         }
     }
 
     for (size_t p = 0u; p < parts.size(); ++p)
     {
-        const size_t base = static_cast<size_t>(partVertOffsets[p]);
-        std::vector<uint32_t>& indices = parts[p].Indices;
-        std::vector<uint32_t> kept;
-        kept.reserve(indices.size());
-
-        for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
-        {
-            const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[base + indices[i]]));
-            const CompBox& box = boxes[static_cast<size_t>(root)];
-            const math::Vector ext = math::ToVector(box.Max) - math::ToVector(box.Min);
-            const float diag = ext.Length<3>();
-
-            if (root == largestRoot || diag >= threshold)
-            {
-                kept.push_back(indices[i]);
-                kept.push_back(indices[i + 1u]);
-                kept.push_back(indices[i + 2u]);
-            }
-        }
-
-        indices = std::move(kept);
+        PrunePartDebris(parts[p],
+                        static_cast<size_t>(partVertOffsets[p]),
+                        positionRemap,
+                        parent,
+                        boxes,
+                        largestRoot,
+                        threshold);
     }
 }
 

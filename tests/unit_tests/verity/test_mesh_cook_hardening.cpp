@@ -197,8 +197,8 @@ TEST(MeshCookHardeningTest, A1b_WholeMeshDebrisFilterKeepsInsetMaterialPatchesAn
         MakeMultiMaterialPlateWithInsetAndLooseSquares(plateTris, insetTris);
     ASSERT_EQ(vy::cook::ValidateCanonicalMesh(input), vy::cook::CanonicalMeshError::Success);
     ASSERT_EQ(input.Parts.size(), 2u);
-    ASSERT_EQ(input.Parts[0].IndexCount / 3, plateTris);
-    ASSERT_EQ(input.Parts[1].IndexCount / 3, insetTris * 2);
+    ASSERT_EQ(input.Parts[0].IndexCount / 3, plateTris + 40);
+    ASSERT_EQ(input.Parts[1].IndexCount / 3, insetTris);
 
     const std::filesystem::path ddmcPath = harness.Temp.Path / "multimat_plate.ddmc";
     WriteBinaryFile(ddmcPath, vy::cook::WriteCanonicalMesh(input));
@@ -212,6 +212,149 @@ TEST(MeshCookHardeningTest, A1b_WholeMeshDebrisFilterKeepsInsetMaterialPatchesAn
     EXPECT_EQ(optimized->Parts[1].IndexCount / 3, insetTris);
     EXPECT_EQ(static_cast<int32_t>(optimized->Indices.size() / 3u), plateTris + insetTris);
     EXPECT_LE(optimized->Bounds.Max.x, 5.01f);
+}
+
+TEST(MeshCookHardeningTest, F8_DebrisAreaRuleKeepsCactusSpinesAndSoloBoltAndPrunesRockSpecks)
+{
+    CookHarness harness{ "f8_debris_area" };
+    vy::cook::MeshOptimizeParams params{};
+    params.DebrisRelativeSize = 0.001f;
+
+    // 1. 5,000 loose spines on a cactus (same part, >0.1% of part area): all survive.
+    {
+        vy::cook::CanonicalMesh cactus{};
+        // 1 m x 2 m x 1 m cactus body (surface area = 10 m^2, whole diag ~ 2.45 m, threshold ~ 2.45 mm).
+        AppendFlatQuad(cactus, { -0.5f, 0.0f, 0.5f }, { 0.5f, 0.0f, 0.5f }, { 0.5f, 2.0f, 0.5f }, { -0.5f, 2.0f, 0.5f });
+        AppendFlatQuad(cactus, { 0.5f, 0.0f, -0.5f }, { -0.5f, 0.0f, -0.5f }, { -0.5f, 2.0f, -0.5f }, { 0.5f, 2.0f, -0.5f });
+        AppendFlatQuad(cactus, { -0.5f, 0.0f, -0.5f }, { -0.5f, 0.0f, 0.5f }, { -0.5f, 2.0f, 0.5f }, { -0.5f, 2.0f, -0.5f });
+        AppendFlatQuad(cactus, { 0.5f, 0.0f, 0.5f }, { 0.5f, 0.0f, -0.5f }, { 0.5f, 2.0f, -0.5f }, { 0.5f, 2.0f, 0.5f });
+        AppendFlatQuad(cactus, { -0.5f, 2.0f, 0.5f }, { 0.5f, 2.0f, 0.5f }, { 0.5f, 2.0f, -0.5f }, { -0.5f, 2.0f, -0.5f });
+        AppendFlatQuad(cactus, { -0.5f, 0.0f, -0.5f }, { 0.5f, 0.0f, -0.5f }, { 0.5f, 0.0f, 0.5f }, { -0.5f, 0.0f, 0.5f });
+        const int32_t bodyTris = static_cast<int32_t>(cactus.Indices.size() / 3u);
+
+        // 5,000 loose 2 mm x 2 mm spine triangles (diag ~ 2 mm < 2.45 mm, area = 2e-6 m^2 each -> 0.01 m^2 = 0.1%+; use 2.2 mm -> 0.12%).
+        constexpr int32_t k_SpineCount = 5000;
+        constexpr float k_SpineLen = 0.0022f;
+
+        for (int32_t i = 0; i < k_SpineCount; ++i)
+        {
+            const float x = -0.45f + (static_cast<float>(i % 100) * 0.009f);
+            const float y = 0.1f + (static_cast<float>(i / 100) * 0.036f);
+            const float z = 0.51f;
+            AppendFlatTriangle(cactus,
+                               { x, y, z },
+                               { x + k_SpineLen, y, z },
+                               { x, y + k_SpineLen, z });
+        }
+
+        cactus.Bounds = vy::cook::ComputeCanonicalBounds(cactus.Vertices);
+        cactus.Parts.push_back(vy::cook::CanonicalMeshPart
+                               {
+                                   .NodeName = "Cactus",
+                                   .MaterialSlotName = "CactusMat",
+                                   .MaterialSlotIndex = 0,
+                                   .VertexOffset = 0,
+                                   .VertexCount = static_cast<int32_t>(cactus.Vertices.size()),
+                                   .IndexOffset = 0,
+                                   .IndexCount = static_cast<int32_t>(cactus.Indices.size()),
+                                   .Bounds = cactus.Bounds,
+                               });
+        const std::filesystem::path ddmcPath = harness.Temp.Path / "cactus.ddmc";
+        WriteBinaryFile(ddmcPath, vy::cook::WriteCanonicalMesh(cactus));
+
+        const std::optional<vy::cook::CanonicalMesh> opt = RunMeshOptimize(harness, ddmcPath, params);
+        ASSERT_TRUE(opt.has_value());
+        EXPECT_EQ(static_cast<int32_t>(opt->Indices.size() / 3u), bodyTris + k_SpineCount);
+    }
+
+    // 2. Twenty stray 1 mm specks on a 2 m rock (same part, <0.1% of part area): all pruned.
+    {
+        vy::cook::CanonicalMesh rock{};
+        AppendFlatQuad(rock, { -1.0f, -1.0f, 1.0f }, { 1.0f, -1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { -1.0f, 1.0f, 1.0f });
+        AppendFlatQuad(rock, { 1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f, -1.0f }, { -1.0f, 1.0f, -1.0f }, { 1.0f, 1.0f, -1.0f });
+        AppendFlatQuad(rock, { -1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f, 1.0f }, { -1.0f, 1.0f, 1.0f }, { -1.0f, 1.0f, -1.0f });
+        AppendFlatQuad(rock, { 1.0f, -1.0f, 1.0f }, { 1.0f, -1.0f, -1.0f }, { 1.0f, 1.0f, -1.0f }, { 1.0f, 1.0f, 1.0f });
+        AppendFlatQuad(rock, { -1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, -1.0f }, { -1.0f, 1.0f, -1.0f });
+        AppendFlatQuad(rock, { -1.0f, -1.0f, -1.0f }, { 1.0f, -1.0f, -1.0f }, { 1.0f, -1.0f, 1.0f }, { -1.0f, -1.0f, 1.0f });
+        const int32_t rockTris = static_cast<int32_t>(rock.Indices.size() / 3u);
+
+        for (int32_t i = 0; i < 20; ++i)
+        {
+            const float x = 1.5f + (static_cast<float>(i) * 0.01f);
+            AppendFlatQuad(rock,
+                           { x, 0.0f, 0.001f },
+                           { x + 0.001f, 0.0f, 0.001f },
+                           { x + 0.001f, 0.0f, 0.0f },
+                           { x, 0.0f, 0.0f });
+        }
+
+        rock.Bounds = vy::cook::ComputeCanonicalBounds(rock.Vertices);
+        rock.Parts.push_back(vy::cook::CanonicalMeshPart
+                             {
+                                 .NodeName = "Rock",
+                                 .MaterialSlotName = "RockMat",
+                                 .MaterialSlotIndex = 0,
+                                 .VertexOffset = 0,
+                                 .VertexCount = static_cast<int32_t>(rock.Vertices.size()),
+                                 .IndexOffset = 0,
+                                 .IndexCount = static_cast<int32_t>(rock.Indices.size()),
+                                 .Bounds = rock.Bounds,
+                             });
+        const std::filesystem::path ddmcPath = harness.Temp.Path / "rock.ddmc";
+        WriteBinaryFile(ddmcPath, vy::cook::WriteCanonicalMesh(rock));
+
+        const std::optional<vy::cook::CanonicalMesh> opt = RunMeshOptimize(harness, ddmcPath, params);
+        ASSERT_TRUE(opt.has_value());
+        EXPECT_EQ(static_cast<int32_t>(opt->Indices.size() / 3u), rockTris);
+    }
+
+    // 3. 5 mm bolt as its own part on a 10 m plate: bolt survives.
+    {
+        vy::cook::CanonicalMesh mesh{};
+        AppendFlatQuad(mesh, { -5.0f, 0.0f, 5.0f }, { 5.0f, 0.0f, 5.0f }, { 5.0f, 0.0f, -5.0f }, { -5.0f, 0.0f, -5.0f });
+        const int32_t plateVerts = static_cast<int32_t>(mesh.Vertices.size());
+        const int32_t plateIndices = static_cast<int32_t>(mesh.Indices.size());
+
+        AppendFlatQuad(mesh, { 0.0f, 0.01f, 0.005f }, { 0.005f, 0.01f, 0.005f }, { 0.005f, 0.01f, 0.0f }, { 0.0f, 0.01f, 0.0f });
+        const int32_t boltVerts = static_cast<int32_t>(mesh.Vertices.size()) - plateVerts;
+        const int32_t boltIndices = static_cast<int32_t>(mesh.Indices.size()) - plateIndices;
+
+        mesh.Bounds = vy::cook::ComputeCanonicalBounds(mesh.Vertices);
+        mesh.Parts.push_back(vy::cook::CanonicalMeshPart
+                             {
+                                 .NodeName = "Plate",
+                                 .MaterialSlotName = "Steel",
+                                 .MaterialSlotIndex = 0,
+                                 .VertexOffset = 0,
+                                 .VertexCount = plateVerts,
+                                 .IndexOffset = 0,
+                                 .IndexCount = plateIndices,
+                                 .Bounds = vy::cook::ComputeCanonicalBounds(
+                                     std::span<const vy::cook::CanonicalVertex>{ mesh.Vertices.data(),
+                                                                                 static_cast<size_t>(plateVerts) }),
+                             });
+        mesh.Parts.push_back(vy::cook::CanonicalMeshPart
+                             {
+                                 .NodeName = "Bolt",
+                                 .MaterialSlotName = "Brass",
+                                 .MaterialSlotIndex = 1,
+                                 .VertexOffset = plateVerts,
+                                 .VertexCount = boltVerts,
+                                 .IndexOffset = plateIndices,
+                                 .IndexCount = boltIndices,
+                                 .Bounds = vy::cook::ComputeCanonicalBounds(
+                                     std::span<const vy::cook::CanonicalVertex>{ mesh.Vertices.data() + plateVerts,
+                                                                                 static_cast<size_t>(boltVerts) }),
+                             });
+        const std::filesystem::path ddmcPath = harness.Temp.Path / "plate_bolt.ddmc";
+        WriteBinaryFile(ddmcPath, vy::cook::WriteCanonicalMesh(mesh));
+
+        const std::optional<vy::cook::CanonicalMesh> opt = RunMeshOptimize(harness, ddmcPath, params);
+        ASSERT_TRUE(opt.has_value());
+        ASSERT_EQ(opt->Parts.size(), 2u);
+        EXPECT_EQ(opt->Parts[0].IndexCount, plateIndices);
+        EXPECT_EQ(opt->Parts[1].IndexCount, boltIndices);
+    }
 }
 
 TEST(MeshCookHardeningTest, A2_WholeMeshLodsKeepSuzanneWatertightAndPreserveVanishingPart)
@@ -996,12 +1139,12 @@ vy::cook::CanonicalMesh MakeMultiMaterialPlateWithInsetAndLooseSquares(int32_t& 
     out_plate_tris = static_cast<int32_t>(plateMesh.Indices.size() / 3u);
     out_inset_tris = static_cast<int32_t>(patchMesh.Indices.size() / 3u);
 
-    // Twenty loose 5 mm squares 1 m past the plate edge in the same second material.
+    // Twenty loose 5 mm squares 1 m past the plate edge in the plate's part (<0.1% of plate area).
     for (int32_t i = 0; i < k_PatchCount; ++i)
     {
         const float x0 = 6.0f + (static_cast<float>(i) * 0.02f);
         const float x1 = x0 + k_PatchSize;
-        AppendFlatQuad(patchMesh,
+        AppendFlatQuad(plateMesh,
                        { x0, 0.0f, k_PatchSize },
                        { x1, 0.0f, k_PatchSize },
                        { x1, 0.0f, 0.0f },
