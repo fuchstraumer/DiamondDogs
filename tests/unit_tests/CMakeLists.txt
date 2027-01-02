@@ -4,9 +4,15 @@ cmake_minimum_required(VERSION 3.10)
 include(GoogleTest)
 include("${PROJECT_SOURCE_DIR}/cmake/SchemaLock.cmake")
 
+# Shared gtest/gmock main that silences Windows CRT/WER crash and assert dialogs.
+add_library(dd_gtest_main STATIC dd_gtest_main.cpp)
+target_link_libraries(dd_gtest_main PUBLIC gtest gmock)
+set_target_properties(dd_gtest_main PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(dd_gtest_main PROPERTIES FOLDER "Tests/UnitTests")
+
 # Common test settings
 set(UNIT_TEST_COMPILE_OPTIONS)
-set(UNIT_TEST_LINK_LIBRARIES gtest_main gmock_main)
+set(UNIT_TEST_LINK_LIBRARIES dd_gtest_main gtest gmock)
 
 if(MSVC)
     list(APPEND UNIT_TEST_COMPILE_OPTIONS
