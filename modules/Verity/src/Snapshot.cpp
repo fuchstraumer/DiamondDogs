@@ -1,7 +1,9 @@
 #include "verity/Snapshot.hpp"
-#include <blake3.h>
+#include "verity/BlobStore.hpp"
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <span>
 #include <utility>
 
 namespace vy
@@ -361,16 +363,6 @@ int32_t SnapshotStore::PendingRetiredCount() const noexcept
 
 BlobDigest HashCanonicalJson(std::string_view canonical_json) noexcept
 {
-    blake3_hasher hasher;
-    blake3_hasher_init(&hasher);
-
-    if (!canonical_json.empty())
-    {
-        blake3_hasher_update(&hasher, canonical_json.data(), canonical_json.size());
-    }
-
-    BlobDigest digest{};
-    blake3_hasher_finalize(&hasher, digest.Bytes.data(), digest.Bytes.size());
-    return digest;
+    return ComputeBlobDigest(std::as_bytes(std::span{ canonical_json }));
 }
 } // namespace vy

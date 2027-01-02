@@ -3,9 +3,9 @@
 #include "io/AppendFile.hpp"
 #include "io/TextFile.hpp"
 #include "verity/Proposal.hpp"
+#include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
-#include <blake3.h>
 #include <cstddef>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -24,17 +24,6 @@ namespace vy
 namespace
 {
     using Json = nlohmann::json;
-
-    std::string ComputeBlake3Hex(std::string_view text)
-    {
-        blake3_hasher hasher;
-        blake3_hasher_init(&hasher);
-        blake3_hasher_update(&hasher, text.data(), text.size());
-
-        BlobDigest digest{};
-        blake3_hasher_finalize(&hasher, digest.Bytes.data(), digest.Bytes.size());
-        return digest.ToHex();
-    }
 
     std::optional<ProposerKind> ParseProposerKind(std::string_view text) noexcept
     {
@@ -107,7 +96,7 @@ namespace
         }
 
         const std::string canonicalPayload = detail::FormatCompactJson(*payloadIt);
-        const std::string expectedHash = ComputeBlake3Hex(canonicalPayload);
+        const std::string expectedHash = HashCanonicalJson(canonicalPayload).ToHex();
         const std::string& storedHash = hashIt->get_ref<const std::string&>();
 
         if (storedHash != expectedHash)
@@ -513,7 +502,7 @@ JournalResult SessionJournal::appendRecord(Revision rev,
     payload["deletedAssets"] = std::move(deletedAssetsJson);
 
     const std::string canonicalPayload = detail::FormatCompactJson(payload);
-    const std::string hashHex = ComputeBlake3Hex(canonicalPayload);
+    const std::string hashHex = HashCanonicalJson(canonicalPayload).ToHex();
 
     std::string line;
     line.reserve(canonicalPayload.size() + 97);
