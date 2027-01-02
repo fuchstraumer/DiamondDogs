@@ -37,6 +37,7 @@ constexpr std::array<std::byte, 4> k_DdtxMagic
 constexpr size_t k_DdtxHeaderBytes = 16;
 constexpr int32_t k_MinDimension = 4;
 constexpr int32_t k_MaxDimension = 4096;
+constexpr uint32_t k_MaxDecodedInputEdge = 16384u;
 constexpr size_t k_MaxEncodedSourceBytes = 256ull * 1024ull * 1024ull;
 constexpr uint64_t k_BaseRamBytes = 128ull * 1024ull * 1024ull;
 constexpr uint64_t k_MaxRamEstimateBytes = 2048ull * 1024ull * 1024ull;
@@ -51,6 +52,21 @@ constexpr std::array<std::string_view, 4> k_InputFormatFields
 constexpr std::array<std::string_view, 4> k_InputLetters{ "A", "B", "C", "D" };
 constexpr std::array<std::string_view, 4> k_PackFieldNames{ "PackR", "PackG", "PackB", "PackA" };
 
+[[nodiscard]] bool ReadPngDimensions(std::span<const std::byte> bytes,
+                                     uint32_t& out_width,
+                                     uint32_t& out_height) noexcept;
+[[nodiscard]] bool IsJpegSofMarker(uint8_t marker) noexcept;
+[[nodiscard]] bool ReadJpegSofDimensions(std::span<const std::byte> bytes,
+                                         size_t seg_pos,
+                                         uint32_t seg_len,
+                                         uint32_t& out_width,
+                                         uint32_t& out_height) noexcept;
+[[nodiscard]] bool ReadJpegDimensions(std::span<const std::byte> bytes,
+                                      uint32_t& out_width,
+                                      uint32_t& out_height) noexcept;
+[[nodiscard]] uint64_t ComputeDownsampledPixels(uint32_t width,
+                                                uint32_t height,
+                                                uint32_t max_edge) noexcept;
 [[nodiscard]] std::array<vy::cook::BasisInputFormat, 4> InputFormatsOf(
     const vy::cook::BasisEncodeParams& params) noexcept;
 [[nodiscard]] std::array<vy::cook::ChannelPick, 4> ChannelPicksOf(
@@ -149,16 +165,19 @@ uint64_t BasisEncodeKind::RamBytes(const Params& params, const cc::Inputs& input
 {
     const std::array<BasisInputFormat, 4> formats = InputFormatsOf(params);
     const std::array<ChannelPick, 4> picks = ChannelPicksOf(params);
-    const uint64_t maxEdge = static_cast<uint64_t>(std::clamp(params.MaxResolution, 16, k_MaxDimension));
+    const uint32_t maxEdgeU32 = static_cast<uint32_t>(std::clamp(params.MaxResolution, 16, k_MaxDimension));
+    const uint64_t maxEdge = static_cast<uint64_t>(maxEdgeU32);
 
     uint64_t maxSingleDecode = 0ull;
+    uint64_t maxExtraPreDownsamplePlane = 0ull;
     uint64_t maxOutputPixels = 0ull;
     uint64_t sumEncodedBytes = 0ull;
     uint64_t sumPlaneBytes = 0ull;
     bool hasAnyInput = false;
 
-    // VerityBasisEncoder decodes one input at a time, retains only used single-channel planes,
-    // frees each RGBA buffer before loading the next, and packs into one RGBA8 output.
+    // VerityBasisEncoder decodes one input at a time, extracts only used single-channel planes
+    // directly from stbi_uc* before freeing it, downsamples each plane to MaxResolution, and
+    // packs into one RGBA8 output.
     for (int32_t i = 0; i < k_BasisMaxInputs; ++i)
     {
         const int32_t slotIdx = i + 1;
@@ -175,21 +194,55 @@ uint64_t BasisEncodeKind::RamBytes(const Params& params, const cc::Inputs& input
 
         const uint32_t usedMask = InputUsedChannelMask(picks, i);
         const uint64_t usedLanes = static_cast<uint64_t>(std::max(1, std::popcount(usedMask)));
-        uint64_t pixels = maxEdge * maxEdge;
+        uint64_t decodePixels = maxEdge * maxEdge;
+        uint64_t outputPixels = decodePixels;
+        const BasisInputFormat fmt = formats[static_cast<size_t>(i)];
 
-        if (formats[static_cast<size_t>(i)] == BasisInputFormat::Ddtx)
+        if (fmt == BasisInputFormat::Ddtx)
         {
             RawRgbaImageHeader header{};
 
             if (ReadRawRgbaImageHeader(sourceBytes, header))
             {
-                pixels = static_cast<uint64_t>(header.Width) * static_cast<uint64_t>(header.Height);
+                const uint32_t w = static_cast<uint32_t>(header.Width);
+                const uint32_t h = static_cast<uint32_t>(header.Height);
+                decodePixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+                outputPixels = ComputeDownsampledPixels(w, h, maxEdgeU32);
+            }
+        }
+        else if (fmt == BasisInputFormat::Png)
+        {
+            uint32_t w = 0u;
+            uint32_t h = 0u;
+
+            if (ReadPngDimensions(sourceBytes, w, h))
+            {
+                decodePixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+                outputPixels = ComputeDownsampledPixels(w, h, maxEdgeU32);
+            }
+        }
+        else if (fmt == BasisInputFormat::Jpeg)
+        {
+            uint32_t w = 0u;
+            uint32_t h = 0u;
+
+            if (ReadJpegDimensions(sourceBytes, w, h))
+            {
+                decodePixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+                outputPixels = ComputeDownsampledPixels(w, h, maxEdgeU32);
             }
         }
 
-        maxSingleDecode = std::max(maxSingleDecode, pixels * 4ull);
-        maxOutputPixels = std::max(maxOutputPixels, pixels);
-        sumPlaneBytes += pixels * usedLanes;
+        maxSingleDecode = std::max(maxSingleDecode, decodePixels * 4ull);
+
+        if (decodePixels > outputPixels)
+        {
+            maxExtraPreDownsamplePlane =
+                std::max(maxExtraPreDownsamplePlane, (decodePixels - outputPixels) * usedLanes);
+        }
+
+        maxOutputPixels = std::max(maxOutputPixels, outputPixels);
+        sumPlaneBytes += outputPixels * usedLanes;
     }
 
     if (!hasAnyInput)
@@ -197,9 +250,13 @@ uint64_t BasisEncodeKind::RamBytes(const Params& params, const cc::Inputs& input
         return k_BaseRamBytes;
     }
 
-    const uint64_t outputAndEncodeEstimate = maxOutputPixels * 24ull;
-    const uint64_t total =
-        k_BaseRamBytes + maxSingleDecode + sumEncodedBytes + sumPlaneBytes + outputAndEncodeEstimate;
+    const uint64_t outputAndEncodeEstimate = maxOutputPixels * 32ull;
+    const uint64_t total = k_BaseRamBytes +
+                           maxSingleDecode +
+                           maxExtraPreDownsamplePlane +
+                           sumEncodedBytes +
+                           sumPlaneBytes +
+                           outputAndEncodeEstimate;
     return std::min(total, k_MaxRamEstimateBytes);
 }
 
@@ -302,6 +359,176 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
 
 namespace
 {
+bool ReadPngDimensions(std::span<const std::byte> bytes,
+                       uint32_t& out_width,
+                       uint32_t& out_height) noexcept
+{
+    constexpr std::array<uint8_t, 8> k_PngSignature
+    {
+        0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+    };
+
+    if (bytes.size() < 24u)
+    {
+        return false;
+    }
+
+    for (size_t i = 0u; i < k_PngSignature.size(); ++i)
+    {
+        if (std::to_integer<uint8_t>(bytes[i]) != k_PngSignature[i])
+        {
+            return false;
+        }
+    }
+
+    if (std::to_integer<uint8_t>(bytes[12]) != static_cast<uint8_t>('I') ||
+        std::to_integer<uint8_t>(bytes[13]) != static_cast<uint8_t>('H') ||
+        std::to_integer<uint8_t>(bytes[14]) != static_cast<uint8_t>('D') ||
+        std::to_integer<uint8_t>(bytes[15]) != static_cast<uint8_t>('R'))
+    {
+        return false;
+    }
+
+    const auto readBeU32 = [&](size_t offset) noexcept -> uint32_t
+    {
+        return (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset])) << 24u) |
+               (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 1u])) << 16u) |
+               (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 2u])) << 8u) |
+               static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 3u]));
+    };
+
+    const uint32_t w = readBeU32(16u);
+    const uint32_t h = readBeU32(20u);
+
+    if (w == 0u || h == 0u || w > k_MaxDecodedInputEdge || h > k_MaxDecodedInputEdge)
+    {
+        return false;
+    }
+
+    out_width = w;
+    out_height = h;
+    return true;
+}
+
+bool IsJpegSofMarker(uint8_t marker) noexcept
+{
+    return (marker >= 0xC0u && marker <= 0xC3u) ||
+           (marker >= 0xC5u && marker <= 0xC7u) ||
+           (marker >= 0xC9u && marker <= 0xCBu) ||
+           (marker >= 0xCDu && marker <= 0xCFu);
+}
+
+bool ReadJpegSofDimensions(std::span<const std::byte> bytes,
+                           size_t seg_pos,
+                           uint32_t seg_len,
+                           uint32_t& out_width,
+                           uint32_t& out_height) noexcept
+{
+    if (seg_len < 7u)
+    {
+        return false;
+    }
+
+    const uint32_t h =
+        (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[seg_pos + 3u])) << 8u) |
+        static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[seg_pos + 4u]));
+    const uint32_t w =
+        (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[seg_pos + 5u])) << 8u) |
+        static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[seg_pos + 6u]));
+
+    if (w == 0u || h == 0u || w > k_MaxDecodedInputEdge || h > k_MaxDecodedInputEdge)
+    {
+        return false;
+    }
+
+    out_width = w;
+    out_height = h;
+    return true;
+}
+
+bool ReadJpegDimensions(std::span<const std::byte> bytes,
+                        uint32_t& out_width,
+                        uint32_t& out_height) noexcept
+{
+    if (bytes.size() < 4u ||
+        std::to_integer<uint8_t>(bytes[0]) != 0xFFu ||
+        std::to_integer<uint8_t>(bytes[1]) != 0xD8u)
+    {
+        return false;
+    }
+
+    size_t pos = 2u;
+
+    while (pos < bytes.size())
+    {
+        if (std::to_integer<uint8_t>(bytes[pos]) != 0xFFu)
+        {
+            return false;
+        }
+
+        while (pos < bytes.size() && std::to_integer<uint8_t>(bytes[pos]) == 0xFFu)
+        {
+            ++pos;
+        }
+
+        if (pos >= bytes.size())
+        {
+            return false;
+        }
+
+        const uint8_t marker = std::to_integer<uint8_t>(bytes[pos]);
+        ++pos;
+
+        if (marker == 0xD9u || marker == 0xDAu)
+        {
+            return false;
+        }
+
+        if ((marker >= 0xD0u && marker <= 0xD8u) || marker == 0x01u || marker == 0x00u)
+        {
+            continue;
+        }
+
+        if ((pos + 2u) > bytes.size())
+        {
+            return false;
+        }
+
+        const uint32_t segLen =
+            (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[pos])) << 8u) |
+            static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[pos + 1u]));
+
+        if (segLen < 2u || (pos + static_cast<size_t>(segLen)) > bytes.size())
+        {
+            return false;
+        }
+
+        if (IsJpegSofMarker(marker))
+        {
+            return ReadJpegSofDimensions(bytes, pos, segLen, out_width, out_height);
+        }
+
+        pos += static_cast<size_t>(segLen);
+    }
+
+    return false;
+}
+
+uint64_t ComputeDownsampledPixels(uint32_t width, uint32_t height, uint32_t max_edge) noexcept
+{
+    uint32_t w = width;
+    uint32_t h = height;
+    const uint32_t minDim = static_cast<uint32_t>(k_MinDimension);
+
+    while ((w > max_edge || h > max_edge) && w > minDim && h > minDim)
+    {
+        w = std::max(minDim, w / 2u);
+        h = std::max(minDim, h / 2u);
+    }
+
+    return static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+}
+
 std::array<vy::cook::BasisInputFormat, 4> InputFormatsOf(
     const vy::cook::BasisEncodeParams& params) noexcept
 {

@@ -1,18 +1,23 @@
 #include "verity/cook/Ktx2ValidateKind.hpp"
 #include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "assets/AssetTypes.hpp"
 #include "async/Task.hpp"
+#include "async/WorkerThreads.hpp"
 #include "content/BinaryIo.hpp"
+#include "verity/cook/Ktx2Transcoder.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 static_assert(cc::Kind<vy::cook::Ktx2ValidateKind>);
 
@@ -42,18 +47,41 @@ struct ValidationOutcome
 [[nodiscard]] ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params);
 [[nodiscard]] ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
                                                   std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> WritePlainR16Ktx2(const vy::cook::TranscodedTexture& decoded);
 } // namespace
 
 namespace vy::cook
 {
-uint64_t Ktx2ValidateKind::RamBytes(const Params&, const cc::Inputs& inputs)
+uint64_t Ktx2ValidateKind::RamBytes(const Params& params, const cc::Inputs& inputs)
 {
     if (!inputs.Has(0))
     {
         return k_BaseRamBytes;
     }
 
-    return k_BaseRamBytes + static_cast<uint64_t>(inputs.Get(0).ReadBytes().size());
+    const std::span<const std::byte> sourceBytes = inputs.Get(0).ReadBytes();
+    uint64_t total = k_BaseRamBytes + static_cast<uint64_t>(sourceBytes.size());
+
+    if (params.SourceFormat == asset::TextureSourceFormat::Ktx2R16BytePlanes &&
+        sourceBytes.size() >= k_Ktx2HeaderBytes)
+    {
+        const foundation::content::BinaryReader reader{ sourceBytes };
+        uint32_t width = 0u;
+        uint32_t height = 0u;
+
+        if (reader.ReadU32At(20u, width) &&
+            reader.ReadU32At(24u, height) &&
+            width > 0u &&
+            height > 0u &&
+            width <= static_cast<uint32_t>(k_MaxResolution) &&
+            height <= static_cast<uint32_t>(k_MaxResolution))
+        {
+            // Account for Zstd plane scratch, decoded mip chain, and normalized output KTX2.
+            total += static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 8ull;
+        }
+    }
+
+    return total;
 }
 
 foundation::Task<cc::KindResult> Ktx2ValidateKind::Run(const Params& params,
@@ -62,10 +90,11 @@ foundation::Task<cc::KindResult> Ktx2ValidateKind::Run(const Params& params,
 {
     ValidationOutcome check = ValidateParams(params);
     const cc::Artifact& source = inputs.Get(0);
+    const std::span<const std::byte> sourceBytes = source.ReadBytes();
 
     if (check.Valid)
     {
-        check = ValidateKtx2Bytes(params, source.ReadBytes());
+        check = ValidateKtx2Bytes(params, sourceBytes);
     }
 
     if (!check.Valid)
@@ -74,6 +103,59 @@ foundation::Task<cc::KindResult> Ktx2ValidateKind::Run(const Params& params,
                               cc::DiagnosticCode::InvalidParams,
                               std::move(check.FieldPath),
                               std::move(check.Message));
+    }
+
+    if (params.SourceFormat == asset::TextureSourceFormat::Ktx2R16BytePlanes)
+    {
+        struct NormalizeResult
+        {
+            std::vector<std::byte> Bytes;
+            std::string Error;
+        };
+
+        const auto normalizeWork = [sourceBytes]() -> NormalizeResult
+        {
+            const std::expected<TranscodedTexture, Ktx2TranscodeError> decoded =
+                DecodeR16BytePlanesKtx2(sourceBytes);
+
+            if (!decoded.has_value())
+            {
+                return NormalizeResult
+                {
+                    .Bytes = {},
+                    .Error = "Failed to decode Ktx2R16BytePlanes payload (" +
+                             std::string{ ToString(decoded.error()) } + ")",
+                };
+            }
+
+            std::vector<std::byte> normalized = WritePlainR16Ktx2(*decoded);
+
+            if (normalized.empty())
+            {
+                return NormalizeResult
+                {
+                    .Bytes = {},
+                    .Error = "Failed to serialize normalized uncompressed R16 KTX2 payload",
+                };
+            }
+
+            return NormalizeResult{ .Bytes = std::move(normalized), .Error = {} };
+        };
+
+        NormalizeResult norm = (context.Workers() != nullptr)
+                                   ? co_await context.Workers()->Run(normalizeWork)
+                                   : normalizeWork();
+
+        if (!norm.Error.empty())
+        {
+            co_return cc::FailRun(context,
+                                  cc::DiagnosticCode::InvalidParams,
+                                  "Source",
+                                  std::move(norm.Error));
+        }
+
+        context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(norm.Bytes) });
+        co_return cc::SucceedRun();
     }
 
     // Preserve mapped or owned CpuBytes artifact without copying the payload.
@@ -243,5 +325,61 @@ ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
     }
 
     return ValidationOutcome{ .Valid = true };
+}
+
+std::vector<std::byte> WritePlainR16Ktx2(const vy::cook::TranscodedTexture& decoded)
+{
+    if (decoded.Width <= 0 || decoded.Height <= 0 || decoded.Mips.empty())
+    {
+        return {};
+    }
+
+    const uint32_t levelCount = static_cast<uint32_t>(decoded.Mips.size());
+    const size_t levelIndexEnd =
+        k_Ktx2HeaderBytes + (static_cast<size_t>(levelCount) * k_Ktx2LevelEntryBytes);
+    size_t totalDataBytes = 0u;
+
+    for (const vy::cook::TranscodedMip& mip : decoded.Mips)
+    {
+        totalDataBytes += mip.Bytes.size();
+    }
+
+    foundation::content::BinaryWriter writer;
+    writer.Reserve(levelIndexEnd + totalDataBytes);
+
+    writer.WriteTrivialSpan<uint8_t>(k_Ktx2Identifier);
+    writer.WriteU32(k_VkFormatR16Unorm);
+    writer.WriteU32(2u);
+    writer.WriteU32(static_cast<uint32_t>(decoded.Width));
+    writer.WriteU32(static_cast<uint32_t>(decoded.Height));
+    writer.WriteU32(0u);
+    writer.WriteU32(0u);
+    writer.WriteU32(1u);
+    writer.WriteU32(levelCount);
+    writer.WriteU32(k_SupercompressionNone);
+    writer.WriteU32(0u);
+    writer.WriteU32(0u);
+    writer.WriteU32(0u);
+    writer.WriteU32(0u);
+    writer.WriteU64(0u);
+    writer.WriteU64(0u);
+
+    uint64_t dataOffset = static_cast<uint64_t>(levelIndexEnd);
+
+    for (const vy::cook::TranscodedMip& mip : decoded.Mips)
+    {
+        const uint64_t mipBytes = static_cast<uint64_t>(mip.Bytes.size());
+        writer.WriteU64(dataOffset);
+        writer.WriteU64(mipBytes);
+        writer.WriteU64(mipBytes);
+        dataOffset += mipBytes;
+    }
+
+    for (const vy::cook::TranscodedMip& mip : decoded.Mips)
+    {
+        writer.WriteBytes(mip.Bytes);
+    }
+
+    return writer.TakeBytes();
 }
 } // namespace

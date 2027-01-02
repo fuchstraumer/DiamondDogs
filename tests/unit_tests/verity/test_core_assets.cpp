@@ -475,10 +475,10 @@ TEST_F(CoreAssetsTest, Texture2DMigratesAllV1ChannelLayoutsToV2)
             "FxTranslucencyFuzz",
             asset::TextureChannels
             {
-                .R = std::string{ asset::channel::Translucency },
-                .G = std::string{ asset::channel::Fuzz },
-                .B = std::string{ asset::channel::Transmission },
-                .A = {},
+                .R = "Translucency.R",
+                .G = "Translucency.G",
+                .B = "Translucency.B",
+                .A = std::string{ asset::channel::Fuzz },
             },
         },
         Case
@@ -520,4 +520,23 @@ TEST_F(CoreAssetsTest, Texture2DMigratesAllV1ChannelLayoutsToV2)
     const vy::TypedAssetReadResult<asset::Texture2D> badRead =
         vy::ReadTypedAsset<asset::Texture2D>(badJson, registry);
     EXPECT_FALSE(badRead.Succeeded());
+
+    // A v1 Texture2D missing ChannelLayout defaults to RGBA, matching pre-v2 deserialization.
+    const vy::AssetId omittedId = vy::GenerateAssetId();
+    const std::string omittedJson =
+        std::string{ R"({"vy":1,"type":"asset.Texture2D","schema":1,"id":")" } +
+        omittedId.ToUuidString() +
+        R"(","name":"Legacy Omitted Layout","tags":[],"prototype":null,"data":{"AddressMode":"Wrap","ColorSpace":"Srgb","GenerateMips":true,"HeightMax":1,"HeightMin":0,"MaxResolution":4096,"NormalY":"OpenGlPositiveY","PreserveAlphaCoverage":false,"SourceBlob":null,"SourceFormat":"Png"}})";
+
+    const vy::TypedAssetReadResult<asset::Texture2D> omittedRead =
+        vy::ReadTypedAsset<asset::Texture2D>(omittedJson, registry);
+    ASSERT_TRUE(omittedRead.Succeeded());
+    EXPECT_EQ(omittedRead.Read.Document.Header.SchemaVersion, 2);
+    EXPECT_EQ(omittedRead.Value.Channels,
+              (asset::TextureChannels{
+                  .R = std::string{ asset::channel::BaseColorR },
+                  .G = std::string{ asset::channel::BaseColorG },
+                  .B = std::string{ asset::channel::BaseColorB },
+                  .A = std::string{ asset::channel::Opacity },
+              }));
 }

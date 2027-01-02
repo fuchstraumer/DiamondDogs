@@ -390,24 +390,26 @@ namespace
             return false;
         }
 
+        std::string layout = "Rgba";
+
         if (!data.contains("ChannelLayout"))
         {
             if (data.contains("Channels"))
             {
                 return true;
             }
-
-            error_message = "asset.Texture2D schema v1 is missing ChannelLayout";
-            return false;
         }
-
-        if (!data["ChannelLayout"].is_string())
+        else
         {
-            error_message = "asset.Texture2D ChannelLayout must be a string";
-            return false;
+            if (!data["ChannelLayout"].is_string())
+            {
+                error_message = "asset.Texture2D ChannelLayout must be a string";
+                return false;
+            }
+
+            layout = data["ChannelLayout"].get<std::string>();
         }
 
-        const std::string layout = data["ChannelLayout"].get<std::string>();
         Json channels = Json::object();
 
         if (layout == "Rgba")
@@ -440,10 +442,10 @@ namespace
         }
         else if (layout == "FxTranslucencyFuzz")
         {
-            channels["R"] = std::string{ asset::channel::Translucency };
-            channels["G"] = std::string{ asset::channel::Fuzz };
-            channels["B"] = std::string{ asset::channel::Transmission };
-            channels["A"] = "";
+            channels["R"] = "Translucency.R";
+            channels["G"] = "Translucency.G";
+            channels["B"] = "Translucency.B";
+            channels["A"] = std::string{ asset::channel::Fuzz };
         }
         else if (layout == "SingleChannel")
         {

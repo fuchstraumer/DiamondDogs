@@ -570,6 +570,16 @@ struct SurfaceInputTexture
 [[nodiscard]] bool IsKnownChannelName(std::string_view name) noexcept;
 [[nodiscard]] bool IsSurfaceChannelName(std::string_view name) noexcept;
 [[nodiscard]] bool IsSurfaceSlotBit(vy::cook::CookedMaterialTextureBit bit) noexcept;
+[[nodiscard]] bool TextureHasChannel(const asset::TextureChannels& channels,
+                                     std::string_view channel_name) noexcept;
+[[nodiscard]] bool FindNormalChannelLanes(const asset::TextureChannels& channels,
+                                          int32_t& out_x_lane,
+                                          int32_t& out_y_lane) noexcept;
+[[nodiscard]] vy::cook::LowerAssetResult ValidateMaterialSlotSemantics(
+    const std::string& material_id,
+    const vy::cook::LoweredRefBinding& ref,
+    const asset::Texture2D& texture,
+    vy::cook::CookedMaterialTextureBit bit);
 [[nodiscard]] const SurfaceLayoutSpec& FindSurfaceLayoutSpec(vy::cook::MaterialSurfaceLayout layout) noexcept;
 [[nodiscard]] bool MatchesSurfaceLayoutExactly(const asset::TextureChannels& channels,
                                                const SurfaceLayoutSpec& spec) noexcept;
@@ -582,6 +592,12 @@ void SetBasisInputFormat(vy::cook::BasisEncodeParams& params,
 void SetBasisPackPick(vy::cook::BasisEncodeParams& params,
                       int32_t lane,
                       const vy::cook::ChannelPick& pick) noexcept;
+[[nodiscard]] vy::cook::LowerAssetResult TryRegisterSurfaceChannelProvider(
+    const std::string& material_id,
+    vy::cook::CookedMaterialTextureBit bit,
+    SurfaceChannelProvider candidate,
+    std::vector<SurfaceChannelProvider>& out_providers,
+    uint32_t& out_surface_source_mask);
 [[nodiscard]] vy::cook::LowerAssetResult CollectTextureSurfaceChannels(
     const std::string& material_id,
     const vy::cook::LoweredRefBinding& ref,
@@ -589,12 +605,14 @@ void SetBasisPackPick(vy::cook::BasisEncodeParams& params,
     const asset::Texture2D& texture,
     vy::cook::CookedMaterialTextureBit bit,
     std::vector<SurfaceChannelProvider>& out_providers,
-    uint32_t& out_surface_source_mask);
+    uint32_t& out_surface_source_mask,
+    std::vector<vy::VerityDiagnostic>& out_warnings);
 [[nodiscard]] vy::cook::LowerAssetResult CollectMaterialSurfaceProviders(
     const vy::cook::SnapshotCookBuilder& builder,
     const vy::cook::LoweredAsset& material_asset,
     std::vector<SurfaceChannelProvider>& out_providers,
-    uint32_t& out_surface_source_mask);
+    uint32_t& out_surface_source_mask,
+    std::vector<vy::VerityDiagnostic>& out_warnings);
 [[nodiscard]] vy::cook::LowerAssetResult CollectSurfacePackInputs(
     const std::string& material_id,
     const SurfaceLayoutSpec& layout,
@@ -1285,10 +1303,21 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
     return true;
 }
 
-[[nodiscard]] bool HasNormalChannels(const asset::TextureChannels& channels) noexcept
+bool TextureHasChannel(const asset::TextureChannels& channels,
+                       std::string_view channel_name) noexcept
 {
-    bool hasNormalX = false;
-    bool hasNormalY = false;
+    return channels.R == channel_name ||
+           channels.G == channel_name ||
+           channels.B == channel_name ||
+           channels.A == channel_name;
+}
+
+bool FindNormalChannelLanes(const asset::TextureChannels& channels,
+                            int32_t& out_x_lane,
+                            int32_t& out_y_lane) noexcept
+{
+    out_x_lane = -1;
+    out_y_lane = -1;
 
     const std::array<std::string_view, 4> lanes
     {
@@ -1298,19 +1327,73 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
         channels.A,
     };
 
-    for (const std::string_view name : lanes)
+    for (int32_t i = 0; i < 4; ++i)
     {
-        if (name == asset::channel::NormalX)
+        if (lanes[static_cast<size_t>(i)] == asset::channel::NormalX)
         {
-            hasNormalX = true;
+            out_x_lane = i;
         }
-        else if (name == asset::channel::NormalY)
+        else if (lanes[static_cast<size_t>(i)] == asset::channel::NormalY)
         {
-            hasNormalY = true;
+            out_y_lane = i;
         }
     }
 
-    return hasNormalX && hasNormalY;
+    return out_x_lane >= 0 && out_y_lane >= 0;
+}
+
+vy::cook::LowerAssetResult ValidateMaterialSlotSemantics(
+    const std::string& material_id,
+    const vy::cook::LoweredRefBinding& ref,
+    const asset::Texture2D& texture,
+    vy::cook::CookedMaterialTextureBit bit)
+{
+    if (bit == vy::cook::CookedMaterialTextureBit::Roughness &&
+        !TextureHasChannel(texture.Channels, asset::channel::Roughness))
+    {
+        return MakeRuleError(
+            vy::VerityCode::FieldOutOfRange,
+            ref.FieldPath,
+            "Material '" + material_id + "' RoughnessMap texture '" + ref.TargetId.ToUuidString() +
+                "' does not supply channel 'Roughness'.");
+    }
+
+    if (bit == vy::cook::CookedMaterialTextureBit::Metalness &&
+        !TextureHasChannel(texture.Channels, asset::channel::Metalness))
+    {
+        return MakeRuleError(
+            vy::VerityCode::FieldOutOfRange,
+            ref.FieldPath,
+            "Material '" + material_id + "' MetalnessMap texture '" + ref.TargetId.ToUuidString() +
+                "' does not supply channel 'Metalness'.");
+    }
+
+    if (bit == vy::cook::CookedMaterialTextureBit::Ao &&
+        !TextureHasChannel(texture.Channels, asset::channel::Ao))
+    {
+        return MakeRuleError(
+            vy::VerityCode::FieldOutOfRange,
+            ref.FieldPath,
+            "Material '" + material_id + "' AoMap texture '" + ref.TargetId.ToUuidString() +
+                "' does not supply channel 'AO'.");
+    }
+
+    if (bit == vy::cook::CookedMaterialTextureBit::Normal)
+    {
+        int32_t xLane = -1;
+        int32_t yLane = -1;
+
+        if (!FindNormalChannelLanes(texture.Channels, xLane, yLane))
+        {
+            return MakeRuleError(
+                vy::VerityCode::FieldOutOfRange,
+                ref.FieldPath,
+                "Material '" + material_id + "' NormalMap texture '" + ref.TargetId.ToUuidString() +
+                    "' must supply both 'Normal.X' and 'Normal.Y' channels.");
+        }
+    }
+
+    return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
 }
 
 vy::cook::LowerAssetResult ValidateTexture2DCookOptions(const asset::Texture2D& texture)
@@ -1586,6 +1669,50 @@ void SetBasisPackPick(vy::cook::BasisEncodeParams& params,
     }
 }
 
+vy::cook::LowerAssetResult TryRegisterSurfaceChannelProvider(
+    const std::string& material_id,
+    vy::cook::CookedMaterialTextureBit bit,
+    SurfaceChannelProvider candidate,
+    std::vector<SurfaceChannelProvider>& out_providers,
+    uint32_t& out_surface_source_mask)
+{
+    for (const SurfaceChannelProvider& existing : out_providers)
+    {
+        if (existing.ChannelName != candidate.ChannelName)
+        {
+            continue;
+        }
+
+        if (existing.Ref->TargetId == candidate.Ref->TargetId &&
+            existing.LaneIndex == candidate.LaneIndex)
+        {
+            if (IsSurfaceSlotBit(bit))
+            {
+                out_surface_source_mask |= static_cast<uint32_t>(bit);
+            }
+
+            return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
+        }
+
+        return MakeRuleError(
+            vy::VerityCode::FieldOutOfRange,
+            candidate.Ref->FieldPath,
+            "Material '" + material_id + "' has duplicate channel '" +
+                candidate.ChannelName + "' supplied by both texture '" +
+                existing.Ref->TargetId.ToUuidString() + "' (" + existing.Ref->FieldPath +
+                ") and texture '" + candidate.Ref->TargetId.ToUuidString() + "' (" +
+                candidate.Ref->FieldPath + ").");
+    }
+
+    if (IsSurfaceSlotBit(bit))
+    {
+        out_surface_source_mask |= static_cast<uint32_t>(bit);
+    }
+
+    out_providers.push_back(std::move(candidate));
+    return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
+}
+
 vy::cook::LowerAssetResult CollectTextureSurfaceChannels(
     const std::string& material_id,
     const vy::cook::LoweredRefBinding& ref,
@@ -1593,7 +1720,8 @@ vy::cook::LowerAssetResult CollectTextureSurfaceChannels(
     const asset::Texture2D& texture,
     vy::cook::CookedMaterialTextureBit bit,
     std::vector<SurfaceChannelProvider>& out_providers,
-    uint32_t& out_surface_source_mask)
+    uint32_t& out_surface_source_mask,
+    std::vector<vy::VerityDiagnostic>& out_warnings)
 {
     const std::array<std::string_view, 4> lanes
     {
@@ -1614,11 +1742,14 @@ vy::cook::LowerAssetResult CollectTextureSurfaceChannels(
 
         if (!IsKnownChannelName(channelName))
         {
-            return MakeRuleError(
+            AppendWarning(
+                out_warnings,
                 vy::VerityCode::FieldOutOfRange,
                 ref.FieldPath,
                 "Material '" + material_id + "' texture '" + ref.TargetId.ToUuidString() + "' (" +
-                    ref.FieldPath + ") uses unknown channel '" + std::string{ channelName } + "'.");
+                    ref.FieldPath + ") uses custom channel '" + std::string{ channelName } +
+                    "', which is ignored during material cooking.");
+            continue;
         }
 
         if (!IsSurfaceChannelName(channelName))
@@ -1626,29 +1757,24 @@ vy::cook::LowerAssetResult CollectTextureSurfaceChannels(
             continue;
         }
 
-        for (const SurfaceChannelProvider& existing : out_providers)
+        SurfaceChannelProvider candidate
         {
-            if (existing.ChannelName == channelName)
-            {
-                return MakeRuleError(
-                    vy::VerityCode::FieldOutOfRange,
-                    ref.FieldPath,
-                    "Material '" + material_id + "' has duplicate channel '" +
-                        std::string{ channelName } + "' supplied by both texture '" +
-                        existing.Ref->TargetId.ToUuidString() + "' (" + existing.Ref->FieldPath +
-                        ") and texture '" + ref.TargetId.ToUuidString() + "' (" + ref.FieldPath + ").");
-            }
-        }
+            .Ref = &ref,
+            .LoweredTexture = lowered_tex,
+            .Texture = texture,
+            .LaneIndex = laneIdx,
+            .ChannelName = std::string{ channelName },
+        };
+        vy::cook::LowerAssetResult regRes = TryRegisterSurfaceChannelProvider(material_id,
+                                                                              bit,
+                                                                              std::move(candidate),
+                                                                              out_providers,
+                                                                              out_surface_source_mask);
 
-        out_surface_source_mask |= static_cast<uint32_t>(bit);
-        out_providers.push_back(SurfaceChannelProvider
-                                {
-                                    .Ref = &ref,
-                                    .LoweredTexture = lowered_tex,
-                                    .Texture = texture,
-                                    .LaneIndex = laneIdx,
-                                    .ChannelName = std::string{ channelName },
-                                });
+        if (!regRes.Succeeded())
+        {
+            return regRes;
+        }
     }
 
     return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
@@ -1658,10 +1784,12 @@ vy::cook::LowerAssetResult CollectMaterialSurfaceProviders(
     const vy::cook::SnapshotCookBuilder& builder,
     const vy::cook::LoweredAsset& material_asset,
     std::vector<SurfaceChannelProvider>& out_providers,
-    uint32_t& out_surface_source_mask)
+    uint32_t& out_surface_source_mask,
+    std::vector<vy::VerityDiagnostic>& out_warnings)
 {
     out_providers.clear();
     out_surface_source_mask = 0u;
+    out_warnings.clear();
 
     const std::string materialId = material_asset.Asset.ToUuidString();
 
@@ -1694,13 +1822,27 @@ vy::cook::LowerAssetResult CollectMaterialSurfaceProviders(
             return decodeRes;
         }
 
+        vy::cook::LowerAssetResult slotRes = ValidateMaterialSlotSemantics(materialId, ref, texture, bit);
+
+        if (!slotRes.Succeeded())
+        {
+            return slotRes;
+        }
+
+        // HeightMap stays its own 16-bit binding and never feeds surface ORD/ORM packing.
+        if (bit == vy::cook::CookedMaterialTextureBit::Height)
+        {
+            continue;
+        }
+
         vy::cook::LowerAssetResult collectRes = CollectTextureSurfaceChannels(materialId,
                                                                               ref,
                                                                               loweredTex,
                                                                               texture,
                                                                               bit,
                                                                               out_providers,
-                                                                              out_surface_source_mask);
+                                                                              out_surface_source_mask,
+                                                                              out_warnings);
 
         if (!collectRes.Succeeded())
         {
@@ -1740,11 +1882,24 @@ vy::cook::LowerAssetResult CollectSurfacePackInputs(
         }
     }
 
-    for (const SurfaceChannelProvider* provider : out_lane_providers)
+    for (size_t outLane = 0u; outLane < 4u; ++outLane)
     {
+        const SurfaceChannelProvider* provider = out_lane_providers[outLane];
+
         if (provider == nullptr)
         {
             continue;
+        }
+
+        // Source RGB lanes carry the texture's ColorSpace; source alpha is always linear.
+        if (provider->LaneIndex < 3 && provider->Texture.ColorSpace != layout.ColorSpace)
+        {
+            return MakeRuleError(
+                vy::VerityCode::FieldOutOfRange,
+                provider->Ref->FieldPath,
+                "Material '" + material_id + "' texture '" + provider->Ref->TargetId.ToUuidString() +
+                    "' (" + provider->Ref->FieldPath + ") supplies '" + provider->ChannelName +
+                    "' with incompatible ColorSpace for " + std::string{ layout.Name } + ".");
         }
 
         if (BasisInputFormatForSource(provider->Texture.SourceFormat) == vy::cook::BasisInputFormat::Invalid)
@@ -1991,7 +2146,9 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
         return validation;
     }
 
-    const bool isNormal = HasNormalChannels(texture.Channels);
+    int32_t normalXLane = -1;
+    int32_t normalYLane = -1;
+    const bool isNormal = FindNormalChannelLanes(texture.Channels, normalXLane, normalYLane);
 
     if (texture.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc ||
         texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16 ||
@@ -2062,9 +2219,26 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
     encodeParams.MaxResolution = texture.MaxResolution;
     encodeParams.WrapMips = (texture.AddressMode == asset::TextureAddressMode::Wrap);
 
-    if (isNormal && texture.NormalY == asset::NormalYConvention::OpenGlPositiveY)
+    if (isNormal)
     {
-        encodeParams.PackG.Invert = true;
+        SetBasisPackPick(encodeParams,
+                         0,
+                         vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A,
+                                                ChannelPickLaneForIndex(normalXLane),
+                                                false,
+                                                1.0f });
+        SetBasisPackPick(encodeParams,
+                         1,
+                         vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A,
+                                                ChannelPickLaneForIndex(normalYLane),
+                                                texture.NormalY == asset::NormalYConvention::OpenGlPositiveY,
+                                                1.0f });
+        const vy::cook::ChannelPick constOne{ vy::cook::ChannelPickInput::Constant,
+                                              vy::cook::ChannelPickLane::R,
+                                              false,
+                                              1.0f };
+        SetBasisPackPick(encodeParams, 2, constOne);
+        SetBasisPackPick(encodeParams, 3, constOne);
     }
 
     const uint32_t toolNode = builder.AddToolKey(tools->BasisEncoderTool);
@@ -2111,26 +2285,64 @@ vy::cook::LowerAssetResult ResolveMaterialSurface(
     }
 
     const SurfaceLayoutSpec& layoutSpec = FindSurfaceLayoutSpec(out_layout);
-    const SurfaceChannelProvider& firstProvider = surface_providers.front();
-    const auto matchesFirst = [&firstProvider](const SurfaceChannelProvider& provider)
-    {
-        return provider.Ref->TargetId == firstProvider.Ref->TargetId;
-    };
-    const bool singleTexture = std::ranges::all_of(surface_providers, matchesFirst);
+    const SurfaceChannelProvider* passThroughProvider = nullptr;
+    bool singleTextureForLayout = true;
 
-    if (singleTexture && MatchesSurfaceLayoutExactly(firstProvider.Texture.Channels, layoutSpec))
+    for (const SurfaceChannelProvider& provider : surface_providers)
     {
+        bool fillsLayoutLane = false;
+
+        for (const SurfaceChannelSlotSpec& slot : layoutSpec.Channels)
+        {
+            if (!slot.ChannelName.empty() && slot.ChannelName == provider.ChannelName)
+            {
+                fillsLayoutLane = true;
+                break;
+            }
+        }
+
+        if (!fillsLayoutLane)
+        {
+            continue;
+        }
+
+        if (passThroughProvider == nullptr)
+        {
+            passThroughProvider = &provider;
+        }
+        else if (passThroughProvider->Ref->TargetId != provider.Ref->TargetId)
+        {
+            singleTextureForLayout = false;
+            break;
+        }
+    }
+
+    if (singleTextureForLayout &&
+        passThroughProvider != nullptr &&
+        MatchesSurfaceLayoutExactly(passThroughProvider->Texture.Channels, layoutSpec))
+    {
+        if (passThroughProvider->Texture.ColorSpace != layoutSpec.ColorSpace)
+        {
+            return MakeRuleError(
+                vy::VerityCode::FieldOutOfRange,
+                passThroughProvider->Ref->FieldPath,
+                "Material '" + asset.Asset.ToUuidString() + "' texture '" +
+                    passThroughProvider->Ref->TargetId.ToUuidString() + "' (" +
+                    passThroughProvider->Ref->FieldPath + ") has incompatible ColorSpace for " +
+                    std::string{ layoutSpec.Name } + ".");
+        }
+
         out_bound_mask |= static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface);
 
-        if (firstProvider.Ref->FieldPath != "SurfaceMap")
+        if (surface_source_mask != static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface))
         {
             out_bound_mask &= ~surface_source_mask;
             out_bound_mask |= static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface);
             out_derived.push_back(vy::cook::DerivedNodeBinding
                                   {
                                       .Name = "SurfaceMap",
-                                      .SourceAsset = firstProvider.Ref->TargetId,
-                                      .Output = firstProvider.Ref->TargetOutput,
+                                      .SourceAsset = passThroughProvider->Ref->TargetId,
+                                      .Output = passThroughProvider->Ref->TargetOutput,
                                   });
         }
 
@@ -2175,8 +2387,9 @@ vy::cook::LowerAssetResult CookMaterialRule(vy::cook::SnapshotCookBuilder& build
 
     std::vector<SurfaceChannelProvider> surfaceProviders;
     uint32_t surfaceSourceMask = 0u;
+    std::vector<vy::VerityDiagnostic> warnings;
     vy::cook::LowerAssetResult collectRes =
-        CollectMaterialSurfaceProviders(builder, asset, surfaceProviders, surfaceSourceMask);
+        CollectMaterialSurfaceProviders(builder, asset, surfaceProviders, surfaceSourceMask, warnings);
 
     if (!collectRes.Succeeded())
     {
@@ -2232,6 +2445,7 @@ vy::cook::LowerAssetResult CookMaterialRule(vy::cook::SnapshotCookBuilder& build
     result.Code = vy::VerityCode::Success;
     result.Output = vy::cook::CookNodeOutput{ .NodeIndex = packNode, .OutputName = "Material" };
     result.DerivedOutputs = std::move(derivedOutputs);
+    result.Diagnostics = std::move(warnings);
     return result;
 }
 

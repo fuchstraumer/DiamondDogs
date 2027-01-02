@@ -99,11 +99,15 @@ dependencies:
   `CookMaterialRule` matches texture channels by name against `SurfaceOrd` (`AO`, `Roughness`, `Displacement`,
   `Cavity`, defaults `1.0, 1.0, 0.5, 1.0`) and `SurfaceOrm` (`AO`, `Roughness`, `Metalness`, unused, defaults
   `1.0, 1.0, 1.0, 1.0`), choosing `SurfaceOrm` when any texture supplies `Metalness` and `SurfaceOrd` otherwise.
-  It rejects unknown channel names, duplicate surface channel providers, and repacking non-PNG/JPEG sources
-  (`"repacking needs a PNG or JPEG source"`). A single texture whose channels match the chosen layout exactly in
-  order passes through without adding a packing node; otherwise a `vy.BasisTextureEncode` node packs from source
-  blobs and is recorded on `LoweredAsset::DerivedOutputs`. Standalone per-texture encode nodes created during
-  `SnapshotCookBuilder` ref lowering still exist in the graph even when a texture is only used for packing.
+  It ignores custom (unrecognized) channel names with a warning, validates slot semantics (`RoughnessMap`,
+  `MetalnessMap`, `AoMap`, `NormalMap`) and RGB-lane `ColorSpace`, keeps `HeightMap` as its own 16-bit binding,
+  allows one texture asset to be referenced in multiple material slots without duplicate-channel errors, rejects
+  duplicate surface channel providers from different textures/lanes, and rejects repacking non-PNG/JPEG sources
+  (`"repacking needs a PNG or JPEG source"`). A single linear texture whose channels match the chosen layout
+  exactly in order passes through without adding a packing node; otherwise a `vy.BasisTextureEncode` node packs
+  from source blobs and is recorded on `LoweredAsset::DerivedOutputs`. Standalone per-texture encode nodes
+  created during `SnapshotCookBuilder` ref lowering still exist in the graph even when a texture is only used for
+  packing.
 - **Stage 2–3 cook kinds (all `StoreUse::Disk`, reflected `ParamsSchema`, pinned library versions, and `RamBytes()`):**
   - `vy.BasisTextureEncode` (`BasisEncodeKind`, child process `VerityBasisEncoder`): accepts required `Source` (A) and
     optional `SourceB`/`SourceC`/`SourceD` (B/C/D) inputs (`DDTX`, `PNG`, or `JPEG`), routes output channels through
@@ -114,10 +118,12 @@ dependencies:
     CLI flags: `--input-format=ddtx|png|jpeg`, `--input-b=<path>:<fmt>`, `--input-c=<path>:<fmt>`,
     `--input-d=<path>:<fmt>`, and `--pack=<r>,<g>,<b>,<a>` (entries `[!]A.R` or `=<0..1>`, e.g.
     `--pack=A.R,B.R,!C.G,=1.0`).
-  - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` / `Ktx2R16BytePlanes` headers, dimensions against
-    `MaxResolution`, mip counts, and normal-Y policy (`IsNormal` derived from `Normal.X`/`Normal.Y` in
-    `asset::TextureChannels`, refusing `OpenGlPositiveY` normal maps and accepting `DirectXNegativeY`), forwarding
-    the `CpuBytes` artifact zero-copy.
+  - `vy.Ktx2Validate` (`Ktx2ValidateKind`, v5): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` / `Ktx2R16BytePlanes`
+    headers, dimensions against `MaxResolution`, mip counts, and normal-Y policy (`IsNormal` derived from
+    `Normal.X`/`Normal.Y` in `asset::TextureChannels`, refusing `OpenGlPositiveY` normal maps and accepting
+    `DirectXNegativeY`). Forwards `Ktx2Uastc`/`Ktx2R16` `CpuBytes` zero-copy, and normalizes `Ktx2R16BytePlanes`
+    into plain uncompressed interleaved R16 KTX2 (`supercompression = 0`, rebuilt level index) so runtime decoding
+    never needs to know about byte-plane sources.
   - `vy.FbxMeshExtract` (`FbxMeshExtractKind`, child process `VerityMeshImporter`): extracts FBX level-0 meshes into
     canonical `DDMC` (`Mesh/Canonical`), flipping `Uv0.y` to `1 - v` and negating imported `Tangent.w`.
   - `vy.MegapackMeshImport` (`MegapackMeshImportKind`, worker-offloaded): reads `megapack` `.mesh` v3 archival masters
@@ -162,8 +168,10 @@ dependencies:
     bits `8..15`, `MaterialSurfaceLayout` in bits `16..23`, `DoubleSided` in bit `24`, and `MaterialClass` in bits
     `25..31`. `ReadCookedMaterial` rejects mismatched or `Invalid` classes.
 - **Runtime KTX2 transcoding (`Ktx2Transcoder`):** Pimpl-isolated `basisu_transcoder` + raw/Zstd R16 KTX2 decoder
-  (including `DecodeR16BytePlanesKtx2` for high-byte then low-byte plane layouts) producing `BC7_SRGB`, `BC7_UNORM`,
-  `BC5_UNORM`, `RGBA8`, or `R16_UNORM` mip chains with zero Basis headers in public includes.
+  (including `DecodeR16BytePlanesKtx2` for high-byte then low-byte plane layouts, verified on BARKBOX
+  `vdyoajo_height.ktx2` 4096×2048 13-mip Zstd: level-0 mean neighbor diff `highThenLow=88.15` vs
+  `interleavedLE=147.86`, `lowThenHigh=20310.71`) producing `BC7_SRGB`, `BC7_UNORM`, `BC5_UNORM`, `RGBA8`, or
+  `R16_UNORM` mip chains with zero Basis headers in public includes.
 
 ## SQLite Index and Queries
 

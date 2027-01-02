@@ -448,6 +448,8 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
 
         if (byte_planes)
         {
+            // Verified against BARKBOX vdyoajo_height.ktx2 (4096x2048, 13 mips, Zstd):
+            // level-0 mean neighbor diff highThenLow=88.15 vs interleavedLE=147.86, lowThenHigh=20310.71.
             const size_t pixelCount = static_cast<size_t>(mipW) * static_cast<size_t>(mipH);
 
             for (size_t i = 0u; i < pixelCount; ++i)

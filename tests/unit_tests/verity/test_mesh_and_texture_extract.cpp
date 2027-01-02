@@ -15,8 +15,10 @@
 #include "SourceTable.hpp"
 #include "ToolKind.hpp"
 #include "ToolTable.hpp"
+#include "assets/AssetTypes.hpp"
 #include "async/Scheduler.hpp"
 #include "async/WorkerThreads.hpp"
+#include "content/Key.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "ufbx.h"
@@ -26,7 +28,9 @@
 #include "verity/cook/CanonicalMesh.hpp"
 #include "verity/cook/FbxMeshExtractKind.hpp"
 #include "verity/cook/Ktx2Transcoder.hpp"
+#include "verity/cook/Ktx2ValidateKind.hpp"
 #include "verity/cook/MegapackMeshKind.hpp"
+#include "verity/BlobStore.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
@@ -482,6 +486,129 @@ TEST(MeshAndTextureExtractTest, R16BytePlanesDecodesIdenticallyToInterleavedAcro
             << level;
         EXPECT_EQ(planesDecoded->Mips[level].Bytes, interleavedDecoded->Mips[level].Bytes) << level;
     }
+}
+
+TEST(MeshAndTextureExtractTest, Ktx2ValidateNormalizesR16BytePlanesIdenticallyToR16)
+{
+    TempDirGuard temp{ "ktx2_validate_r16_planes" };
+
+    const std::vector<std::vector<uint16_t>> mips
+    {
+        {
+            0x0001u, 0x0123u, 0x1234u, 0x2345u, 0x3456u, 0x4567u, 0x5678u, 0x6789u,
+            0x789Au, 0x89ABu, 0x9ABCu, 0xABCDu, 0xBCDEu, 0xCDEFu, 0xDEF0u, 0xEFFFu,
+            0x0204u, 0x1315u, 0x2426u, 0x3537u, 0x4648u, 0x5759u, 0x686Au, 0x797Bu,
+            0x8A8Cu, 0x9B9Du, 0xACAEu, 0xBDBFu, 0xCED0u, 0xDFE1u, 0xE0F2u, 0xFFFFu,
+        },
+        {
+            0x0010u, 0x2030u, 0x4050u, 0x6070u,
+            0x8090u, 0xA0B0u, 0xC0D0u, 0xE0FFu,
+        },
+        {
+            0x3344u, 0xCCDDu,
+        },
+        {
+            0x7F81u,
+        },
+    };
+
+    const std::vector<std::byte> interleavedKtx2 = MakeRawR16MipChainKtx2(8, 4, mips, false);
+    const std::vector<std::byte> bytePlanesKtx2 = MakeRawR16MipChainKtx2(8, 4, mips, true);
+
+    const std::filesystem::path r16Path = temp.Path / "ramp_r16.ktx2";
+    const std::filesystem::path planesPath = temp.Path / "ramp_planes.ktx2";
+    {
+        std::ofstream f{ r16Path, std::ios::binary | std::ios::trunc };
+        f.write(reinterpret_cast<const char*>(interleavedKtx2.data()),
+                static_cast<std::streamsize>(interleavedKtx2.size()));
+    }
+    {
+        std::ofstream f{ planesPath, std::ios::binary | std::ios::trunc };
+        f.write(reinterpret_cast<const char*>(bytePlanesKtx2.data()),
+                static_cast<std::streamsize>(bytePlanesKtx2.size()));
+    }
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::Ktx2ValidateKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    const auto r16Key = sources.Add(r16Path);
+    const auto planesKey = sources.Add(planesPath);
+    ASSERT_TRUE(r16Key.has_value());
+    ASSERT_TRUE(planesKey.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+
+    const auto runValidate = [&](foundation::content::BlobKey key,
+                                 asset::TextureSourceFormat fmt) -> std::vector<std::byte>
+    {
+        vy::cook::Ktx2ValidateParams params{};
+        params.SourceFormat = fmt;
+        params.ColorSpace = asset::TextureColorSpace::Linear;
+
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::MakeSourceNode(key));
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::Ktx2ValidateKind::Name },
+                                  .Params = cc::ParamsBox::Make(params),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Contents", 1u, "Source" });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        EXPECT_TRUE(ingested.has_value());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[1], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+        const auto taken = root.Take();
+        EXPECT_TRUE(taken.has_value());
+        const std::span<const std::byte> out = taken->Outputs[0].ReadBytes();
+        return std::vector<std::byte>{ out.begin(), out.end() };
+    };
+
+    const std::vector<std::byte> cookedR16 = runValidate(*r16Key, asset::TextureSourceFormat::Ktx2R16);
+    const std::vector<std::byte> cookedPlanes =
+        runValidate(*planesKey, asset::TextureSourceFormat::Ktx2R16BytePlanes);
+    DrainExecutor(executor, scheduler);
+
+    // Both cooked outputs must decode identically through the standard R16Unorm path.
+    const auto decodedR16 =
+        vy::cook::TranscodeKtx2ToGpuBlocks(cookedR16, vy::cook::TranscodeTargetFormat::R16Unorm);
+    const auto decodedPlanes =
+        vy::cook::TranscodeKtx2ToGpuBlocks(cookedPlanes, vy::cook::TranscodeTargetFormat::R16Unorm);
+    ASSERT_TRUE(decodedR16.has_value());
+    ASSERT_TRUE(decodedPlanes.has_value());
+    ASSERT_EQ(decodedR16->Mips.size(), mips.size());
+    ASSERT_EQ(decodedPlanes->Mips.size(), mips.size());
+
+    for (size_t level = 0u; level < mips.size(); ++level)
+    {
+        EXPECT_EQ(decodedPlanes->Mips[level].Bytes, decodedR16->Mips[level].Bytes) << level;
+    }
+
+    // RamBytes must account for decode memory on Ktx2R16BytePlanes.
+    cc::ArtifactTable table;
+    cc::Artifact art{};
+    art.Kind = cc::ArtifactKind::CpuBytes;
+    art.Bytes = bytePlanesKtx2;
+    const cc::ArtifactRef artRef = table.Add(std::move(art));
+    const std::array<cc::ArtifactRef, 1> refs{ artRef };
+    const cc::Inputs in{ table, refs };
+    vy::cook::Ktx2ValidateParams pR16{};
+    pR16.SourceFormat = asset::TextureSourceFormat::Ktx2R16;
+    vy::cook::Ktx2ValidateParams pPlanes{};
+    pPlanes.SourceFormat = asset::TextureSourceFormat::Ktx2R16BytePlanes;
+    EXPECT_GT(vy::cook::Ktx2ValidateKind::RamBytes(pPlanes, in),
+              vy::cook::Ktx2ValidateKind::RamBytes(pR16, in));
+    table.Release(artRef);
 }
 
 TEST(MeshAndTextureExtractTest, MegapackMeshV3FilteredNodeSubtractsTranslationOnly)
@@ -2180,4 +2307,283 @@ TEST(MeshAndTextureExtractTest, ChannelPackFour4096RamBytesBudget)
     {
         table.Release(ref);
     }
+}
+
+TEST(MeshAndTextureExtractTest, BasisEncodeRamBytesParsesHeadersAndPacksFour4096Pngs)
+{
+    TempDirGuard temp{ "four_4096_png" };
+
+    // Verify PNG IHDR and JPEG SOF dimension parsing inside BasisEncodeKind::RamBytes.
+    const auto makePngHeaderOnly = [](uint32_t w, uint32_t h) -> std::vector<std::byte>
+    {
+        std::vector<std::byte> out(24u, std::byte{ 0 });
+        const std::array<uint8_t, 16> prefix
+        {
+            0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+            0x00u, 0x00u, 0x00u, 0x0Du, 'I', 'H', 'D', 'R',
+        };
+        for (size_t i = 0u; i < prefix.size(); ++i)
+        {
+            out[i] = static_cast<std::byte>(prefix[i]);
+        }
+        out[16] = static_cast<std::byte>((w >> 24u) & 0xFFu);
+        out[17] = static_cast<std::byte>((w >> 16u) & 0xFFu);
+        out[18] = static_cast<std::byte>((w >> 8u) & 0xFFu);
+        out[19] = static_cast<std::byte>(w & 0xFFu);
+        out[20] = static_cast<std::byte>((h >> 24u) & 0xFFu);
+        out[21] = static_cast<std::byte>((h >> 16u) & 0xFFu);
+        out[22] = static_cast<std::byte>((h >> 8u) & 0xFFu);
+        out[23] = static_cast<std::byte>(h & 0xFFu);
+        return out;
+    };
+
+    const auto makeJpegSof0Header = [](uint16_t w, uint16_t h) -> std::vector<std::byte>
+    {
+        const std::array<uint8_t, 13> bytes
+        {
+            0xFFu, 0xD8u,
+            0xFFu, 0xC0u,
+            0x00u, 0x09u,
+            0x08u,
+            static_cast<uint8_t>((h >> 8u) & 0xFFu), static_cast<uint8_t>(h & 0xFFu),
+            static_cast<uint8_t>((w >> 8u) & 0xFFu), static_cast<uint8_t>(w & 0xFFu),
+            0x03u, 0x00u,
+        };
+        std::vector<std::byte> out(bytes.size());
+        for (size_t i = 0u; i < bytes.size(); ++i)
+        {
+            out[i] = static_cast<std::byte>(bytes[i]);
+        }
+        return out;
+    };
+
+    {
+        cc::ArtifactTable table;
+        auto addArt = [&](std::vector<std::byte> b) -> cc::ArtifactRef
+        {
+            cc::Artifact a{};
+            a.Kind = cc::ArtifactKind::CpuBytes;
+            a.Bytes = std::move(b);
+            return table.Add(std::move(a));
+        };
+
+        const cc::ArtifactRef toolRef = addArt({ std::byte{ 1 } });
+        const cc::ArtifactRef png16Ref = addArt(makePngHeaderOnly(16u, 16u));
+        const cc::ArtifactRef png4kRef = addArt(makePngHeaderOnly(4096u, 4096u));
+        const cc::ArtifactRef png8kRef = addArt(makePngHeaderOnly(8192u, 8192u));
+        const cc::ArtifactRef jpg2kRef = addArt(makeJpegSof0Header(2048u, 1024u));
+
+        vy::cook::BasisEncodeParams pPng{};
+        pPng.InputFormat = vy::cook::BasisInputFormat::Png;
+        pPng.MaxResolution = 4096;
+
+        const std::array<cc::ArtifactRef, 5> r16{ toolRef, png16Ref, {}, {}, {} };
+        const std::array<cc::ArtifactRef, 5> r4k{ toolRef, png4kRef, {}, {}, {} };
+        const std::array<cc::ArtifactRef, 5> r8k{ toolRef, png8kRef, {}, {}, {} };
+        const uint64_t ram16 = vy::cook::BasisEncodeKind::RamBytes(pPng, cc::Inputs{ table, r16 });
+        const uint64_t ram4k = vy::cook::BasisEncodeKind::RamBytes(pPng, cc::Inputs{ table, r4k });
+        const uint64_t ram8k = vy::cook::BasisEncodeKind::RamBytes(pPng, cc::Inputs{ table, r8k });
+        EXPECT_LT(ram16, ram4k);
+        EXPECT_LT(ram4k, ram8k);
+
+        vy::cook::BasisEncodeParams pJpg{};
+        pJpg.InputFormat = vy::cook::BasisInputFormat::Jpeg;
+        pJpg.MaxResolution = 4096;
+        const std::array<cc::ArtifactRef, 5> rJpg{ toolRef, jpg2kRef, {}, {}, {} };
+        const uint64_t ramJpg = vy::cook::BasisEncodeKind::RamBytes(pJpg, cc::Inputs{ table, rJpg });
+        EXPECT_GT(ramJpg, ram16);
+        EXPECT_LT(ramJpg, ram4k);
+
+        table.Release(toolRef);
+        table.Release(png16Ref);
+        table.Release(png4kRef);
+        table.Release(png8kRef);
+        table.Release(jpg2kRef);
+    }
+
+    // Real 4x4096 PNG encode through VerityBasisEncoder under RamBytes budget.
+    constexpr int32_t k_Edge = 4096;
+    const auto writeSolidPng = [&](const std::filesystem::path& path, uint8_t value)
+    {
+        std::vector<uint8_t> rgba(static_cast<size_t>(k_Edge) * static_cast<size_t>(k_Edge) * 4u, 255u);
+
+        for (size_t i = 0u; i < rgba.size(); i += 4u)
+        {
+            rgba[i] = value;
+            rgba[i + 1u] = value;
+            rgba[i + 2u] = value;
+        }
+
+        const std::vector<std::byte> png = EncodePngRgba(k_Edge, k_Edge, rgba);
+        ASSERT_FALSE(png.empty());
+        std::ofstream out{ path, std::ios::binary | std::ios::trunc };
+        out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    };
+
+    const std::filesystem::path pA = temp.Path / "a_4096.png";
+    const std::filesystem::path pB = temp.Path / "b_4096.png";
+    const std::filesystem::path pC = temp.Path / "c_4096.png";
+    const std::filesystem::path pD = temp.Path / "d_4096.png";
+    writeSolidPng(pA, 220u);
+    writeSolidPng(pB, 140u);
+    writeSolidPng(pC, 60u);
+    writeSolidPng(pD, 200u);
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::BasisEncodeKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    const auto kA = sources.Add(pA);
+    const auto kB = sources.Add(pB);
+    const auto kC = sources.Add(pC);
+    const auto kD = sources.Add(pD);
+    ASSERT_TRUE(kA.has_value() && kB.has_value() && kC.has_value() && kD.has_value());
+
+    cc::ToolTable tools;
+    const auto encKey = tools.Add(MakeToolDesc(VERITY_BASIS_ENCODER_PATH));
+    ASSERT_TRUE(encKey.has_value());
+
+    vy::cook::BasisEncodeParams encParams{};
+    encParams.Mode = vy::cook::BasisLayerMode::LinearData;
+    encParams.InputFormat = vy::cook::BasisInputFormat::Png;
+    encParams.InputFormatB = vy::cook::BasisInputFormat::Png;
+    encParams.InputFormatC = vy::cook::BasisInputFormat::Png;
+    encParams.InputFormatD = vy::cook::BasisInputFormat::Png;
+    encParams.PackLevel = 0u;
+    encParams.MaxResolution = k_Edge;
+    encParams.PackR = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::R, false, 1.0f };
+    encParams.PackG = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::B, vy::cook::ChannelPickLane::R, false, 1.0f };
+    encParams.PackB = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::C, vy::cook::ChannelPickLane::R, false, 1.0f };
+    encParams.PackA = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::D, vy::cook::ChannelPickLane::R, false, 1.0f };
+
+    cc::AuthoredGraph graph;
+    graph.Nodes.push_back(cc::MakeToolNode(*encKey));
+    graph.Nodes.push_back(cc::MakeSourceNode(*kA));
+    graph.Nodes.push_back(cc::MakeSourceNode(*kB));
+    graph.Nodes.push_back(cc::MakeSourceNode(*kC));
+    graph.Nodes.push_back(cc::MakeSourceNode(*kD));
+    graph.Nodes.push_back(cc::AuthoredNode
+                          {
+                              .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
+                              .Params = cc::ParamsBox::Make(encParams),
+                          });
+    graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 5u, "Encoder" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 5u, "Source" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 2u, "Contents", 5u, "SourceB" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 3u, "Contents", 5u, "SourceC" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 4u, "Contents", 5u, "SourceD" });
+
+    cc::RecipeTable recipes;
+    const auto ingested = cc::Ingest(graph, kinds, recipes);
+    ASSERT_TRUE(ingested.has_value());
+
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    cc::Root root{ executor };
+    root.Retarget(ingested->NodeRecipes[5], cc::Transience::Committed);
+    PumpRootUntilSettled(root, scheduler);
+    if (root.View().State != cc::TargetState::Succeeded)
+    {
+        for (const cc::Diagnostic& d : executor.FailureDiagnostics(root.View().Error.Failure))
+        {
+            ADD_FAILURE() << "BasisEncode failed: " << d.Message;
+        }
+    }
+    ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+    const auto taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    const auto decoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(taken->Outputs[0].ReadBytes(),
+                                           vy::cook::TranscodeTargetFormat::Rgba8Unorm);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->Width, k_Edge);
+    EXPECT_EQ(decoded->Height, k_Edge);
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[0]), 220, 4);
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[1]), 140, 4);
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[2]), 60, 4);
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[3]), 200, 4);
+
+    DrainExecutor(executor, scheduler);
+}
+
+TEST(MeshAndTextureExtractTest, BasisEncodeNormalIdentityAndFlippedKtx2HashesArePinned)
+{
+    TempDirGuard temp{ "normal_hash_pin" };
+
+    constexpr int32_t k_Size = 16;
+    std::vector<uint8_t> rgba(static_cast<size_t>(k_Size) * static_cast<size_t>(k_Size) * 4u, 255u);
+
+    for (int32_t y = 0; y < k_Size; ++y)
+    {
+        for (int32_t x = 0; x < k_Size; ++x)
+        {
+            const size_t idx = ((static_cast<size_t>(y) * static_cast<size_t>(k_Size)) + static_cast<size_t>(x)) * 4u;
+            rgba[idx] = static_cast<uint8_t>(96 + (x * 4));
+            rgba[idx + 1u] = static_cast<uint8_t>(64 + (y * 8));
+            rgba[idx + 2u] = 255u;
+            rgba[idx + 3u] = 255u;
+        }
+    }
+
+    const std::vector<std::byte> png = EncodePngRgba(k_Size, k_Size, rgba);
+    ASSERT_FALSE(png.empty());
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::BasisEncodeKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    cc::ToolTable tools;
+    const auto encKey = tools.Add(MakeToolDesc(VERITY_BASIS_ENCODER_PATH));
+    ASSERT_TRUE(encKey.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    vy::cook::BasisEncodeParams idParams{};
+    idParams.Mode = vy::cook::BasisLayerMode::NormalBc5;
+    idParams.InputFormat = vy::cook::BasisInputFormat::Png;
+    idParams.PackLevel = 1u;
+    idParams.MaxResolution = 16;
+
+    vy::cook::BasisEncodeParams flipParams = idParams;
+    flipParams.PackG.Invert = true;
+
+    const std::vector<std::byte> idKtx2 =
+        RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encKey, png, idParams);
+    const std::vector<std::byte> flipKtx2 =
+        RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encKey, png, flipParams);
+    DrainExecutor(executor, scheduler);
+
+    ASSERT_FALSE(idKtx2.empty());
+    ASSERT_FALSE(flipKtx2.empty());
+    EXPECT_NE(idKtx2, flipKtx2);
+
+    const std::string idHash = vy::ComputeBlobDigest(idKtx2).ToHex();
+    const std::string flipHash = vy::ComputeBlobDigest(flipKtx2).ToHex();
+    EXPECT_NE(idHash, flipHash);
+
+    // Pinned BLAKE3 hashes for basis_universal v2.50 UASTC pack-level 1 normal encodes.
+    EXPECT_EQ(idHash, "c81f62707424d0ad3dab9da34270a770d742c34fa7ff0c13c31d64c76d726ede");
+    EXPECT_EQ(flipHash, "4f71bf1f056308da91caddd1bfa4b04398bd74ae998f6a0da89fd97a4b9b2638");
 }

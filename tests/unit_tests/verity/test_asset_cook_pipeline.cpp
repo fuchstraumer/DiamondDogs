@@ -30,6 +30,7 @@
 #include "verity/cook/AssetCookRules.hpp"
 #include "verity/cook/BasisEncodeKind.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
+#include "verity/cook/Ktx2Transcoder.hpp"
 #include "verity/cook/MeshCookKinds.hpp"
 #include "verity/cook/SnapshotCook.hpp"
 #include <gtest/gtest.h>
@@ -758,9 +759,9 @@ TEST(AssetCookPipelineTest, SeparateOrmPngsCookIdenticalToHandPackedOrm)
     host.Close();
 }
 
-TEST(AssetCookPipelineTest, UnknownChannelNameReportsMaterialTextureAndChannel)
+TEST(AssetCookPipelineTest, CustomChannelNameWarnsAndIsIgnoredByMaterialCook)
 {
-    TempDirGuard temp{ "unknown_channel" };
+    TempDirGuard temp{ "custom_channel" };
     const std::filesystem::path projectDir = temp.Path / "project";
 
     vy::TypeRegistry types;
@@ -777,35 +778,42 @@ TEST(AssetCookPipelineTest, UnknownChannelNameReportsMaterialTextureAndChannel)
     const vy::BlobWriteResult blob = host.Blobs().Write(MakeSolidPngBytes(16, 16, 128u, 128u, 128u, 255u));
     ASSERT_TRUE(blob.Succeeded());
 
-    const asset::Texture2D badTex = MakeLinearTextureAsset(
-        blob.Ref,
-        asset::TextureSourceFormat::Png,
-        asset::TextureChannels{ .R = "Roughnes" });
+    asset::Texture2D customTex{};
+    customTex.SourceBlob = blob.Ref;
+    customTex.SourceFormat = asset::TextureSourceFormat::Png;
+    customTex.ColorSpace = asset::TextureColorSpace::Srgb;
+    customTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::BaseColorR },
+        .G = std::string{ asset::channel::BaseColorG },
+        .B = std::string{ asset::channel::BaseColorB },
+        .A = "CustomMask",
+    };
 
     const vy::AssetId texId = vy::GenerateAssetId();
     const vy::AssetId matId = vy::GenerateAssetId();
 
     asset::Material mat{};
-    mat.RoughnessMap = vy::Ref<asset::Texture2D>{ .Id = texId, .PathHint = "tex/bad" };
+    mat.BaseColorMap = vy::Ref<asset::Texture2D>{ .Id = texId, .PathHint = "tex/custom" };
 
     const vy::ProposerId testProposer{ .Kind = vy::ProposerKind::User, .Name = "test" };
     vy::Proposal prop{};
     prop.Proposer = testProposer;
-    prop.Description = "unknown channel";
+    prop.Description = "custom channel";
     prop.Ops.push_back(vy::OpCreateAsset
                        {
                            .Asset = texId,
                            .Type = std::string{ vy::k_AssetTexture2DTypeName },
-                           .LogicalPath = "tex/bad",
-                           .Name = "BadTex",
-                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, texId, badTex, types),
+                           .LogicalPath = "tex/custom",
+                           .Name = "CustomTex",
+                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, texId, customTex, types),
                        });
     prop.Ops.push_back(vy::OpCreateAsset
                        {
                            .Asset = matId,
                            .Type = std::string{ vy::k_AssetMaterialTypeName },
-                           .LogicalPath = "mat/bad",
-                           .Name = "BadMat",
+                           .LogicalPath = "mat/custom",
+                           .Name = "CustomMat",
                            .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetMaterialTypeName, matId, mat, types),
                        });
     ASSERT_TRUE(host.GetCommitter().Submit(prop).Succeeded());
@@ -835,12 +843,13 @@ TEST(AssetCookPipelineTest, UnknownChannelNameReportsMaterialTextureAndChannel)
         vy::cook::SnapshotCookBuilder builder{ ctx };
 
         const vy::cook::LowerAssetResult lowered = builder.LowerAsset(matId);
-        ASSERT_FALSE(lowered.Succeeded());
+        ASSERT_TRUE(lowered.Succeeded());
         ASSERT_EQ(lowered.Diagnostics.size(), 1u);
+        EXPECT_EQ(lowered.Diagnostics[0].Severity, vy::DiagnosticSeverity::Warning);
         const std::string& msg = lowered.Diagnostics[0].Message;
         EXPECT_NE(msg.find(matId.ToUuidString()), std::string::npos) << msg;
         EXPECT_NE(msg.find(texId.ToUuidString()), std::string::npos) << msg;
-        EXPECT_NE(msg.find("Roughnes"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("CustomMask"), std::string::npos) << msg;
     }
 
     host.Close();
@@ -937,6 +946,502 @@ TEST(AssetCookPipelineTest, MegascansOrdPassesThroughWithoutPackingNode)
         ASSERT_NE(loweredMat, nullptr);
         EXPECT_TRUE(loweredMat->DerivedOutputs.empty());
     }
+
+    host.Close();
+}
+
+TEST(AssetCookPipelineTest, MaterialSurfaceHeightColorSpaceSharedOrmAndSlotSemantics)
+{
+    TempDirGuard temp{ "mat_surface_rules" };
+    const std::filesystem::path projectDir = temp.Path / "project";
+
+    vy::TypeRegistry types;
+    ASSERT_TRUE(vy::RegisterBuiltinAssetTypes(types).Succeeded());
+    types.Freeze();
+
+    vy::HostOptions hostOpts{};
+    hostOpts.EnableFileWatcher = false;
+    hostOpts.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    ASSERT_TRUE(host.Open(projectDir, types, hostOpts).Succeeded());
+
+    const vy::BlobWriteResult pngBlob = host.Blobs().Write(MakeSolidPngBytes(16, 16, 200u, 128u, 64u, 255u));
+    ASSERT_TRUE(pngBlob.Succeeded());
+
+    const std::filesystem::path suzannePath =
+        std::filesystem::path{ VERITY_UFBX_DATA_DIR } / "blender_suzanne_multimaterial_7400_binary.fbx";
+    const vy::BlobWriteResult fbxBlob = host.Blobs().Write(ReadBinaryFile(suzannePath));
+    ASSERT_TRUE(fbxBlob.Succeeded());
+
+    const vy::ProposerId proposer{ .Kind = vy::ProposerKind::User, .Name = "rules" };
+
+    const auto createTex = [&](std::string_view path, const asset::Texture2D& tex) -> vy::AssetId
+    {
+        const vy::AssetId id = vy::GenerateAssetId();
+        vy::Proposal p{};
+        p.Proposer = proposer;
+        p.Description = "tex";
+        p.Ops.push_back(vy::OpCreateAsset
+                        {
+                            .Asset = id,
+                            .Type = std::string{ vy::k_AssetTexture2DTypeName },
+                            .LogicalPath = std::string{ path },
+                            .Name = std::string{ path },
+                            .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, id, tex, types),
+                        });
+        EXPECT_TRUE(host.GetCommitter().Submit(p).Succeeded());
+        return id;
+    };
+
+    const vy::AssetId ordId = createTex(
+        "tex/ord",
+        MakeLinearTextureAsset(pngBlob.Ref,
+                               asset::TextureSourceFormat::Png,
+                               asset::TextureChannels
+                               {
+                                   .R = std::string{ asset::channel::Ao },
+                                   .G = std::string{ asset::channel::Roughness },
+                                   .B = std::string{ asset::channel::Displacement },
+                                   .A = std::string{ asset::channel::Cavity },
+                               }));
+
+    const vy::AssetId ormId = createTex(
+        "tex/orm",
+        MakeLinearTextureAsset(pngBlob.Ref,
+                               asset::TextureSourceFormat::Png,
+                               asset::TextureChannels
+                               {
+                                   .R = std::string{ asset::channel::Ao },
+                                   .G = std::string{ asset::channel::Roughness },
+                                   .B = std::string{ asset::channel::Metalness },
+                                   .A = {},
+                               }));
+
+    asset::Texture2D srgbOrm = MakeLinearTextureAsset(pngBlob.Ref,
+                                                      asset::TextureSourceFormat::Png,
+                                                      asset::TextureChannels
+                                                      {
+                                                          .R = std::string{ asset::channel::Ao },
+                                                          .G = std::string{ asset::channel::Roughness },
+                                                          .B = std::string{ asset::channel::Metalness },
+                                                          .A = {},
+                                                      });
+    srgbOrm.ColorSpace = asset::TextureColorSpace::Srgb;
+    const vy::AssetId srgbOrmId = createTex("tex/srgb_orm", srgbOrm);
+
+    asset::Texture2D srgbRoughG = MakeLinearTextureAsset(pngBlob.Ref,
+                                                         asset::TextureSourceFormat::Png,
+                                                         asset::TextureChannels
+                                                         {
+                                                             .R = {},
+                                                             .G = std::string{ asset::channel::Roughness },
+                                                             .B = {},
+                                                             .A = {},
+                                                         });
+    srgbRoughG.ColorSpace = asset::TextureColorSpace::Srgb;
+    const vy::AssetId srgbRoughGId = createTex("tex/srgb_rough_g", srgbRoughG);
+
+    const vy::AssetId heightId = createTex(
+        "tex/height",
+        MakeLinearTextureAsset(pngBlob.Ref,
+                               asset::TextureSourceFormat::Ktx2R16,
+                               asset::TextureChannels{ .R = std::string{ asset::channel::Displacement } }));
+
+    asset::Texture2D baseColorWithRoughA{};
+    baseColorWithRoughA.SourceBlob = pngBlob.Ref;
+    baseColorWithRoughA.SourceFormat = asset::TextureSourceFormat::Png;
+    baseColorWithRoughA.ColorSpace = asset::TextureColorSpace::Srgb;
+    baseColorWithRoughA.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::BaseColorR },
+        .G = std::string{ asset::channel::BaseColorG },
+        .B = std::string{ asset::channel::BaseColorB },
+        .A = std::string{ asset::channel::Roughness },
+    };
+    const vy::AssetId baseColorRoughAId = createTex("tex/albedo_rough_a", baseColorWithRoughA);
+
+    const vy::AssetId plainAlbedoId = createTex(
+        "tex/plain_albedo",
+        asset::Texture2D{ .SourceBlob = pngBlob.Ref, .SourceFormat = asset::TextureSourceFormat::Png });
+
+    cc::SourceTable sources;
+    cc::ToolTable toolTable;
+    vy::cook::CoreAssetCookTools tools{};
+    const auto basisKey = toolTable.Add(MakeToolDesc(VERITY_BASIS_ENCODER_PATH));
+    const auto importerKey = toolTable.Add(MakeToolDesc(VERITY_MESH_IMPORTER_PATH));
+    ASSERT_TRUE(basisKey.has_value() && importerKey.has_value());
+    tools.BasisEncoderTool = *basisKey;
+    tools.MeshImporterTool = *importerKey;
+
+    vy::cook::CookRuleRegistry rules;
+    vy::cook::RegisterCoreAssetCookRules(rules, &tools);
+
+    struct MaterialCheckResult
+    {
+        bool Succeeded{ false };
+        uint32_t BoundMask{ 0u };
+        uint32_t BindingsMask{ 0u };
+        vy::cook::MaterialSurfaceLayout Layout{ vy::cook::MaterialSurfaceLayout::Invalid };
+        int32_t BasisNodeCount{ 0 };
+        std::string FirstError;
+    };
+
+    const auto evalMaterial = [&](std::string_view tag, const asset::Material& mat) -> MaterialCheckResult
+    {
+        const vy::AssetId matId = vy::GenerateAssetId();
+        const vy::AssetId meshId = vy::GenerateAssetId();
+
+        asset::StaticMesh wrapperMesh{};
+        wrapperMesh.SourceBlob = fbxBlob.Ref;
+        wrapperMesh.SourceFormat = asset::MeshSourceFormat::Fbx;
+        wrapperMesh.MaterialSlots.push_back(asset::StaticMeshSlot
+                                            {
+                                                .SlotName = "S0",
+                                                .DefaultMaterial = vy::Ref<asset::Material>{ .Id = matId },
+                                            });
+
+        vy::Proposal p{};
+        p.Proposer = proposer;
+        p.Description = std::string{ tag };
+        p.Ops.push_back(vy::OpCreateAsset
+                        {
+                            .Asset = matId,
+                            .Type = std::string{ vy::k_AssetMaterialTypeName },
+                            .LogicalPath = "mat/" + std::string{ tag },
+                            .Name = std::string{ tag },
+                            .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetMaterialTypeName, matId, mat, types),
+                        });
+        p.Ops.push_back(vy::OpCreateAsset
+                        {
+                            .Asset = meshId,
+                            .Type = std::string{ vy::k_AssetStaticMeshTypeName },
+                            .LogicalPath = "mesh/" + std::string{ tag },
+                            .Name = std::string{ tag },
+                            .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetStaticMeshTypeName, meshId, wrapperMesh, types),
+                        });
+        EXPECT_TRUE(host.GetCommitter().Submit(p).Succeeded());
+
+        const vy::SnapshotHandle guard = host.ReadSnapshot();
+        vy::cook::SnapshotCookContext ctx
+        {
+            .Snap = guard.Get(),
+            .Types = &types,
+            .Blobs = &host.Blobs(),
+            .Sources = &sources,
+            .Tools = &toolTable,
+            .Rules = &rules,
+            .Overlay = nullptr,
+        };
+        vy::cook::SnapshotCookBuilder builder{ ctx };
+        const vy::cook::LowerAssetResult lowered = builder.LowerAsset(matId);
+
+        MaterialCheckResult out{};
+        out.Succeeded = lowered.Succeeded();
+        out.BasisNodeCount = CountGraphNodesOfKind(builder.Graph(), vy::cook::BasisEncodeKind::Name);
+
+        if (!lowered.Succeeded())
+        {
+            if (!lowered.Diagnostics.empty())
+            {
+                out.FirstError = lowered.Diagnostics[0].Message;
+            }
+
+            return out;
+        }
+
+        const cc::AuthoredNode& packNode = builder.Graph().Nodes[lowered.Output.NodeIndex];
+        const auto* packParams = packNode.Params.As<vy::cook::MaterialPackParams>();
+        EXPECT_NE(packParams, nullptr);
+
+        if (packParams != nullptr)
+        {
+            out.BoundMask = packParams->BoundTexturesMask;
+            out.Layout = packParams->SurfaceLayout;
+        }
+
+        // Verify BoundTexturesMask == OR(CollectMaterialTextureBindings) via BuildMeshMaterialBindingTable.
+        const vy::cook::LowerAssetResult meshLowered = builder.LowerAsset(meshId);
+        EXPECT_TRUE(meshLowered.Succeeded());
+        std::vector<vy::VerityDiagnostic> tableDiags;
+        const vy::cook::MeshMaterialBindingTable table =
+            vy::cook::BuildMeshMaterialBindingTable(builder, meshId, tableDiags);
+        EXPECT_EQ(table.Slots.size(), 1u);
+
+        if (!table.Slots.empty())
+        {
+            for (const vy::cook::LoweredMaterialTextureBinding& b : table.Slots[0].Textures)
+            {
+                out.BindingsMask |= static_cast<uint32_t>(b.Slot);
+            }
+        }
+
+        EXPECT_EQ(out.BoundMask, out.BindingsMask) << "Mask mismatch on " << tag;
+        return out;
+    };
+
+    // F2: ORD + R16 HeightMap -> ORD passes through (1 BasisEncode node), Height stays bound.
+    {
+        asset::Material m{};
+        m.SurfaceMap = vy::Ref<asset::Texture2D>{ .Id = ordId };
+        m.HeightMap = vy::Ref<asset::Texture2D>{ .Id = heightId };
+        const MaterialCheckResult r = evalMaterial("ord_plus_height", m);
+        ASSERT_TRUE(r.Succeeded) << r.FirstError;
+        EXPECT_EQ(r.Layout, vy::cook::MaterialSurfaceLayout::SurfaceOrd);
+        EXPECT_EQ(r.BasisNodeCount, 1);
+        EXPECT_EQ(r.BoundMask,
+                  static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface) |
+                      static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Height));
+    }
+
+    // F2: Height-only material -> no surface bit, no packing node.
+    {
+        asset::Material m{};
+        m.HeightMap = vy::Ref<asset::Texture2D>{ .Id = heightId };
+        const MaterialCheckResult r = evalMaterial("height_only", m);
+        ASSERT_TRUE(r.Succeeded) << r.FirstError;
+        EXPECT_EQ(r.BasisNodeCount, 0);
+        EXPECT_EQ(r.BoundMask, static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Height));
+    }
+
+    // F2: ORM + R16 HeightMap -> ORM passes through as SurfaceOrm, Height stays bound.
+    {
+        asset::Material m{};
+        m.SurfaceMap = vy::Ref<asset::Texture2D>{ .Id = ormId };
+        m.HeightMap = vy::Ref<asset::Texture2D>{ .Id = heightId };
+        const MaterialCheckResult r = evalMaterial("orm_plus_height", m);
+        ASSERT_TRUE(r.Succeeded) << r.FirstError;
+        EXPECT_EQ(r.Layout, vy::cook::MaterialSurfaceLayout::SurfaceOrm);
+        EXPECT_EQ(r.BasisNodeCount, 1);
+        EXPECT_EQ(r.BoundMask,
+                  static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface) |
+                      static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Height));
+    }
+
+    // F4: Roughness in sRGB BaseColor.A -> packs surface, preserves BaseColor bit.
+    {
+        asset::Material m{};
+        m.BaseColorMap = vy::Ref<asset::Texture2D>{ .Id = baseColorRoughAId };
+        const MaterialCheckResult r = evalMaterial("roughness_in_basecolor_a", m);
+        ASSERT_TRUE(r.Succeeded) << r.FirstError;
+        EXPECT_EQ(r.BoundMask,
+                  static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::BaseColor) |
+                      static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface));
+    }
+
+    // F5: sRGB ORM refused on pass-through and sRGB Roughness in G refused on pack.
+    {
+        asset::Material m{};
+        m.SurfaceMap = vy::Ref<asset::Texture2D>{ .Id = srgbOrmId };
+        const MaterialCheckResult r = evalMaterial("srgb_orm_passthrough", m);
+        EXPECT_FALSE(r.Succeeded);
+        EXPECT_NE(r.FirstError.find("ColorSpace"), std::string::npos) << r.FirstError;
+    }
+    {
+        asset::Material m{};
+        m.RoughnessMap = vy::Ref<asset::Texture2D>{ .Id = srgbRoughGId };
+        const MaterialCheckResult r = evalMaterial("srgb_rough_packed", m);
+        EXPECT_FALSE(r.Succeeded);
+        EXPECT_NE(r.FirstError.find("ColorSpace"), std::string::npos) << r.FirstError;
+    }
+
+    // F6: Shared ORM asset in AoMap + RoughnessMap + MetalnessMap passes through cleanly.
+    {
+        asset::Material m{};
+        m.AoMap = vy::Ref<asset::Texture2D>{ .Id = ormId };
+        m.RoughnessMap = vy::Ref<asset::Texture2D>{ .Id = ormId };
+        m.MetalnessMap = vy::Ref<asset::Texture2D>{ .Id = ormId };
+        const MaterialCheckResult r = evalMaterial("shared_orm_three_slots", m);
+        ASSERT_TRUE(r.Succeeded) << r.FirstError;
+        EXPECT_EQ(r.Layout, vy::cook::MaterialSurfaceLayout::SurfaceOrm);
+        EXPECT_EQ(r.BasisNodeCount, 1);
+        EXPECT_EQ(r.BoundMask, static_cast<uint32_t>(vy::cook::CookedMaterialTextureBit::Surface));
+    }
+
+    // F7: Wrong-slot refusals (RoughnessMap, MetalnessMap, AoMap, NormalMap).
+    {
+        asset::Material m{};
+        m.RoughnessMap = vy::Ref<asset::Texture2D>{ .Id = plainAlbedoId };
+        EXPECT_FALSE(evalMaterial("bad_roughness_slot", m).Succeeded);
+    }
+    {
+        asset::Material m{};
+        m.MetalnessMap = vy::Ref<asset::Texture2D>{ .Id = plainAlbedoId };
+        EXPECT_FALSE(evalMaterial("bad_metalness_slot", m).Succeeded);
+    }
+    {
+        asset::Material m{};
+        m.AoMap = vy::Ref<asset::Texture2D>{ .Id = plainAlbedoId };
+        EXPECT_FALSE(evalMaterial("bad_ao_slot", m).Succeeded);
+    }
+    {
+        asset::Material m{};
+        m.NormalMap = vy::Ref<asset::Texture2D>{ .Id = plainAlbedoId };
+        EXPECT_FALSE(evalMaterial("bad_normal_slot", m).Succeeded);
+    }
+
+    host.Close();
+}
+
+TEST(AssetCookPipelineTest, CookTexture2DRuleNormalLaneWiringAndOpenGlVsDirectX)
+{
+    TempDirGuard temp{ "normal_rule_lanes" };
+    const std::filesystem::path projectDir = temp.Path / "project";
+
+    vy::TypeRegistry types;
+    ASSERT_TRUE(vy::RegisterBuiltinAssetTypes(types).Succeeded());
+    types.Freeze();
+
+    vy::HostOptions hostOpts{};
+    hostOpts.EnableFileWatcher = false;
+    hostOpts.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    ASSERT_TRUE(host.Open(projectDir, types, hostOpts).Succeeded());
+
+    // Normal (X=200, Y_dx=60, Y_gl=195): put Normal.X in R and Normal.Y in A for the swizzled test.
+    const vy::BlobWriteResult raNormalBlob = host.Blobs().Write(MakeSolidPngBytes(16, 16, 200u, 10u, 20u, 60u));
+    const vy::BlobWriteResult dxNormalBlob = host.Blobs().Write(MakeSolidPngBytes(16, 16, 200u, 60u, 255u, 255u));
+    const vy::BlobWriteResult glNormalBlob = host.Blobs().Write(MakeSolidPngBytes(16, 16, 200u, 195u, 255u, 255u));
+    ASSERT_TRUE(raNormalBlob.Succeeded() && dxNormalBlob.Succeeded() && glNormalBlob.Succeeded());
+
+    asset::Texture2D raTex{};
+    raTex.SourceBlob = raNormalBlob.Ref;
+    raTex.SourceFormat = asset::TextureSourceFormat::Png;
+    raTex.ColorSpace = asset::TextureColorSpace::Linear;
+    raTex.NormalY = asset::NormalYConvention::DirectXNegativeY;
+    raTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::NormalX },
+        .G = {},
+        .B = {},
+        .A = std::string{ asset::channel::NormalY },
+    };
+
+    asset::Texture2D dxTex = raTex;
+    dxTex.SourceBlob = dxNormalBlob.Ref;
+    dxTex.Channels = asset::TextureChannels
+    {
+        .R = std::string{ asset::channel::NormalX },
+        .G = std::string{ asset::channel::NormalY },
+        .B = std::string{ asset::channel::NormalZ },
+        .A = {},
+    };
+
+    asset::Texture2D glTex = dxTex;
+    glTex.SourceBlob = glNormalBlob.Ref;
+    glTex.NormalY = asset::NormalYConvention::OpenGlPositiveY;
+
+    const vy::AssetId raId = vy::GenerateAssetId();
+    const vy::AssetId dxId = vy::GenerateAssetId();
+    const vy::AssetId glId = vy::GenerateAssetId();
+
+    const vy::ProposerId proposer{ .Kind = vy::ProposerKind::User, .Name = "normal_rule" };
+    vy::Proposal prop{};
+    prop.Proposer = proposer;
+    prop.Description = "normal rule tests";
+    prop.Ops.push_back(vy::OpCreateAsset
+                       {
+                           .Asset = raId,
+                           .Type = std::string{ vy::k_AssetTexture2DTypeName },
+                           .LogicalPath = "tex/ra_normal",
+                           .Name = "RaNormal",
+                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, raId, raTex, types),
+                       });
+    prop.Ops.push_back(vy::OpCreateAsset
+                       {
+                           .Asset = dxId,
+                           .Type = std::string{ vy::k_AssetTexture2DTypeName },
+                           .LogicalPath = "tex/dx_normal",
+                           .Name = "DxNormal",
+                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, dxId, dxTex, types),
+                       });
+    prop.Ops.push_back(vy::OpCreateAsset
+                       {
+                           .Asset = glId,
+                           .Type = std::string{ vy::k_AssetTexture2DTypeName },
+                           .LogicalPath = "tex/gl_normal",
+                           .Name = "GlNormal",
+                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, glId, glTex, types),
+                       });
+    ASSERT_TRUE(host.GetCommitter().Submit(prop).Succeeded());
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::AssetKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    cc::ToolTable toolTable;
+    vy::cook::CoreAssetCookTools tools{};
+    const auto basisKey = toolTable.Add(MakeToolDesc(VERITY_BASIS_ENCODER_PATH));
+    ASSERT_TRUE(basisKey.has_value());
+    tools.BasisEncoderTool = *basisKey;
+
+    vy::cook::CookRuleRegistry rules;
+    vy::cook::RegisterCoreAssetCookRules(rules, &tools);
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(toolTable, **scratch);
+
+    const auto cookTex = [&](const vy::AssetId& id) -> std::vector<std::byte>
+    {
+        const vy::SnapshotHandle guard = host.ReadSnapshot();
+        vy::cook::SnapshotCookContext ctx
+        {
+            .Snap = guard.Get(),
+            .Types = &types,
+            .Blobs = &host.Blobs(),
+            .Sources = &sources,
+            .Tools = &toolTable,
+            .Rules = &rules,
+            .Overlay = nullptr,
+        };
+        vy::cook::SnapshotCookBuilder builder{ ctx };
+        const vy::cook::LowerAssetResult lowered = builder.LowerAsset(id);
+        EXPECT_TRUE(lowered.Succeeded());
+        const vy::cook::CookIngestResult ingested = builder.Ingest(kinds, recipes);
+        EXPECT_TRUE(ingested.Succeeded());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested.Ingest.NodeRecipes[lowered.Output.NodeIndex], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+        const auto taken = root.Take();
+        EXPECT_TRUE(taken.has_value());
+        const std::span<const std::byte> b = taken->Outputs[0].ReadBytes();
+        return std::vector<std::byte>{ b.begin(), b.end() };
+    };
+
+    const std::vector<std::byte> raKtx2 = cookTex(raId);
+    const std::vector<std::byte> dxKtx2 = cookTex(dxId);
+    const std::vector<std::byte> glKtx2 = cookTex(glId);
+    DrainExecutor(executor, scheduler);
+
+    ASSERT_FALSE(raKtx2.empty());
+    ASSERT_FALSE(dxKtx2.empty());
+    ASSERT_FALSE(glKtx2.empty());
+
+    // Swizzled {R: Normal.X, A: Normal.Y}, DirectX {R: X, G: Y}, and OpenGL {R: X, G: 255-Y}
+    // must all cook to the exact same KTX2 bytes.
+    EXPECT_EQ(raKtx2, dxKtx2);
+    EXPECT_EQ(glKtx2, dxKtx2);
+
+    const auto decoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(raKtx2, vy::cook::TranscodeTargetFormat::Rgba8Unorm);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[0]), 200, 3);
+    EXPECT_NEAR(static_cast<uint8_t>(decoded->Mips[0].Bytes[3]), 60, 3);
 
     host.Close();
 }

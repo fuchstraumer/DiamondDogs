@@ -115,16 +115,14 @@ struct Options
 [[nodiscard]] int EncodeAndWriteKtx2(const Options& options,
                                      uint32_t width,
                                      uint32_t height,
-                                     std::span<const uint8_t> rgba);
+                                     std::vector<uint8_t> rgba);
 [[nodiscard]] bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out_bytes);
-[[nodiscard]] bool LoadDdtxImage(std::span<const uint8_t> bytes,
-                                 uint32_t& out_width,
-                                 uint32_t& out_height,
-                                 std::vector<uint8_t>& out_rgba);
-[[nodiscard]] int LoadEncodedImage(std::span<const uint8_t> bytes,
-                                   uint32_t& out_width,
-                                   uint32_t& out_height,
-                                   std::vector<uint8_t>& out_rgba);
+[[nodiscard]] bool LoadDdtxImageToPlanes(std::span<const uint8_t> bytes,
+                                         uint32_t used_mask,
+                                         std::array<vy::cook::ChannelPlane, 4>& out_planes);
+[[nodiscard]] int LoadEncodedImageToPlanes(std::span<const uint8_t> bytes,
+                                           uint32_t used_mask,
+                                           std::array<vy::cook::ChannelPlane, 4>& out_planes);
 void EnforceNormalXxxy(basisu::image& img) noexcept;
 [[nodiscard]] basisu::vector<basisu::image> BuildNormalMipChain(const basisu::image& level0, bool wrap_mips);
 } // namespace
@@ -214,7 +212,7 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    return EncodeAndWriteKtx2(options, width, height, rgba);
+    return EncodeAndWriteKtx2(options, width, height, std::move(rgba));
 }
 
 namespace
@@ -511,9 +509,6 @@ int LoadInputToUsedPlanes(const InputSpec& spec,
                           uint32_t max_resolution,
                           std::array<vy::cook::ChannelPlane, 4>& out_planes)
 {
-    uint32_t width = 0u;
-    uint32_t height = 0u;
-
     {
         std::vector<uint8_t> fileBytes;
 
@@ -522,33 +517,22 @@ int LoadInputToUsedPlanes(const InputSpec& spec,
             return 2;
         }
 
-        std::vector<uint8_t> rgba;
-
         if (spec.Format == InputFormat::Ddtx)
         {
-            if (!LoadDdtxImage(fileBytes, width, height, rgba))
+            if (!LoadDdtxImageToPlanes(fileBytes, used_mask, out_planes))
             {
                 return 2;
             }
         }
         else
         {
-            const int decodeCode = LoadEncodedImage(fileBytes, width, height, rgba);
+            const int decodeCode = LoadEncodedImageToPlanes(fileBytes, used_mask, out_planes);
 
             if (decodeCode != 0)
             {
                 return decodeCode;
             }
         }
-
-        fileBytes.clear();
-        fileBytes.shrink_to_fit();
-
-        vy::cook::ExtractUsedChannelsFromRgba(rgba,
-                                              static_cast<int32_t>(width),
-                                              static_cast<int32_t>(height),
-                                              used_mask,
-                                              out_planes);
     }
 
     const int32_t maxResSigned = static_cast<int32_t>(max_resolution);
@@ -591,22 +575,12 @@ int LoadInputToUsedPlanes(const InputSpec& spec,
 int EncodeAndWriteKtx2(const Options& options,
                        uint32_t width,
                        uint32_t height,
-                       std::span<const uint8_t> rgba)
+                       std::vector<uint8_t> rgba)
 {
     basisu::image baseImage(width, height);
     std::memcpy(baseImage.get_ptr(), rgba.data(), rgba.size());
-
-    basisu::vector<basisu::image> mipChain;
-
-    if (options.IsNormal)
-    {
-        EnforceNormalXxxy(baseImage);
-        mipChain = BuildNormalMipChain(baseImage, options.WrapMips);
-    }
-    else
-    {
-        mipChain.push_back(baseImage);
-    }
+    rgba.clear();
+    rgba.shrink_to_fit();
 
     basisu::basisu_encoder_init();
     basisu::job_pool jobPool(options.Threads);
@@ -621,23 +595,35 @@ int EncodeAndWriteKtx2(const Options& options,
     compParams.m_pack_uastc_ldr_4x4_flags = options.PackLevel;
     compParams.set_srgb_options(options.IsSrgb);
     compParams.set_ldr_srgb_channel_weights(options.IsSrgb);
-
     compParams.m_source_images.resize(1);
-    compParams.m_source_images[0] = mipChain[0];
 
-    if (mipChain.size() > 1u)
+    if (options.IsNormal)
     {
-        compParams.m_mip_gen = false;
-        compParams.m_source_mipmap_images.resize(1);
-        compParams.m_source_mipmap_images[0].resize(mipChain.size() - 1u);
+        EnforceNormalXxxy(baseImage);
+        basisu::vector<basisu::image> mipChain = BuildNormalMipChain(baseImage, options.WrapMips);
+        baseImage.clear();
+        compParams.m_source_images[0].swap(mipChain[0]);
 
-        for (uint32_t i = 1u; i < mipChain.size(); ++i)
+        if (mipChain.size() > 1u)
         {
-            compParams.m_source_mipmap_images[0][i - 1u] = mipChain[i];
+            compParams.m_mip_gen = false;
+            compParams.m_source_mipmap_images.resize(1);
+            compParams.m_source_mipmap_images[0].resize(mipChain.size() - 1u);
+
+            for (uint32_t i = 1u; i < mipChain.size(); ++i)
+            {
+                compParams.m_source_mipmap_images[0][i - 1u].swap(mipChain[i]);
+            }
+        }
+        else
+        {
+            compParams.m_mip_gen = true;
+            compParams.m_mip_wrapping = options.WrapMips;
         }
     }
     else
     {
+        compParams.m_source_images[0].swap(baseImage);
         compParams.m_mip_gen = true;
         compParams.m_mip_wrapping = options.WrapMips;
     }
@@ -718,10 +704,9 @@ bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out_bytes)
     return true;
 }
 
-bool LoadDdtxImage(std::span<const uint8_t> bytes,
-                   uint32_t& out_width,
-                   uint32_t& out_height,
-                   std::vector<uint8_t>& out_rgba)
+bool LoadDdtxImageToPlanes(std::span<const uint8_t> bytes,
+                           uint32_t used_mask,
+                           std::array<vy::cook::ChannelPlane, 4>& out_planes)
 {
     if (bytes.size() < k_DdtxHeaderBytes)
     {
@@ -762,17 +747,17 @@ bool LoadDdtxImage(std::span<const uint8_t> bytes,
         return false;
     }
 
-    out_width = width;
-    out_height = height;
-    out_rgba.resize(static_cast<size_t>(expectedBytes));
-    std::memcpy(out_rgba.data(), bytes.data() + k_DdtxHeaderBytes, out_rgba.size());
+    vy::cook::ExtractUsedChannelsFromRgba(bytes.subspan(k_DdtxHeaderBytes),
+                                          static_cast<int32_t>(width),
+                                          static_cast<int32_t>(height),
+                                          used_mask,
+                                          out_planes);
     return true;
 }
 
-int LoadEncodedImage(std::span<const uint8_t> bytes,
-                     uint32_t& out_width,
-                     uint32_t& out_height,
-                     std::vector<uint8_t>& out_rgba)
+int LoadEncodedImageToPlanes(std::span<const uint8_t> bytes,
+                             uint32_t used_mask,
+                             std::array<vy::cook::ChannelPlane, 4>& out_planes)
 {
     const int byteCount = static_cast<int>(bytes.size());
 
@@ -818,11 +803,13 @@ int LoadEncodedImage(std::span<const uint8_t> bytes,
         return 2;
     }
 
-    out_width = static_cast<uint32_t>(decodedW);
-    out_height = static_cast<uint32_t>(decodedH);
-    const size_t pixelBytes = static_cast<size_t>(out_width) * static_cast<size_t>(out_height) * 4u;
-    out_rgba.resize(pixelBytes);
-    std::memcpy(out_rgba.data(), pixels, pixelBytes);
+    // Extract only the used channel planes directly from the stb_image buffer before freeing it.
+    const size_t pixelBytes = static_cast<size_t>(decodedW) * static_cast<size_t>(decodedH) * 4u;
+    vy::cook::ExtractUsedChannelsFromRgba(std::span<const uint8_t>{ pixels, pixelBytes },
+                                          decodedW,
+                                          decodedH,
+                                          used_mask,
+                                          out_planes);
     stbi_image_free(pixels);
     return 0;
 }
