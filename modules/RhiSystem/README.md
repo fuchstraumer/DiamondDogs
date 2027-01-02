@@ -170,8 +170,6 @@ own layer setting (`validate_sync`) stays on. `GpuValidationTest` in `resource_c
   cache.
 - Two tests that hold the transfer queue hang with it on: `ResourceContextTest.EarlierTransfersAreNotHeldByAWaitingOne` and
   `StagingRingTest.ARangeIsNotReusedBeforeItsTransferFinishes`. The cause is not known.
-- `LoomComputeTest` reads wrong words with it on (the `ADDRESSES` cases). The cause is not known: a race in the graph that slower
-  shaders expose, or a fault of the layer.
 
 ## Device fault reports
 

@@ -170,7 +170,7 @@ Import the resource in both graphs, and give each `Supply` the other graph's `La
 - Loom waits once per queue, in the first submit there that uses the object. The later submits on that queue are behind it. The supplier's semaphore can go once those first submits finished.
 - A wait on a value that the GPU has not reached holds the whole queue, not only the reader. To draw with the old contents until the new ones are done, call `Supply` only after the CPU sees the value.
 
-**Pass timestamps widen every barrier.** With `PassTimestamps::On` (not in Release), each barrier batch also has a full memory barrier over all commands. It works around an NVIDIA fault (seen on an RTX 5080, driver 621.47): the end timestamp of a pass can stop a narrow barrier right after it from holding back the next dispatch, and the results are wrong. So a timed build can run a little slower than an untimed one. Passes of one level still overlap.
+**Pass timestamps widen every barrier.** With `PassTimestamps::On` (not in Release), each barrier batch also has a full memory barrier over all commands. It works around an NVIDIA fault (seen on an RTX 5080, driver 621.47): the end timestamp of a pass can stop a narrow barrier right after it from holding back the next dispatch, and the results are wrong. So a timed graph runs slower than an untimed one: in a solver with about 700 barriers per step, widening every barrier this way cost 1.0 to 1.3 ms of 18 ms. Passes of one level still overlap.
 
 *Note on Vulkan sync validation:* The validation layer currently checks image layouts and draw attachments, but does not validate descriptor accesses inside shader-object compute dispatches. Barrier correctness for compute is covered by unit tests in `loom_tests`.
 
