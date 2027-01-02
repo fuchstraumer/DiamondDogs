@@ -68,7 +68,6 @@ namespace
     };
 
     [[nodiscard]] std::optional<noise_lab::LabOptions> ParseOptions(int argc, char* argv[]);
-    [[nodiscard]] color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept;
     [[nodiscard]] std::vector<bootstrap::Need> AppNeeds();
     void PrintDiagnostics(const loom::CollectingSink& sink);
 
@@ -142,7 +141,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingOf(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget display = color::ResolveDisplayTarget(
             platform.GetActiveDisplayInfo().ColorCapabilities, surface,
@@ -324,19 +323,6 @@ namespace
         }
 
         return options;
-    }
-
-    color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
     }
 
     std::vector<bootstrap::Need> AppNeeds()

@@ -593,19 +593,6 @@ namespace
         return terms;
     }
 
-    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
-    }
-
     // Binds the swapchain's present wait to the pacer. A wait with nothing to wait for (an id not presented yet, or
     // one that went to a replaced swapchain) counts as done; only a timeout or an error is a failure
     class SwapchainPresentWait
@@ -1270,7 +1257,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingForSwapchain(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget displayTarget =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities,

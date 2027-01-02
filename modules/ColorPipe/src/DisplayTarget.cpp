@@ -66,6 +66,19 @@ namespace color
         return encoding == DisplayEncoding::Hdr10Pq ? Rec2020 : Rec709;
     }
 
+    DisplayEncoding EncodingOf(ColorSpace color_space) noexcept
+    {
+        switch (color_space)
+        {
+        case ColorSpace::Extended_sRGB_Linear:
+            return DisplayEncoding::ScRgbLinear;
+        case ColorSpace::HDR10_ST2084:
+            return DisplayEncoding::Hdr10Pq;
+        default:
+            return DisplayEncoding::SrgbNonlinear;
+        }
+    }
+
     DisplayTarget ResolveDisplayTarget(const DisplayColorCapabilities& capabilities, const SurfaceChoice& surface, const DisplayOverrides& overrides) noexcept
     {
         const float paperWhiteNits = ResolvePaperWhiteNits(capabilities, overrides);

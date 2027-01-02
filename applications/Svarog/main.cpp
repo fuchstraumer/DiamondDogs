@@ -82,7 +82,6 @@ namespace
 
     [[nodiscard]] bool ReportBoot(const bootstrap::BootResult& result);
     [[nodiscard]] std::vector<bootstrap::Need> AppNeeds();
-    [[nodiscard]] color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept;
     void PrintDiagnostics(const loom::CollectingSink& sink);
     [[nodiscard]] bool StartSvarogBoot(SvarogBoot& boot,
                                        std::span<char* const> arguments,
@@ -186,19 +185,6 @@ namespace
             .Level = bootstrap::NeedLevel::Required,
         });
         return needs;
-    }
-
-    color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
     }
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -406,7 +392,7 @@ namespace
         {
             .Format = swapchain->ImageFormat(),
             .Space = swapchain->ColorSpace(),
-            .Encoding = EncodingOf(*swapchain),
+            .Encoding = color::EncodingOf(swapchain->ColorSpace()),
         };
         const color::DisplayTarget display = color::ResolveDisplayTarget(
             platform.GetActiveDisplayInfo().ColorCapabilities,

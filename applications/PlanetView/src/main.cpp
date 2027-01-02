@@ -129,19 +129,6 @@ namespace
                              std::sin(latitude));
     }
 
-    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
-    }
-
     [[nodiscard]] std::optional<capture::CaptureEncoding> CaptureEncodingFor(ColorSpace color_space) noexcept
     {
         switch (color_space)
@@ -818,7 +805,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingForSwapchain(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget display =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities, surfaceChoice, color::DisplayOverrides{});
