@@ -33,7 +33,27 @@ namespace vy::cook
 struct CookedMesh;
 
 inline constexpr std::string_view k_CookedMaterialPayload{ "Material/Cooked" };
-inline constexpr uint32_t k_CookedMaterialVersion = 2u;
+inline constexpr uint32_t k_CookedMaterialVersion = 3u;
+
+/** @brief Shading and alpha classification computed from ShadingModel and AlphaMode.
+ * Two-sided is cull state, and missing textures bind a 1x1 default at runtime; neither is a class. */
+enum class MaterialClass : uint8_t
+{
+    Invalid = 0,
+    StandardOpaque = 1,
+    StandardMask = 2,
+    FoliageOpaque = 3,
+    FoliageMask = 4,
+    UnlitOpaque = 5,
+    UnlitMask = 6,
+};
+
+/** @brief Returns a stable text name for a MaterialClass value. */
+[[nodiscard]] std::string_view ToString(MaterialClass material_class) noexcept;
+
+/** @brief Classifies a material strictly from its ShadingModel and AlphaMode. */
+[[nodiscard]] MaterialClass ClassifyMaterial(asset::MaterialShadingModel shading_model,
+                                             asset::MaterialAlphaMode alpha_mode) noexcept;
 
 /** @brief Selects the channel layout stored in a cooked material Surface texture. */
 enum class MaterialSurfaceLayout : uint8_t
@@ -92,6 +112,7 @@ struct CookedMaterialData
 {
     asset::MaterialShadingModel ShadingModel{ asset::MaterialShadingModel::Standard };
     asset::MaterialAlphaMode AlphaMode{ asset::MaterialAlphaMode::Opaque };
+    MaterialClass Class{ MaterialClass::StandardOpaque };
     MaterialSurfaceLayout SurfaceLayout{ MaterialSurfaceLayout::SurfaceOrd };
     bool DoubleSided{ false };
     float AlphaCutoff{ 0.5f };
@@ -162,7 +183,7 @@ namespace vy::cook
 struct MaterialPackKind
 {
     static constexpr std::string_view Name{ "vy.MaterialPack" };
-    static constexpr uint32_t Version{ 3 };
+    static constexpr uint32_t Version{ 4 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MaterialPackParams>() };
     using Params = MaterialPackParams;

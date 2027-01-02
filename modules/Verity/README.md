@@ -135,9 +135,12 @@ dependencies:
     6-bit packed meshlet triangles (`v0 | (v1 << 6) | (v2 << 12)`). In `CookStaticMeshRule`, `CoreAssetCookTools::DrawPath`
     skips `vy.MeshBuildMeshlets` for `Indexed`, errors naming `BuildClusters` when `BuildClusters == false` for
     `Meshlets` or `Both`, and records the packed node as `DerivedOutputs["RuntimeMesh"]`.
-  - `vy.MaterialPack` (`MaterialPackKind`): packs reflected non-`Ref` material scalars, `SurfaceLayout`
-    (`SurfaceOrd` or `SurfaceOrm`), and ref-derived `BoundTexturesMask` into `DDMT` (`Material/Cooked`) without adding
-    texture input edges.
+  - `vy.MaterialPack` (`MaterialPackKind`, v4): packs reflected non-`Ref` material scalars, `MaterialClass`
+    (`StandardOpaque`, `StandardMask`, `FoliageOpaque`, `FoliageMask`, `UnlitOpaque`, `UnlitMask` derived strictly
+    from `ShadingModel` and `AlphaMode`), `SurfaceLayout` (`SurfaceOrd` or `SurfaceOrm`), and ref-derived
+    `BoundTexturesMask` into `DDMT` (`Material/Cooked`) without adding texture input edges. Two-sided is cull state
+    (not a class), and missing textures bind a 1×1 default at runtime (not a class). `Invalid` shading model or alpha
+    mode values are rejected via `cc::FailRun`.
 - **Binary payload formats (built on `foundation::content::BinaryWriter` / `BinaryReader`):**
   - `DDTX` (`Image/Rgba8`): 16-byte header (`magic`, `width`, `height`, `reserved`) + tightly packed RGBA8 pixels.
   - `DDMC` (`Mesh/Canonical`): 64-byte header + per-part records + bulk `CanonicalVertex` (48 B) + `uint32_t` indices.
@@ -154,8 +157,10 @@ dependencies:
     `uint16`, per-part `uint16x2` UV). Full-layout fallback is 28 B (`float3` position + 16 B attributes with
     `float2` UV). Meshlet records are 32 B (`Center`, `Radius`, `ConeAxis`, `ConeCutoff`, `VertexOffset`,
     `FirstTriangle`, `VertexCount`, `TriangleCount`, `PartIndex`).
-  - `DDMT` (`Material/Cooked`, version 2): 88-byte fixed record (`magic`, `version`, packed enum/bool flags including
-    `MaterialSurfaceLayout`, `BoundTexturesMask`, and 18 scalar/vector floats).
+  - `DDMT` (`Material/Cooked`, version 3): 88-byte fixed record (`magic`, `version`, packed enum/bool flags,
+    `BoundTexturesMask`, and 18 scalar/vector floats). Flag bit layout: `ShadingModel` in bits `0..7`, `AlphaMode` in
+    bits `8..15`, `MaterialSurfaceLayout` in bits `16..23`, `DoubleSided` in bit `24`, and `MaterialClass` in bits
+    `25..31`. `ReadCookedMaterial` rejects mismatched or `Invalid` classes.
 - **Runtime KTX2 transcoding (`Ktx2Transcoder`):** Pimpl-isolated `basisu_transcoder` + raw/Zstd R16 KTX2 decoder
   (including `DecodeR16BytePlanesKtx2` for high-byte then low-byte plane layouts) producing `BC7_SRGB`, `BC7_UNORM`,
   `BC5_UNORM`, `RGBA8`, or `R16_UNORM` mip chains with zero Basis headers in public includes.

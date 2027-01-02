@@ -642,6 +642,74 @@ template<typename T>
 
 namespace vy::cook
 {
+std::string_view ToString(MaterialClass material_class) noexcept
+{
+    switch (material_class)
+    {
+    case MaterialClass::Invalid:
+        return "Invalid";
+    case MaterialClass::StandardOpaque:
+        return "StandardOpaque";
+    case MaterialClass::StandardMask:
+        return "StandardMask";
+    case MaterialClass::FoliageOpaque:
+        return "FoliageOpaque";
+    case MaterialClass::FoliageMask:
+        return "FoliageMask";
+    case MaterialClass::UnlitOpaque:
+        return "UnlitOpaque";
+    case MaterialClass::UnlitMask:
+        return "UnlitMask";
+    }
+
+    return "Unknown";
+}
+
+MaterialClass ClassifyMaterial(asset::MaterialShadingModel shading_model,
+                               asset::MaterialAlphaMode alpha_mode) noexcept
+{
+    switch (shading_model)
+    {
+    case asset::MaterialShadingModel::Standard:
+        switch (alpha_mode)
+        {
+        case asset::MaterialAlphaMode::Opaque:
+            return MaterialClass::StandardOpaque;
+        case asset::MaterialAlphaMode::Mask:
+            return MaterialClass::StandardMask;
+        case asset::MaterialAlphaMode::Invalid:
+            return MaterialClass::Invalid;
+        }
+        return MaterialClass::Invalid;
+    case asset::MaterialShadingModel::Foliage:
+        switch (alpha_mode)
+        {
+        case asset::MaterialAlphaMode::Opaque:
+            return MaterialClass::FoliageOpaque;
+        case asset::MaterialAlphaMode::Mask:
+            return MaterialClass::FoliageMask;
+        case asset::MaterialAlphaMode::Invalid:
+            return MaterialClass::Invalid;
+        }
+        return MaterialClass::Invalid;
+    case asset::MaterialShadingModel::Unlit:
+        switch (alpha_mode)
+        {
+        case asset::MaterialAlphaMode::Opaque:
+            return MaterialClass::UnlitOpaque;
+        case asset::MaterialAlphaMode::Mask:
+            return MaterialClass::UnlitMask;
+        case asset::MaterialAlphaMode::Invalid:
+            return MaterialClass::Invalid;
+        }
+        return MaterialClass::Invalid;
+    case asset::MaterialShadingModel::Invalid:
+        return MaterialClass::Invalid;
+    }
+
+    return MaterialClass::Invalid;
+}
+
 std::string_view ToString(MaterialSurfaceLayout layout) noexcept
 {
     switch (layout)
@@ -680,8 +748,10 @@ std::string_view ToString(CookedMaterialError error) noexcept
 
 std::vector<std::byte> WriteCookedMaterial(const CookedMaterialData& material)
 {
-    if (material.ShadingModel == asset::MaterialShadingModel::Invalid ||
-        material.AlphaMode == asset::MaterialAlphaMode::Invalid ||
+    const MaterialClass expectedClass = ClassifyMaterial(material.ShadingModel, material.AlphaMode);
+
+    if (expectedClass == MaterialClass::Invalid ||
+        material.Class != expectedClass ||
         material.SurfaceLayout == MaterialSurfaceLayout::Invalid)
     {
         return {};
@@ -696,7 +766,8 @@ std::vector<std::byte> WriteCookedMaterial(const CookedMaterialData& material)
         static_cast<uint32_t>(material.ShadingModel) |
         (static_cast<uint32_t>(material.AlphaMode) << 8u) |
         (static_cast<uint32_t>(material.SurfaceLayout) << 16u) |
-        (material.DoubleSided ? (1u << 24u) : 0u);
+        (material.DoubleSided ? (1u << 24u) : 0u) |
+        (static_cast<uint32_t>(material.Class) << 25u);
     writer.WriteU32(packedFlags);
     writer.WriteU32(material.BoundTexturesMask);
     writer.WriteFloat(material.AlphaCutoff);
@@ -772,13 +843,15 @@ std::expected<CookedMaterialData, CookedMaterialError> ReadCookedMaterial(std::s
     out.AlphaMode = static_cast<asset::MaterialAlphaMode>((packedFlags >> 8u) & 0xFFu);
     out.SurfaceLayout = static_cast<MaterialSurfaceLayout>((packedFlags >> 16u) & 0xFFu);
     out.DoubleSided = ((packedFlags >> 24u) & 1u) != 0u;
+    out.Class = static_cast<MaterialClass>((packedFlags >> 25u) & 0x7Fu);
 
     const bool validSurfaceLayout =
         (out.SurfaceLayout == MaterialSurfaceLayout::SurfaceOrd ||
          out.SurfaceLayout == MaterialSurfaceLayout::SurfaceOrm);
+    const MaterialClass expectedClass = ClassifyMaterial(out.ShadingModel, out.AlphaMode);
 
-    if (out.ShadingModel == asset::MaterialShadingModel::Invalid ||
-        out.AlphaMode == asset::MaterialAlphaMode::Invalid ||
+    if (expectedClass == MaterialClass::Invalid ||
+        out.Class != expectedClass ||
         !validSurfaceLayout)
     {
         return std::unexpected(CookedMaterialError::InvalidValues);
@@ -1080,6 +1153,7 @@ vy::cook::CookedMaterialData BuildCookedMaterialFromScalars(
     vy::cook::CookedMaterialData cooked{};
     cooked.ShadingModel = decoded.ShadingModel;
     cooked.AlphaMode = decoded.AlphaMode;
+    cooked.Class = vy::cook::ClassifyMaterial(decoded.ShadingModel, decoded.AlphaMode);
     cooked.SurfaceLayout = surface_layout;
     cooked.DoubleSided = decoded.DoubleSided;
     cooked.AlphaCutoff = decoded.AlphaCutoff;
@@ -1123,6 +1197,16 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
                           cc::DiagnosticCode::InvalidParams,
                           {},
                           "MaterialPackKind decoded non-finite material parameters");
+        return false;
+    }
+
+    if (vy::cook::ClassifyMaterial(decoded->ShadingModel, decoded->AlphaMode) ==
+        vy::cook::MaterialClass::Invalid)
+    {
+        (void)cc::FailRun(context,
+                          cc::DiagnosticCode::InvalidParams,
+                          {},
+                          "MaterialPackKind requires valid ShadingModel and AlphaMode");
         return false;
     }
 

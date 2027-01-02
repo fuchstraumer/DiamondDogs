@@ -3,6 +3,7 @@
 #include "Executor.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "ParamsBox.hpp"
 #include "RecipeTable.hpp"
 #include "ScratchFolder.hpp"
 #include "SourceKind.hpp"
@@ -1135,6 +1136,214 @@ TEST(AssetCookPipelineTest, Ktx2SourceRefusesRepacking)
     }
 
     host.Close();
+}
+
+TEST(AssetCookPipelineTest, MaterialClassCoversSixCombinationsTwoSidedAndRejectsInvalid)
+{
+    struct MaterialClassCase
+    {
+        asset::MaterialShadingModel ShadingModel;
+        asset::MaterialAlphaMode AlphaMode;
+        bool DoubleSided;
+        vy::cook::MaterialClass Expected;
+    };
+
+    const std::array<MaterialClassCase, 12> cases
+    {
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Standard,
+            asset::MaterialAlphaMode::Opaque,
+            false,
+            vy::cook::MaterialClass::StandardOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Standard,
+            asset::MaterialAlphaMode::Opaque,
+            true,
+            vy::cook::MaterialClass::StandardOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Standard,
+            asset::MaterialAlphaMode::Mask,
+            false,
+            vy::cook::MaterialClass::StandardMask,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Standard,
+            asset::MaterialAlphaMode::Mask,
+            true,
+            vy::cook::MaterialClass::StandardMask,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Foliage,
+            asset::MaterialAlphaMode::Opaque,
+            false,
+            vy::cook::MaterialClass::FoliageOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Foliage,
+            asset::MaterialAlphaMode::Opaque,
+            true,
+            vy::cook::MaterialClass::FoliageOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Foliage,
+            asset::MaterialAlphaMode::Mask,
+            false,
+            vy::cook::MaterialClass::FoliageMask,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Foliage,
+            asset::MaterialAlphaMode::Mask,
+            true,
+            vy::cook::MaterialClass::FoliageMask,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Unlit,
+            asset::MaterialAlphaMode::Opaque,
+            false,
+            vy::cook::MaterialClass::UnlitOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Unlit,
+            asset::MaterialAlphaMode::Opaque,
+            true,
+            vy::cook::MaterialClass::UnlitOpaque,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Unlit,
+            asset::MaterialAlphaMode::Mask,
+            false,
+            vy::cook::MaterialClass::UnlitMask,
+        },
+        MaterialClassCase
+        {
+            asset::MaterialShadingModel::Unlit,
+            asset::MaterialAlphaMode::Mask,
+            true,
+            vy::cook::MaterialClass::UnlitMask,
+        },
+    };
+
+    for (const MaterialClassCase& tc : cases)
+    {
+        EXPECT_EQ(vy::cook::ClassifyMaterial(tc.ShadingModel, tc.AlphaMode), tc.Expected);
+
+        vy::cook::CookedMaterialData lowRough{};
+        lowRough.ShadingModel = tc.ShadingModel;
+        lowRough.AlphaMode = tc.AlphaMode;
+        lowRough.Class = tc.Expected;
+        lowRough.DoubleSided = tc.DoubleSided;
+        lowRough.RoughnessFactor = 0.15f;
+
+        const std::vector<std::byte> lowBytes = vy::cook::WriteCookedMaterial(lowRough);
+        ASSERT_FALSE(lowBytes.empty());
+        const auto lowRead = vy::cook::ReadCookedMaterial(lowBytes);
+        ASSERT_TRUE(lowRead.has_value());
+        EXPECT_EQ(lowRead->Class, tc.Expected);
+        EXPECT_EQ(lowRead->ShadingModel, tc.ShadingModel);
+        EXPECT_EQ(lowRead->AlphaMode, tc.AlphaMode);
+        EXPECT_EQ(lowRead->DoubleSided, tc.DoubleSided);
+
+        vy::cook::CookedMaterialData highRough = lowRough;
+        highRough.RoughnessFactor = 0.85f;
+        const std::vector<std::byte> highBytes = vy::cook::WriteCookedMaterial(highRough);
+        ASSERT_FALSE(highBytes.empty());
+        const auto highRead = vy::cook::ReadCookedMaterial(highBytes);
+        ASSERT_TRUE(highRead.has_value());
+        EXPECT_EQ(highRead->Class, lowRead->Class);
+        EXPECT_NEAR(highRead->RoughnessFactor, 0.85f, 1.0e-5f);
+    }
+
+    EXPECT_EQ(vy::cook::ClassifyMaterial(asset::MaterialShadingModel::Invalid,
+                                         asset::MaterialAlphaMode::Opaque),
+              vy::cook::MaterialClass::Invalid);
+    EXPECT_EQ(vy::cook::ClassifyMaterial(asset::MaterialShadingModel::Standard,
+                                         asset::MaterialAlphaMode::Invalid),
+              vy::cook::MaterialClass::Invalid);
+
+    vy::cook::CookedMaterialData invalidShading{};
+    invalidShading.ShadingModel = asset::MaterialShadingModel::Invalid;
+    invalidShading.AlphaMode = asset::MaterialAlphaMode::Opaque;
+    invalidShading.Class = vy::cook::MaterialClass::StandardOpaque;
+    EXPECT_TRUE(vy::cook::WriteCookedMaterial(invalidShading).empty());
+
+    vy::cook::CookedMaterialData invalidAlpha{};
+    invalidAlpha.ShadingModel = asset::MaterialShadingModel::Standard;
+    invalidAlpha.AlphaMode = asset::MaterialAlphaMode::Invalid;
+    invalidAlpha.Class = vy::cook::MaterialClass::StandardOpaque;
+    EXPECT_TRUE(vy::cook::WriteCookedMaterial(invalidAlpha).empty());
+
+    vy::cook::CookedMaterialData mismatchedClass{};
+    mismatchedClass.ShadingModel = asset::MaterialShadingModel::Standard;
+    mismatchedClass.AlphaMode = asset::MaterialAlphaMode::Opaque;
+    mismatchedClass.Class = vy::cook::MaterialClass::UnlitMask;
+    EXPECT_TRUE(vy::cook::WriteCookedMaterial(mismatchedClass).empty());
+    EXPECT_FALSE(vy::cook::ToString(vy::cook::MaterialClass::StandardOpaque).empty());
+
+    vy::cook::CookedMaterialData validMat{};
+    validMat.ShadingModel = asset::MaterialShadingModel::Foliage;
+    validMat.AlphaMode = asset::MaterialAlphaMode::Mask;
+    validMat.Class = vy::cook::MaterialClass::FoliageMask;
+    std::vector<std::byte> tampered = vy::cook::WriteCookedMaterial(validMat);
+    ASSERT_EQ(tampered.size(), 88u);
+    tampered[11] = static_cast<std::byte>((static_cast<uint8_t>(tampered[11]) & 0x01u) |
+                                          (static_cast<uint8_t>(vy::cook::MaterialClass::StandardOpaque) << 1u));
+    const auto tamperedRead = vy::cook::ReadCookedMaterial(tampered);
+    ASSERT_FALSE(tamperedRead.has_value());
+    EXPECT_EQ(tamperedRead.error(), vy::cook::CookedMaterialError::InvalidValues);
+
+    vy::cook::MaterialPackParams packParams{};
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::AssetKind>().has_value());
+    ASSERT_TRUE(vy::cook::RegisterCoreAssetKinds(kinds));
+    kinds.Freeze();
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    cc::Executor executor{ scheduler, kinds, recipes };
+
+    const std::string badShadingJson = R"({"ShadingModel":"Invalid","AlphaMode":"Opaque"})";
+    const std::string badAlphaJson = R"({"ShadingModel":"Standard","AlphaMode":"Invalid"})";
+
+    for (const std::string& json : { badShadingJson, badAlphaJson })
+    {
+        cc::AuthoredGraph graph;
+        const uint32_t assetIdx = static_cast<uint32_t>(graph.Nodes.size());
+        graph.Nodes.push_back(cc::MakeAssetNode("asset.Material", json));
+        const uint32_t matIdx = static_cast<uint32_t>(graph.Nodes.size());
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::MaterialPackKind::Name },
+                                  .Params = cc::ParamsBox::Make(packParams),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge
+                              {
+                                  .FromNode = assetIdx,
+                                  .FromOutput = "Content",
+                                  .ToNode = matIdx,
+                                  .ToSlot = "Asset",
+                              });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value());
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[matIdx], cc::Transience::Transient);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Failed);
+    }
+
+    DrainExecutor(executor, scheduler);
 }
 
 namespace
