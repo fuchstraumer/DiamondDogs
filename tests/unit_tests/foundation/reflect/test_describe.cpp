@@ -80,6 +80,19 @@ namespace desctest
         float Value{ 0.0f };
     };
 
+    namespace
+    {
+        struct BadDef
+        {
+            int32_t N{ 300 };
+        };
+
+        struct NaNDef
+        {
+            float Value{ std::numeric_limits<float>::quiet_NaN() };
+        };
+    }
+
     struct Forgot
     {
         float A;
@@ -366,6 +379,30 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<desctest::BadDef>
+    {
+        using T = desctest::BadDef;
+
+        static constexpr std::string_view Name = "desctest.BadDef";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "N", &T::N, { .Range = FieldRange{ 16.0, 256.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::NaNDef>
+    {
+        using T = desctest::NaNDef;
+
+        static constexpr std::string_view Name = "desctest.NaNDef";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "Value", &T::Value, { .Range = FieldRange{ 0.0, 10.0 } } },
+        };
+    };
+
+    template<>
     struct Describe<desctest::Forgot>
     {
         using T = desctest::Forgot;
@@ -462,6 +499,11 @@ namespace
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::NaNSliderLimit>());
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::SliderBelowRange>());
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::SliderAboveRange>());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::AllMetadata>().empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::NoMetadata>().empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::BadDef>() == "N");
+    static_assert(foundation::reflect::FirstDefaultOutsideRange(desctest::BadDef{ .N = 64 }).empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::NaNDef>() == "Value");
 
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());

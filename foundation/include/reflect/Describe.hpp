@@ -273,6 +273,18 @@ namespace foundation::reflect
             return !hasNaNLimit && range->Min <= range->Max;
         }
 
+        constexpr bool ValueIsInsideRange(double value, const std::optional<FieldRange>& range) noexcept
+        {
+            if (!range.has_value())
+            {
+                return true;
+            }
+
+            const bool hasNaN = (value != value) || (range->Min != range->Min) || (range->Max != range->Max);
+
+            return !hasNaN && value >= range->Min && value <= range->Max;
+        }
+
         constexpr bool SliderRangeIsValid(const std::optional<FieldRange>& range,
                                           const std::optional<FieldRange>& slider) noexcept
         {
@@ -318,6 +330,37 @@ namespace foundation::reflect
                                        std::get<Indices>(Describe<T>::Fields).Metadata.Ui.Slider) && ...);
         }
 
+        template<typename T, size_t... Indices>
+        constexpr std::string_view FirstDefaultOutsideRangeImpl(const T& defaults,
+                                                                std::index_sequence<Indices...>) noexcept
+        {
+            std::string_view offending{};
+
+            auto checkField = [&defaults, &offending](const auto& field) noexcept
+            {
+                if (!offending.empty())
+                {
+                    return;
+                }
+
+                using MemberType = std::remove_cvref_t<decltype(defaults.*(field.Pointer))>;
+
+                if constexpr (std::is_arithmetic_v<MemberType> && !std::is_same_v<MemberType, bool>)
+                {
+                    const double value = static_cast<double>(defaults.*(field.Pointer));
+
+                    if (!ValueIsInsideRange(value, field.Metadata.Range))
+                    {
+                        offending = field.Name;
+                    }
+                }
+            };
+
+            (checkField(std::get<Indices>(Describe<T>::Fields)), ...);
+
+            return offending;
+        }
+
         template<typename E, size_t... Indices>
         consteval bool EnumCaseNamesAreUnique(std::index_sequence<Indices...>)
         {
@@ -349,6 +392,22 @@ namespace foundation::reflect
     consteval bool FieldSliderRangesAreValid()
     {
         return detail::FieldSliderRangesAreValid<T>(std::make_index_sequence<k_FieldCount<T>>{});
+    }
+
+    /** @brief Returns the name of the first described arithmetic field whose value in defaults lies
+     *  outside its FieldMetadata::Range, or an empty view when all ranged fields are valid. */
+    template<DescribedStruct T>
+    constexpr std::string_view FirstDefaultOutsideRange(const T& defaults) noexcept
+    {
+        return detail::FirstDefaultOutsideRangeImpl<T>(defaults, std::make_index_sequence<k_FieldCount<T>>{});
+    }
+
+    /** @brief Returns the name of the first described arithmetic field whose default-initialized value
+     *  lies outside its FieldMetadata::Range, or an empty view when all ranged fields are valid. */
+    template<DescribedStruct T>
+    constexpr std::string_view FirstDefaultOutsideRange() noexcept
+    {
+        return FirstDefaultOutsideRange<T>(T{});
     }
 
     /** @brief Returns true when no two cases of the descriptor have the same name. */

@@ -25,6 +25,15 @@ namespace
 {
 using Json = nlohmann::json;
 
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::FlatPlaneFrame>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::Frame>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::CameraPose>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::Level>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::PlaceholderBoxPayload>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::StaticMeshPayload>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::PlacedItem>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<world::WorldSaveState>().empty());
+
 class WorldSaveTest : public ::testing::Test
 {
 protected:

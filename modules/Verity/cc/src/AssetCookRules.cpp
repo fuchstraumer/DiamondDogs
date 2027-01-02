@@ -37,6 +37,14 @@
 #include <vector>
 
 static_assert(cc::Kind<vy::cook::MaterialPackKind>);
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::BasisEncodeParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::Ktx2ValidateParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::FbxMeshExtractParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MegapackMeshImportParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshOptimizeParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildLodsParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildMeshletsParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MaterialPackParams>().empty());
 
 namespace
 {

@@ -25,6 +25,10 @@ static_assert(!vy::ContainsLink<asset::StaticMeshSlot>());
 
 static_assert(foundation::reflect::AllFinite(asset::Texture2D{}));
 static_assert(foundation::reflect::AllFinite(asset::Material{}));
+static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::Texture2D>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::Material>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMesh>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<asset::StaticMeshSlot>().empty());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureSourceFormat>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureColorSpace>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureChannelLayout>());
