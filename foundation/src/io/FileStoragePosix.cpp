@@ -27,12 +27,21 @@ std::optional<uint64_t> SizeOnDisk(const std::filesystem::path& path) noexcept
 
     struct stat info{};
 
-    if (::stat(path.c_str(), &info) != 0 || info.st_blocks < 0)
+    if (::stat(path.c_str(), &info) != 0 || info.st_size < 0 || info.st_blocks < 0)
     {
         return std::nullopt;
     }
 
-    return static_cast<uint64_t>(info.st_blocks) * k_StatBlockBytes;
+    const uint64_t logicalBytes = static_cast<uint64_t>(info.st_size);
+    const uint64_t allocatedBytes = static_cast<uint64_t>(info.st_blocks) * k_StatBlockBytes;
+
+    // Match GetCompressedFileSizeW: report smaller disk usage for compressed/sparse files, else logical size.
+    if (allocatedBytes > 0u && allocatedBytes < logicalBytes)
+    {
+        return allocatedBytes;
+    }
+
+    return logicalBytes;
 }
 
 }
