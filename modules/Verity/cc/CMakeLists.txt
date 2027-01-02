@@ -34,6 +34,15 @@ if(NOT TARGET basisu_encoder)
     add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/basis_universal"
                      "${CMAKE_BINARY_DIR}/third_party/basis_universal"
                      EXCLUDE_FROM_ALL)
+
+    # basis writes basisu.exe of each known configuration to one folder of its checkout. With CMAKE_CROSS_CONFIGS=all
+    # those are several rules for one file, and ninja refuses the Profile build.
+    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+        string(TOUPPER "${config}" configUpper)
+        set_target_properties(basisu PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY_${configUpper} "${CMAKE_BINARY_DIR}/third_party/basis_universal/bin/${config}")
+    endforeach()
+
     if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(basisu_encoder PRIVATE -clang:-msse4.1)
     endif()

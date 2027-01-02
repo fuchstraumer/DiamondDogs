@@ -18,6 +18,14 @@ namespace continuum::sphere::detail
         namespace sc = shaders::ContinuumSphere;
         loom::PassGroupScope scope = seq.OpenGroup(PrepGroup);
 
+        seq.AddDispatch(MantleAwakePassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "MantleAwakeCS");
+            pass.BindByName(sc::MantleAwakeCS::Bindings);
+            pass.Params(MantleAwakeParamsKey);
+            pass.DispatchThreads(k_ReduceThreads, 1, 1);
+        });
+
         seq.AddDispatch(MantleDrivePassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
         {
             pass.Shader("ContinuumSphere", "MantleDriveCS");

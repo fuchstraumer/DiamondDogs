@@ -2,14 +2,35 @@
 #include "freeze/FrozenGraph.hpp"
 #include "order/OrderContext.hpp"
 #include "order/OrderedGraph.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <source_location>
+#include <vector>
 
 // Where edges come from: one builder per EdgeReason.
 
 namespace loom::order
 {
+
+    namespace
+    {
+
+        // The passes of a sequence that have one place in its order: [FirstPass, EndPass)
+        struct SequenceStep
+        {
+            int32_t FirstPass{ -1 };
+            int32_t EndPass{ -1 };
+        };
+
+        std::vector<SequenceStep> StepsOf(const OrderContext& context, const FrozenSequence& sequence);
+        void AddStepEdges(OrderContext& context, const SequenceStep& earlier, const SequenceStep& later);
+        void AddAnchorToStepEdges(OrderContext& context, AnchorIndex anchor, const SequenceStep& step,
+                                  EdgeReason reason, const std::source_location& where);
+        void AddStepToAnchorEdges(OrderContext& context, const SequenceStep& step, AnchorIndex anchor,
+                                  EdgeReason reason, const std::source_location& where);
+
+    }
 
     void AddEdge(OrderContext& context,
                     NodeIndex from,
@@ -82,64 +103,45 @@ namespace loom::order
 
     void AddSequenceEdges(OrderContext& context)
     {
-        // first step: chain the passes within each sequence
-        // second step: the sequences own `After` `Before` anchors
-        // third step: the exposed anchors, finally!
-        // realize that a sequence is not *itself* a node in the grpah: it is manifested
-        // through the passes it "contains" (refers to as a span, really)
-        // this in turn is why we don't need to add the frame bounds here -
-        // the passes already did that!
+        // A sequence is a list of steps, and a step is one pass, or every pass of a parallel scope. Each pass of a step
+        // gets an edge to each pass of the next one. The sequence is not a node itself, so its own anchors order the
+        // passes of its first and last steps. The passes already have their frame bounds.
         for (const FrozenSequence& sequence : context.Frozen.Sequences)
         {
-            const int32_t firstPass = sequence.FirstPass.Value;
-            const int32_t lastPass = firstPass + sequence.PassCount - 1;
-            // we don't touch the actual last pass, because pass+1 there is not in our sequence!
-            for (int32_t passIdx = firstPass; passIdx < lastPass; ++passIdx)
+            const std::vector<SequenceStep> steps = StepsOf(context, sequence);
+
+            for (size_t stepIndex = 1u; stepIndex < steps.size(); ++stepIndex)
             {
-                const NodeIndex currPassNode = NodeOfPass(PassIndex{ passIdx });
-                const NodeIndex nextPassNode = NodeOfPass(PassIndex{ passIdx + 1 });
-                // Where is the *later* passes location, bc that's what *SET* the position!
-                const std::source_location& where = context.Frozen.Passes[passIdx + 1].Where;
-                AddEdge(context, currPassNode, nextPassNode, EdgeReason::SequenceChain, where);
+                AddStepEdges(context, steps[stepIndex - 1u], steps[stepIndex]);
             }
 
-            const NodeIndex firstPassNode = NodeOfPass(PassIndex{ firstPass });
-            // now we need to add the sequence's own anchors
             for (const FrozenAnchorUse& anchor : sequence.After)
             {
-                const NodeIndex anchorNode = NodeOfAnchor(context, anchor.Anchor);
-                AddEdge(context, anchorNode, firstPassNode, EdgeReason::After, anchor.Where);
+                AddAnchorToStepEdges(context, anchor.Anchor, steps.front(), EdgeReason::After, anchor.Where);
             }
 
-            // but now we use the actual last pass - to make sure that it still receives the proper
-            // edges and ordering that it needs!
-            const NodeIndex lastPassNode = NodeOfPass(PassIndex{ lastPass });
             for (const FrozenAnchorUse& anchor : sequence.Before)
             {
-                const NodeIndex anchorNode = NodeOfAnchor(context, anchor.Anchor);
-                AddEdge(context, lastPassNode, anchorNode, EdgeReason::Before, anchor.Where);
+                AddStepToAnchorEdges(context, steps.back(), anchor.Anchor, EdgeReason::Before, anchor.Where);
             }
 
-            // ExposedAnchors hold `Position`, the location of the anchor within this position.
-            // This means that the ordering is relative to this sequence, so based on the value
-            // of each position `k` , we need to apply before/after ordering as needed.
-            for (const auto& anchorIdx : sequence.ExposedAnchors)
+            // An exposed anchor sits between two steps. LM127 refused one inside a step.
+            for (const AnchorIndex anchorIndex : sequence.ExposedAnchors)
             {
-                // Generate a lazy view of passes within this sequence - should make building the ordering edges a little easier
-                // to follow along with
-                const FrozenAnchor& anchor = context.Frozen.Anchors[anchorIdx.Value];
-                const NodeIndex anchorNode = NodeOfAnchor(context, anchorIdx);
+                const FrozenAnchor& anchor = context.Frozen.Anchors[anchorIndex.Value];
+                const int32_t nextPass = sequence.FirstPass.Value + anchor.Position;
 
-                if (anchor.Position > 0)
+                for (const SequenceStep& step : steps)
                 {
-                    const NodeIndex passNode = NodeOfPass(PassIndex{ firstPass + anchor.Position - 1 });
-                    AddEdge(context, passNode, anchorNode, EdgeReason::ExposedAnchor, anchor.Where);
-                }
+                    if (step.EndPass == nextPass)
+                    {
+                        AddStepToAnchorEdges(context, step, anchorIndex, EdgeReason::ExposedAnchor, anchor.Where);
+                    }
 
-                if (anchor.Position < sequence.PassCount)
-                {
-                    const NodeIndex passNode = NodeOfPass(PassIndex{ firstPass + anchor.Position });
-                    AddEdge(context, anchorNode, passNode, EdgeReason::ExposedAnchor, anchor.Where);
+                    if (step.FirstPass == nextPass)
+                    {
+                        AddAnchorToStepEdges(context, anchorIndex, step, EdgeReason::ExposedAnchor, anchor.Where);
+                    }
                 }
             }
         }
@@ -163,7 +165,7 @@ namespace loom::order
             for (const auto& reader : readers)
             {
                 const PassIndex readerPass{ reader.PassIdx };
-                if (readerPass == writerPass)
+                if (readerPass == writerPass || InOneParallelScope(context, readerPass.Value, writerPass.Value))
                 {
                     continue;
                 }
@@ -192,7 +194,7 @@ namespace loom::order
 
                 for (const CollatedAccesses::AccessRef& writer : collated.Writers[slotIdx])
                 {
-                    if (writer.PassIdx == reader.PassIdx)
+                    if (writer.PassIdx == reader.PassIdx || InOneParallelScope(context, writer.PassIdx, reader.PassIdx))
                     {
                         continue;
                     }
@@ -206,6 +208,68 @@ namespace loom::order
                 }
             }
         }
+    }
+
+    namespace
+    {
+
+        std::vector<SequenceStep> StepsOf(const OrderContext& context, const FrozenSequence& sequence)
+        {
+            std::vector<SequenceStep> steps;
+            steps.reserve(static_cast<size_t>(sequence.PassCount));
+            const int32_t firstPass = sequence.FirstPass.Value;
+            const int32_t endPass = firstPass + sequence.PassCount;
+
+            for (int32_t passIndex = firstPass; passIndex < endPass; ++passIndex)
+            {
+                if (passIndex > firstPass && InOneParallelScope(context, passIndex - 1, passIndex))
+                {
+                    steps.back().EndPass = passIndex + 1;
+                    continue;
+                }
+
+                steps.push_back(SequenceStep{ .FirstPass = passIndex, .EndPass = passIndex + 1 });
+            }
+
+            return steps;
+        }
+
+        void AddStepEdges(OrderContext& context, const SequenceStep& earlier, const SequenceStep& later)
+        {
+            for (int32_t laterPass = later.FirstPass; laterPass < later.EndPass; ++laterPass)
+            {
+                // the later pass's location, because its place in the source sets the order
+                const std::source_location& where = context.Frozen.Passes[laterPass].Where;
+
+                for (int32_t earlierPass = earlier.FirstPass; earlierPass < earlier.EndPass; ++earlierPass)
+                {
+                    AddEdge(context,
+                            NodeOfPass(PassIndex{ earlierPass }),
+                            NodeOfPass(PassIndex{ laterPass }),
+                            EdgeReason::SequenceChain,
+                            where);
+                }
+            }
+        }
+
+        void AddAnchorToStepEdges(OrderContext& context, AnchorIndex anchor, const SequenceStep& step,
+                                  EdgeReason reason, const std::source_location& where)
+        {
+            for (int32_t passIndex = step.FirstPass; passIndex < step.EndPass; ++passIndex)
+            {
+                AddEdge(context, NodeOfAnchor(context, anchor), NodeOfPass(PassIndex{ passIndex }), reason, where);
+            }
+        }
+
+        void AddStepToAnchorEdges(OrderContext& context, const SequenceStep& step, AnchorIndex anchor,
+                                  EdgeReason reason, const std::source_location& where)
+        {
+            for (int32_t passIndex = step.FirstPass; passIndex < step.EndPass; ++passIndex)
+            {
+                AddEdge(context, NodeOfPass(PassIndex{ passIndex }), NodeOfAnchor(context, anchor), reason, where);
+            }
+        }
+
     }
 
 }

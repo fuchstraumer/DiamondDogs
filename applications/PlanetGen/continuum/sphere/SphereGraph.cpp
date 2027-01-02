@@ -12,6 +12,7 @@
 #include "SpherePlateDrift.hpp"
 #include "SphereRain.hpp"
 #include "SphereScene.hpp"
+#include "SphereSeaMud.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -40,11 +41,11 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 18>
+            const auto f1SizedKeys = std::array<BufferKey, 21>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, MaficKey, BasinFillKey, LipDepositKey, BasinTargetKey,
                 ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey,
-                WaveWearKey
+                WaveWearKey, MudShareKey, SeaMudSourceKey, SeaMudKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
@@ -96,9 +97,8 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
-            // two float4 per side, or per corner with corner elements
             const int64_t cornerF1 = static_cast<int64_t>(cfg.CornerCount) * static_cast<int64_t>(sizeof(float));
-            DeclarePersistentBuffer(graph, EdgeTractionKey, std::max(sizes.EdgeF4, cornerF1 * 8), cfg);
+            DeclarePersistentBuffer(graph, CornerForceKey, cornerF1 * 8, cfg);
             DeclarePersistentBuffer(graph, CornerPowerKey, cornerF1, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
@@ -110,6 +110,9 @@ namespace continuum::sphere
                                                             const GraphBufferSizes& sizes)
         {
             // Frame-lifetime scratch buffers
+            const int64_t sourceCount = cfg.MantleSourceBytes / static_cast<int64_t>(k_MantleSourceStride * 4u * sizeof(float));
+            DeclarePerFrameBuffer(graph, MantleAwakeKey, (sourceCount + 1) * 2 * static_cast<int64_t>(sizeof(uint32_t)));
+            DeclarePerFrameBuffer(graph, MantleSamplesKey, sourceCount * k_MantleSamplesPerSource * 4 * static_cast<int64_t>(sizeof(float)));
             DeclarePerFrameBuffer(graph, ScaleKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, ThicknessStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, VolcStage1Key, sizes.CellF1);
@@ -144,9 +147,14 @@ namespace continuum::sphere
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
             }
 
-            if (cfg.SlabPull)
+            if (cfg.Slab)
             {
                 DeclarePerFrameBuffer(graph, SlabNextKey, sizes.CellF4);
+            }
+
+            if (cfg.SeaMud)
+            {
+                DeclarePerFrameBuffer(graph, SeaMudNextKey, sizes.CellF1);
             }
 
             DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF4);
@@ -245,10 +253,18 @@ namespace continuum::sphere
                          const RunOptions& options,
                          GraphConfig& out_config)
     {
+        const size_t sourceCount = scene.MantleSourceRecords.size() / (size_t{ k_MantleSourceStride } * 4u);
+
+        if (sourceCount > k_MaxMantleSources)
+        {
+            std::cerr << std::format("PlanetContinuumSphere: {} mantle sources, at most {} fit. Use a shorter span.\n", sourceCount, k_MaxMantleSources);
+            return false;
+        }
+
         const int32_t partialCount = (mesh.CellCount + k_ReduceThreads - 1) / k_ReduceThreads;
         const int32_t smoothSweeps = std::max(
             1,
-            static_cast<int32_t>(std::ceil((k_LwKm * k_LwKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil((k_StrainBlurKm * k_StrainBlurKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
         const double hMeters = k_ChannelHMaxKm * 1000.0;
         const planet::PlanetConstants& world = options.World;
         const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
@@ -277,19 +293,16 @@ namespace continuum::sphere
         }
 
         std::vector<int32_t> levelCells{ mesh.CellCount };
-        std::vector<int32_t> levelEdges{ mesh.EdgeCount };
         std::vector<int32_t> levelRestrictEntries{ 0 };
         std::vector<int32_t> levelGalEntries;
 
         levelCells.reserve(mg.CoarseMeshes.size() + 1);
-        levelEdges.reserve(mg.CoarseMeshes.size() + 1);
         levelRestrictEntries.reserve(mg.CoarseMeshes.size() + 1);
 
         for (const SphereMeshData& coarse : mg.CoarseMeshes)
         {
             levelCells.push_back(coarse.CellCount);
-            levelEdges.push_back(coarse.EdgeCount);
-            levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size() / 2u));
+            levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size()));
         }
 
         levelGalEntries.reserve(mg.GalCols.size());
@@ -344,7 +357,8 @@ namespace continuum::sphere
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
             .Denude = options.Wear > 0.0,
-            .SlabPull = options.SlabPull > 0.0,
+            .Slab = options.SlabPull > 0.0 || options.QuietCoast > 0.0,
+            .SeaMud = HasSeaMud(options),
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,
@@ -354,13 +368,11 @@ namespace continuum::sphere
             .SheetHeight = k_SheetHeight,
             .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
             .LevelCells = std::move(levelCells),
-            .LevelEdges = std::move(levelEdges),
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
             .CornerCount = static_cast<int32_t>(mesh.CornerCells.size() / 4u),
-            .Sheet = options.Sheet,
             .GalAssemble = options.GalAssemble,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),

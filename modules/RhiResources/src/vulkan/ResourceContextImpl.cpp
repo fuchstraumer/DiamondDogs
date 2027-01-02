@@ -1326,12 +1326,6 @@ void ResourceContextImpl::processMessage(MapResourceMessage&& message)
     const VmaAllocation allocation = resourceRegistry.get<VmaAllocation>(*entity);
     const ResourceFlags& flags = resourceRegistry.get<ResourceFlags>(*entity);
 
-    // readback memory may be cached and not coherent, so the device's writes have to be made visible to the host first
-    if (flags.Domain == ResourceDomain::GPUToCPU)
-    {
-        vmaInvalidateAllocation(allocatorHandle, allocation, 0u, VK_WHOLE_SIZE);
-    }
-
     // now check for some easy stuff - is this persistently mapped or created mapped? if so, yay we can just use that pointer!
     VmaAllocationInfo allocInfo{};
     vmaGetAllocationInfo(allocatorHandle, allocation, &allocInfo);
@@ -1359,26 +1353,66 @@ void ResourceContextImpl::processMessage(MapResourceMessage&& message)
 
 void ResourceContextImpl::processMessage(UnmapResourceMessage&& message)
 {
-    const std::expected<entt::entity, rhi::ResourceError> entity = resolveBuffer(message.Resource);
+    const rhi::ResourceError error = unmapBuffer(message.Resource);
+
+    if (error != rhi::ResourceError::Success)
+    {
+        futures.Fail(message.Future, error);
+        return;
+    }
+
+    // fixed: the unmap reply was never completed
+    futures.Complete(message.Future);
+}
+
+void ResourceContextImpl::processMessage(MapBuffersMessage&& message)
+{
+    for (MapResourceMessage& map : message.Maps)
+    {
+        processMessage(std::move(map));
+    }
+}
+
+void ResourceContextImpl::processMessage(UnmapBuffersMessage&& message)
+{
+    rhi::ResourceError firstError = rhi::ResourceError::Success;
+
+    for (const BufferMapRange& range : message.Ranges)
+    {
+        const rhi::ResourceError error = unmapBuffer(range.Buffer);
+
+        if (firstError == rhi::ResourceError::Success)
+        {
+            firstError = error;
+        }
+    }
+
+    if (firstError != rhi::ResourceError::Success)
+    {
+        futures.Fail(message.Future, firstError);
+        return;
+    }
+
+    futures.Complete(message.Future);
+}
+
+rhi::ResourceError ResourceContextImpl::unmapBuffer(const GraphicsResource& buffer)
+{
+    const std::expected<entt::entity, rhi::ResourceError> entity = resolveBuffer(buffer);
     if (!entity.has_value())
     {
-        futures.Fail(message.Future, entity.error());
-        return;
+        return entity.error();
     }
 
     // a placed buffer owns no allocation, and is device-local
     const VmaAllocation* allocationPointer = resourceRegistry.try_get<VmaAllocation>(*entity);
     if (allocationPointer == nullptr)
     {
-        futures.Fail(message.Future, rhi::ResourceError::NotHostVisible);
-        return;
+        return rhi::ResourceError::NotHostVisible;
     }
 
     const VmaAllocation allocation = *allocationPointer;
     const ResourceFlags& flags = resourceRegistry.get<ResourceFlags>(*entity);
-
-    // host writes become visible to the device at the next submit, once they are flushed
-    vmaFlushAllocation(allocatorHandle, allocation, message.Offset, message.Size);
 
     // don't want to unmap something that's persistently mapped!
     const bool createdMapped = HasFlag(flags.Flags, ResourceCreationFlags::PersistentlyMapped) ||
@@ -1390,8 +1424,7 @@ void ResourceContextImpl::processMessage(UnmapResourceMessage&& message)
         mapCount->Count -= 1;
     }
 
-    // fixed: the unmap reply was never completed
-    futures.Complete(message.Future);
+    return rhi::ResourceError::Success;
 }
 
 void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
@@ -2751,15 +2784,11 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, chain.Families);
     vkBufferInfo.pNext = chain.PNext;
 
-    // the owner of a persistent mapping writes with no call that could flush. every buffer has a coherent memory type
-    const bool persistentlyMapped = HasFlag(buffer_info.Flags, ResourceCreationFlags::PersistentlyMapped);
-    const VkMemoryPropertyFlags requiredMemory = persistentlyMapped ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0u;
-
     VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(buffer_info.Domain, buffer_info.Flags),
         ToVmaMemoryUsage(buffer_info.Domain),
-        requiredMemory,
+        RequiredBufferMemory(buffer_info.Domain, buffer_info.Flags),
         0u,
         UINT32_MAX,
         VK_NULL_HANDLE,
@@ -2955,7 +2984,6 @@ void ResourceContextImpl::setBufferDataHostOnly(entt::entity entity, InternalRes
         std::memcpy(static_cast<std::byte*>(mappedAddress) + data.DestinationOffset, data.Data.get(), data.Size);
     }
 
-    vmaFlushAllocation(allocatorHandle, alloc, 0u, VK_WHOLE_SIZE);
     // fixed: only unmap if we mapped it here, to avoid unmapping persistently mapped buffers
     if (mappedHere)
     {

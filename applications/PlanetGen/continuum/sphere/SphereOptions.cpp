@@ -50,6 +50,7 @@ namespace continuum::sphere
             .SlabDipDeg = 35.0,
             .ArcBandWidthKm = 45.0,
             .ArcGroups = 0.0,
+            .ArcPauses = 0.0,
             .TerraneCount = 6,
             .FlexureGain = 1.25,
             .LipScale = 1.0,
@@ -69,6 +70,8 @@ namespace continuum::sphere
             .WaveWear = 0.0,
             .PlateDrift = 0.0,
             .SlabPull = 0.3,
+            .QuietCoast = 0.0,
+            .TrenchScrape = 0.0,
             .SurfaceDelay = 1,
             .WaveRock = 1.0,
             .Wear = 0.25,
@@ -111,7 +114,6 @@ namespace continuum::sphere
                 .LipPerWave = 2,
             },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 1.0, .WeakStart = 0.25, .CrackStrain = 0.9 },
-            .Sheet = SheetKind::Sides,
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .Seed = 1u,
@@ -163,11 +165,6 @@ namespace continuum::sphere
         {
             NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
             NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
-        };
-        constexpr std::array<NamedValue<SheetKind>, 2> k_SheetChoices
-        {
-            NamedValue<SheetKind>{ "sides", SheetKind::Sides },
-            NamedValue<SheetKind>{ "corners", SheetKind::Corners },
         };
         constexpr std::array<NamedValue<GalAssembleKind>, 2> k_GalAssembleChoices
         {
@@ -223,6 +220,8 @@ namespace continuum::sphere
             .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
             .Value("plate-drift", out_options.PlateDrift, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mantle's push that a continent takes as one stiff plate; the rest squeezes it. 0 = off.")
             .Value("slab-pull", out_options.SlabPull, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the weight of a sinking plate that pulls the arc toward the trench and opens seas behind it, 0 = off.")
+            .Value("quiet-coast", out_options.QuietCoast, ValueRange<double>{ 0.0, 100.0 }, "KM_PER_MY", "How much more push a quiet coast needs to start a trench than a trench needs to go on, 0 = no more.")
+            .Value("trench-scrape", out_options.TrenchScrape, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mud at a trench that is scraped off the sinking plate and lifts a coast range, 0 = off.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
@@ -259,6 +258,7 @@ namespace continuum::sphere
             .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Depth of the sinking plate under the arc.")
             .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Dip of the sinking plate. Flat: arcs far inland.")
             .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Half-width of the arc.")
+            .Value("arc-pauses", out_options.ArcPauses, ValueRange<double>{ 0.0, 1.0 }, "F", "Two thirds of an arc rest while the others flare up, with the same lava in all; 0 = lava all along, 1 = full rests. Needs --arc-groups.")
             .Value("arc-groups", out_options.ArcGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Arcs of separate volcanoes behind a sharp front; 1 = as in nature, 0 = an even band.")
             .Value("hotspot-groups", out_options.HotspotGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Hotspot chains of separate volcanoes; 1 = as in nature, 0 = one wide pile per pulse.")
             .Value("eruption-ocean-share", out_options.EruptionOceanShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of large hotspot pulses on thin crust.")
@@ -289,7 +289,6 @@ namespace continuum::sphere
         FlagSet testFlags("For tests");
         testFlags
             .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
-            .Choice("sheet", out_options.Sheet, std::span<const NamedValue<SheetKind>>{ k_SheetChoices }, "corners: the velocity from elements round the cell corners, which cannot make energy. sides: from forces on the cell sides.")
             .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
             .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
             .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")

@@ -132,7 +132,7 @@ void GmresStartCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     const uint idx = tid.x;
     GmresSums sums = GmresZeroSums();
 
-    if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
+    if (idx < Uniforms.CellCount && IsLand(idx))
     {
         const float3 force = CellForceIn[idx].xyz;
         const float3 applied = OperatorAt(idx);
@@ -188,27 +188,21 @@ void GmresNextVectorCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
-    if (idx >= Uniforms.CellCount || GmresIdle())
+    if (idx >= Uniforms.CellCount || !IsLand(idx) || GmresIdle())
     {
         return;
     }
 
-    float2 v = float2(0.0f, 0.0f);
+    const uint step = uint(GmresScalarsIn[k_GmresStep]);
+    float2 v = GmresWIn[idx];
 
-    if (CellCoeffIn[idx].x > 0.0f)
+    for (uint i = 0u; i < step; ++i)
     {
-        const uint step = uint(GmresScalarsIn[k_GmresStep]);
-        v = GmresWIn[idx];
-
-        for (uint i = 0u; i < step; ++i)
-        {
-            v -= GmresScalarsIn[k_GmresSecond + i] * GmresV[(i * Uniforms.CellCount) + idx];
-        }
-
-        v *= GmresScalarsIn[k_GmresInvLength];
-        GmresV[(step * Uniforms.CellCount) + idx] = v;
+        v -= GmresScalarsIn[k_GmresSecond + i] * GmresV[(i * Uniforms.CellCount) + idx];
     }
 
+    v *= GmresScalarsIn[k_GmresInvLength];
+    GmresV[(step * Uniforms.CellCount) + idx] = v;
     VecDstOut[idx] = v;
 }
 
@@ -217,7 +211,7 @@ void GmresNextVectorCS(uint3 tid : SV_DispatchThreadID)
 [numthreads(256, 1, 1)]
 void GmresToSpaceCS(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x < Uniforms.CellCount)
+    if (tid.x < Uniforms.CellCount && IsLand(tid.x))
     {
         GmresStep3Out[tid.x] = float4(FromFrame(CellPosIn[tid.x].xyz, MgXIn[tid.x]), 0.0f);
     }
@@ -236,7 +230,7 @@ void GmresApplyCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
         return;
     }
 
-    if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
+    if (idx < Uniforms.CellCount && IsLand(idx))
     {
         const uint step = uint(GmresScalarsIn[k_GmresStep]);
         const float3 r = CellPosIn[idx].xyz;
@@ -270,7 +264,7 @@ void GmresOrthoCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
         return;
     }
 
-    if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
+    if (idx < Uniforms.CellCount && IsLand(idx))
     {
         const uint step = uint(GmresScalarsIn[k_GmresStep]);
         float2 v[k_GmresSize];
@@ -409,7 +403,7 @@ void GmresUpdateCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
 
-    if (idx >= Uniforms.CellCount || CellCoeffIn[idx].x <= 0.0f)
+    if (idx >= Uniforms.CellCount || !IsLand(idx))
     {
         return;
     }

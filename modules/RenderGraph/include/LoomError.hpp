@@ -59,6 +59,7 @@ namespace loom
         LM124 = 124, // An AsyncCompute pass does graphics work (a Draw pass, or a Record pass with a graphics use)
         LM125 = 125, // A key made with FromName has a name that is not Module.Name
         LM126 = 126, // A CpuAccess::Upload buffer has history or a NoHistoryAction
+        LM127 = 127, // An anchor is exposed between two passes of one parallel scope
 
         // Resolve
         LM201 = 201, // Unknown module or entry point

@@ -96,7 +96,7 @@ int main(int argc, char** argv)
     }
 
     const CheckpointReader* const resumeFrom = checkpoint.has_value() ? &*checkpoint : nullptr;
-    const MultigridData mg = BuildMultigridData(mesh, options.Sheet);
+    const MultigridData mg = BuildMultigridData(mesh);
 
     GraphConfig graphCfg{};
 

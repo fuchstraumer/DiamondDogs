@@ -31,7 +31,161 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: the new matrix (2026-12-31, 15:00)
+### START HERE: step B, fast, waits for Loom (2027-01-01, 15:40)
+
+- **Steps:** A (stable) is done. B (fast): 22.6 → 17.5 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Committed by her:** land bits, mapped buffers. **Not staged, mine:** card C-PERF-06 (packed frame weights, `GalBottomCS`, shorter restriction lists) and the naming fix in `scripts/profiler/action_profile.py`. New file `Sphere/Bottom.slang`. `bin/fast6` = the tree.
+- **Loom is the next step.** She goes to the Loom agent herself: independent passes of a sequence must be able to overlap (no barrier between them). Our part after it lands: in `BuildMgSetupGroup`, put `GalInvertCS`, `GalSmoothInvCS` and `GalPackHalfCS` of all levels in one parallel scope. Known gain: 0.29 ms per step for the inversion alone. Then look for more with `trace_slices.py` (parked waves = a barrier).
+- **Her word on the order:** side thread later, "let's run into the wall that makes us need it to go faster first". It needs 71 ms, and an update comes about every 85.
+- **Other targets:** level 0 sweeps and residual, 2.8 ms per step: the matrix columns are a third of what they read, and most could be computed from the cell number (guess: 0.5 ms). Waits for the solver's readback at the end of a solve: gaps of 0.14 to 0.6 ms in the traces, not checked in a normal run.
+- **Her rules:** clang-cl only, never MSVC unless she asks. Keep sound changes even when the gain is small, if the physics stays; take out what only adds work. No stopwatches. Rounding may change; prove it.
+- **After B:** whole histories with random controls, 12 at order 7 and 2 at order 8, about 20 minutes (ask first).
+- **Tools:** `loop606.py <bins>` (ms per step; run it alone), `tr.sh <bin> <label> [42]` (trace, names, V-cycle table), `trace_gaps.py`, `trace_slices.py`, `trace_time.py`, `trace_lone.py` (run these four from the repository), `hot_lines.py <db> <shader>`, `cycles.py`, `nudge.py`, `same2.py`, `phys.sh`, `nsys606.py`, `nsys_update.py`, `nsys_side.py`.
+- **Trap, three times in one day:** never `py -` with a heredoc or `/dev/null`: it hangs. Write a file.
+- Test runs of today are in `runs/stable`, `runs/perf`, `runs/nsys`, and `bin/v1` to `v3`: delete after her yes.
+
+### Before: step B, fast, second half (2027-01-01, 14:20)
+
+- **Steps:** A (stable) is done and accepted. B (fast) is half done; then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Done in B:** card C-PERF-05. Order 8, seed 606: 22.6 to 18.8 ms per step. `bin/fast4` = the tree: 75 unit, 41/41 physics, no validation messages, 16 random planets at order 7 start without a stop. **Not checked:** whole histories, order 9.
+- **Her bar for B:** no intentional change of the model. Rounding may change; prove that it is rounding (`tools/nudge.py`, `same2.py`).
+- **Her rule:** sampling and timelines (uProf, Nsight), no stopwatches in the code. The Profile build works again (basis wrote one `basisu.exe` for three configurations).
+- **Done after that (15:10), not staged:** readback and upload buffers stay mapped (`MappedBuffer`), stage 1 of the RhiResources follow-up. `bin/fast5` = the tree: same bits, 75 unit, 41/41 physics, validation clean, MSVC checked. Loop time does not move (18.3 both). It needs her staged RhiResources change. Erosion and climate (stages 2 and 3) are not done: erosion is parked, climate is Neon's.
+- **Next, my pick, waits for her word:** (1) small levels of the V-cycle, 566 dispatches under 30 us, 4.0 ms per step; (2) the side thread (71 of 88 ms per update, `FloodLand` and `SolveRivers` first), or a faster GPU gains nothing below 15 ms; (3) big sweeps, 7 ms; (4) snapshot and second upload buffers, at most 0.55 ms per step.
+- **After B:** whole histories with random controls, 12 at order 7 and 2 at order 8, about 20 minutes (ask first).
+- **Tools:** `loop606.py <bins>` (ms per step; first run of a new program is cold), `runs/stable/solo.py`, `trace606.py <bin> <label>` then `scripts.profiler.action_profile`, `trace_step.py`, `trace_bubble.py`, `side_folded.py`, `nsys606.py` (she starts it with `sudo`), `nsys_update.py`, `nsys_side.py` (waits for the side thread).
+- Small test runs of today are in `runs/stable`, `runs/perf`, `runs/nsys`: delete after her yes.
+
+### Before: tectonics look is closed, stability next (2027-01-01, 13:25)
+
+- **Step A, stable, done (2027-01-01).** Card C-STAB-01. `bin/stable1` = the tree: 75 unit, 41/41 physics, same bits as `bin/arcs2`, MSVC all pass. Seed 202 solves, 110 random planets solve, `worn_km`, `--dump-groups` and the three MSVC tests are fixed.
+- **Accepted by her:** budget rounding and the rest of the list. **Now step B, fast.** After it, as the last check: whole histories with random controls, about 20 minutes (`tools/safe_controls.py`).
+- **Captures cleaned on her word: 1.2 TB freed.** Most old runs named in these notes are gone. Left in `build/planetgen_captures`: `chosen`, `keep/7177`, `farewell`, `runs/tiles`, `parent`, `bin`, `tools`, Earth data, climate files, `runs/controls/rim8_pin_{606,7177}` (today's recipe, order 8), `2026-12-24/cells600_5my_o8_s804129517_worn` (the farewell planet). `saved/` has the settings of each run (`commands.txt`, `runs/`), films and a dated picture album for her article: never delete it.
+- To remake an old planet: its line in `saved/commands.txt` with the program in `bin/`. Planet files moved to `saved/runs/...`; `runs/controls/files` is still there. Delete finished trial runs at the end of each session, after her yes.
+
+- **Her word:** she likes 7177 with the recipe (v0) more than with drift and soft crust ("one big samey range"). She feels we go in loops and wants to close the design and go on to erosion and amplification. Long GPU runs block her machine ("brutal and wasteful").
+- **Next:** steps A to E at the top of `docs/planetgen-finish-line.md`: stable, fast, lock, tidy, erosion. Judge planets by eye first, tables second. Do not offer look changes, and do not strip the trials.
+- **Decided:** keep the recipe as it is. No more trials of the look of ranges, rims or insides. New ideas go to the backlog. Plate drift is rejected (C-MANTLE-16).
+- **Recipe with uneven arcs is built and tested:** `bin/arcs1`, 75 unit, 39/39 physics, same bits as `bin/pin3 --arc-pauses=1`. `bin/arcs2` = the tree with the neighbor refactor, same bits, 39/39. MSVC builds, 75 unit; three foundation tests fail there (two Lerp, one memory limit); `MathWide.LerpMatchesStd` also fails at HEAD.
+- **Neighbor indices:** `math::LoadInterleaved4` for ints (new) in Mud, Waves, SeaMud and CellSplit. A strided gather is slower than scalar on her CPU.
+- **Rule for runs from now on:** ask before GPU work over about five minutes, say how long it takes, and run it when she is away.
+- Not staged by Opus.
+
+### Before: plate drift with a softer crust (2027-01-01, 10:56)
+
+- **Her word:** uneven arcs are in ("clear improvement, but the prevalence also reads as too high"). `ArcPauses = 1` is written in `WriteEarthlikeRecipe` and `test_controls.cpp`. **Not built and not tested yet:** another agent was changing `MathWide.hpp` names to `Batch.hpp` in the same tree. First ask her if that is done, then `take.ps1`, all tests, and compare the recipe with `bin/pin3 --arc-pauses=1` bit for bit.
+- **Her two questions, answered by measuring (order 7, same cells as Earth):**
+  - Edges: arc lava makes 13 of the 17 extra points of rims, coast ranges 3. Half the lava helps little.
+  - Insides are too calm, she is right: 64 % flat, Earth 47 %. 57 % before this week, mostly from the stiff crust of the middle recipe; quiet coasts and uneven arcs added the rest.
+- **Lead:** `--plate-drift=0.8 --argand=0.6 --trait-span=2.5` on the new recipe: rims 28 % (Earth 27), flat inland 57 %, fewer V-cycles (48 against 64). Against it: mean land 1.25 km and 20 % of the land over 2 km, too high. Table in C-MANTLE-16, picture `runs/controls/drift_o7.png`, runs `rim_d_soft_*`, `rim_d_stiff_*`, tools `edge_runs.py`, `inside4.py`, `borders.py`, `rim_age4.py`.
+- **Next, on her yes:** find the crust between soft and stiff with drift on (argand 0.35 to 0.5, trait-span 2.5 to 3.5), 4 seeds first, then 8 and order 8. Check: ranges and coasts, one large continent, coast ranges, resume and physics tests with drift on, MSVC. The ends of Relief may need new numbers.
+- **Then, her idea:** Volcanoes as the ring of fire slider: at 1 coasts wake easily (quiet coast 0), at 0 they are hard to wake. No new number.
+- **Her rule:** SIMD kernels use `math/Batch.hpp` with `k_FloatLanes` / `k_DoubleLanes`, not `MathWide.hpp`. Do not hunt for old uses.
+
+### Before: uneven arcs built overnight (2027-01-01, 01:30)
+
+- **Her wish:** uneven arcs, "a moonshot", "one of my bugbears for ages". Built as `--arc-pauses=F` (0 = today, bit for bit), card C-ARC-08, test C39, `bin/pin3` = the tree, 75 unit, 39/39 physics, no validation messages. MSVC and order 9 not checked. Not in the recipe yet, nothing staged by me.
+- **Pick:** 1 in the earthlike recipe (`WriteEarthlikeRecipe`, `test_controls.cpp`). Half the arc lava on top adds little; leave it.
+- **Pictures** in `runs/controls/`: `arcs_606_o8.png`, `arcs_7177_o8.png`, `arcs_lava.png`. Runs `rim_pinlong_<8 seeds>` (order 7), `rim8_pin_{606,7177}`, `rim8_none_606`. Tools `borders.py <4|8> <pattern>...` (rims against Earth), `lava_even.py`, `rim_runs.py`, `rim_runs8.py`.
+- **After her choice:** step 5 of the finish line, settle the last trial settings.
+
+### Before: quiet coasts taken, rims next (2027-01-01, 00:40)
+
+- **Her word:** v2 (40). In the earthlike recipe with `--trench-scrape=1`, since the pictures she chose had both. `bin/quiet3` = the tree, 73 unit, 38/38 physics (C37 runs with quiet coast 0, it tests the coast range alone).
+- **She still sees a border of mountains on every continent.** Measured: she is right, the cause is arc lava (numbers in C-ARC-07). Tools `rim_made.py`, `rim_age.py`, `rim_runs.py`; picture `rims_o7.png`.
+- **Pick, waits for her yes:** half the arc lava (`k_ArcRate` middle 0.85 to 0.425, the whole span of Volcanoes moves with it). Rims 44 to 35 % on 4 seeds, arc islands unchanged, land over 2 km 12.7 to 11.2 %. If still too many: uneven arcs along a coast.
+
+### Before: quiet coasts built as a trial (2027-01-01, 00:10)
+
+- **Built:** `--quiet-coast=V` (km/My, 0 = today, bit for bit), card C-ARC-07, test C38, `bin/quiet2` = the tree, 73 unit, 38/38 physics, no validation messages. MSVC and order 9 not checked. Written after her staging of the coast ranges, not staged: seven code files and the docs have a second, unstaged part.
+- **Result, 8 seeds, order 7:** active coast 54 / 40 / 30 % at 0 / 24 / 40. Ranges beside trenches stand out more, quiet coasts are flatter, arc islands 9 to 7, land -1.8 points at 40. Order 8, 7177: coast ranges stay.
+- **Pick:** 40 in the earthlike recipe, with `--trench-scrape=1`. Her choice is open for both.
+- **Not measured:** whether a trench starts again outside a docked plateau (matters for Washington).
+- **Pictures** in `runs/controls/`: `quiet_o8.png`, `quiet_where_o8.png` (red = active), `quiet_o7_606.png`, `quiet_o7_5150.png`. Tools: `quiet_runs.py`, `quiet_coasts.py`, `quiet_map.py`, `rims4.py`, `same.py <bin> <bin> <My>` (bit for bit). Runs: `q_quiet2_{24,40}_o7_<8 seeds>`, `q_quiet2_{24,40}_o8_7177`.
+- **Trap:** never search all of `runs/` with grep, it is far too large.
+
+### Before: quiet coasts, the question (2026-12-31, 23:40)
+
+- **Her yes, next: make quiet coasts harder to wake up.** She asked why every continent has a rim of mountains.
+  - **Measured:** 7177, order 8: a plate sinks under 47 to 63 % of our ocean coasts at any moment; 8 seeds, order 7: 58 to 77 % of the coasts carry over 3 km of arc lava at 445 My. Cause: any coast with over 12 km/My of approach is a trench at once (`k_SubductionMinSpeedKmPerMy` in `OceanStepCS`, `SlabStepCS`, `SeaMudTaken`, forearc loss).
+  - **Idea, not tried:** a quiet coast needs a stronger push to start than a trench needs to go on. One number, 0 = today. `Sphere.Slab.w` already remembers the length that sank, is handed on when a margin moves, and dies away. Watch: with no trench at all at the start of a run, something must start the first ones.
+  - **Check:** share of coasts where a plate sinks (`tools/rims2.py`, needs checkpoints), lava on coasts (`rims3.py`), then ranges AND coasts by eye, chaos control, that trenches still start, and the coast ranges stay (`two_ridges.py`, `find_washington.py`). Earth's share of quiet coasts is from memory; look it up, compare as a ratio.
+  - **Runs to start from:** `runs/controls/sc_scrape5_1_o8_7177` (checkpoints every 50 My), `sc_scrape5_1_o7_<8 seeds>` (every 200), `plat_n10_<seed>` and `sc_scrape1_0_o8_7177` without coast ranges.
+- **State:** `bin/scrape5` = the tree. 73 unit, 37/37 physics. MSVC not checked. Plowing plates committed by her (`ed5861d6`). Coast ranges and uneven plateaus staged by her, in review. README, HISTORY (C-ARC-06, C-MARK-03) and this note written after her staging, not staged.
+- **Open for her:** `--trench-scrape` is 0 by default and not in the earthlike recipe; my pick is 1 in the recipe (all runs above used 1). Step 4 of the finish line (discs) is done unless she sees one.
+- **Backlog for Washington:** plateaus born at sea during the run (today almost none), deeper trough, rock family of accreted rock, sparse island arcs.
+- **Words:** sediment at sea, accreted rock on land. Not mud.
+
+### Before: round discs at the start, step 4 (2026-12-31, 20:10)
+
+- **Measured and tried (2026-12-31, night), waits for her choice:** 68 of 80 discs dock by 100 My (median 31), by 445 My none is loose; one still shows (7177, order 8). Without discs only basalt on land changes (7.4 to 6.5 %). **Trial in the tree, not staged:** uneven outlines (`SeedTerranes`, `k_PlateauWarp*`, `TangentAt`), `bin/plat1`, 70 unit, 36 physics tests. 10 of them: no change of the map beyond chance. 24: coast +10 +- 3 %, land over 2 km 13.0 to 10.6 % of land. Count in the recipe still 10.
+- **Coast ranges from trench mud, trial (2026-12-31).** `--trench-scrape=F` (0 = today, bit for bit in 37 fields at order 7). `SphereSeaMud.cpp` takes the trench share (0.3) of the wear down the rivers and over the shelf to the sea floor, in a fan of 300 km (a guess). `SeaMudStepCS` carries it with `FloorFlow` (`Sphere.SeaMud`). `OceanStepCS` takes mud x speed at trenches into `ArcOut.w`. `ScrapeGrowthAt` lays it where the plate is 36 km deep; booked as negative subducted crust. Her idea: the mantle decides where the mud goes; the first version gave every trench of a continent the same and made an even rim. `bin/scrape3` = the tree, 72 unit, 37/37 physics (new C37). MSVC not checked.
+  - **Measured at F = 1, order 7, 8 seeds, 300 to 445 My:** ground 100 to 250 km from a trench over 0.5 km high 29 to 40 %; land +1.1 +- 0.6 points, crust over 45 km 3.1 to 3.9 %, arc islands unchanged.
+  - **Both faults fixed (night to 2027-01-01), her yes; `bin/scrape5` = the tree, 73 unit, 37/37 physics.** Her idea: a closed sea (under 0.5 % of the planet, a guess) gets no ocean sediment, found on the CPU (`FindOceans`). The pile stops at friction / (density x gravity x sine of the dip), 15 MPa (Lamb 2006, abstract only: 7 to 15 MPa holds up at most 2.5 km). `bin/scrape4` had a fade over the whole height and was too weak. Trench coasts over 4.5 km at order 8: 10.2 to 0.1 %. Middle trench coast 1.3 km (0.4 without).
+  - **Words (her wish):** sediment on the sea floor, accreted rock on land, not mud. The code still says Mud.
+  - **Why all continents have rims (she asked, measured, not fixed):** at any moment a plate sinks under 47 to 63 % of our ocean coasts (7177, order 8, 50 to 445 My), and by 445 My 58 to 77 % of the coasts carry over 3 km of arc lava (8 seeds, order 7). Any coast with more than 12 km/My of approach turns on at once. Proposal: a quiet coast needs a stronger push to start than to go on (one number, 0 = today; `Sphere.Slab` already remembers). Tools `rims.py`, `rims2.py`, `rims3.py`.
+  - **Trap:** in `LandFlood` a shelf cell has a receiver, only the sea floor drains to itself. The first version lost half of the mud on shelves.
+  - Still to do if she says yes: README, HISTORY card, rock family and terrane of the scraped mud, default. Pictures `our_washingtons.png`, `sea_mud3.png`, `sc3_o8.png`, `cut_mud.png`; tools `scrape_runs.py`, `sc_table.py`, `sc_sheet.py`, `mud_budget.py`, `sea_mud_map.py`, `find_washington.py`.
+- **Washington (her wish, "very important to me"):** our mean cut inland from the trench (order 8, 7177) has its volcanoes where the Cascades are (about 350 km in, 1.1 against 1.4 km), but no coast range and no trough. `ForearcSinkCS` only takes crust away. Missing: (1) mud scraped off at the trench and piled on the coast, one number, 0 = today; (2) plateaus born in the sea during the run (today almost none). Trench and arc should jump to the outer side of a docked plateau by themselves (read in `OceanStepCS`, not measured). Pictures `runs/controls/discs.png`, `plat_7177.png`, `washington2.png`; tools `disc_*.py`, `plat_*.py`, `two_ridges.py`, `washington*.py`.
+- **Law:** card C-RHEO-06, test C36, `k_StrainBlurKm` 70 (the 200 km blur is gone, 3 % faster steps at order 8). `bin/own2` = the tree, 70 unit tests, 36/36 physics. MSVC not checked. She committed mud and pits herself (`0be3b82b`); this fix waits for her commit.
+- **Correction of the first evidence:** `peak_extension` misses slow stretch. Followed back in time, thick crust at the slab's coast carried 0.38, of it 0.11 its own (`tools/plow_own.py`).
+- **Next, her word:** step 4, "Those round discs should hopefully be an easy target for us next." Goal: she no longer sees them on 8 seeds.
+  - **Known:** not made in the run. `SphereContinents.cpp` starts `--terrane-count` plateaus as near circles. Some of her thin islands (places 1 and 2) are arcs on their rims; the reviewers' dark rings lay round them too. Without discs the thin islands got fewer, not gone.
+  - **Read:** C-MARK-02 (terranes and weld), test C11, `tools/take_away.py`, `runs/review/FINDINGS.md`.
+  - **Start:** first a picture of the starts and of 445 My on 8 seeds, discs marked, and what they are for. Then one pick, wait for her OK. Look at ranges and coasts, not only at the discs.
+- **Backlog after that:** film under 9 km, faint stripes in rift seas at order 9 (place 5).
+
+### Before: trial "own softening only" built, accepted (2026-12-31, night)
+
+- **Change (one line, `SmoothEdotCS` in `Strain.slang`, not staged):** the opening that damages the crust is no longer smoothed. Program `bin/own1`; before it `bin/pit3`. 70 unit, 35/35 physics tests, same V-cycles. Undo: give `lap.x` back.
+- **Result:** the plowed slab is gone from the same 300 My state (order 8) and at order 9 (from 350 My; the old run started at 400). The clean rift stays clean and opens wider. Order 7, 8 seeds: sheet of 9 to 20 km crust -22 +- 4 % (0 of 8 up; chaos alone -3 +- 2).
+- **Ranges, her eye: broader, piled up more.** Order 7, 8 seeds: width +2 +- 2 %, as chaos alone; crust over 45 km +5 +- 2.5 % (7 of 8 up), chaos +1 +- 2. My guess "more push reaches the belts" is not supported: squeezing falls 4 +- 1 %. She is fine with it; no retuning needed.
+- **Left:** crust under 9 km stays as a film, faint parallel stripes in the rift sea at order 9 (place 5).
+- **If she says yes, still to do:** a physics test that fails with the blur, README (200 km smoothing, `L_W`), HISTORY card, MSVC.
+- Tools `own_*.py`, pictures `own_slab.png`, `own_rift.png`, `own_planet_o8.png`, `own_o9.png`, `own_ranges.png`.
+
+### Before: root of the plowing plates measured, no code, waits for her OK (2026-12-31, evening)
+
+- **Root:** rift damage is smoothed over 200 km (`k_LwKm`, `SmoothEdotCS`, the .x part) before it is stored on the crust. A tear softens the fresh continent ahead of it, walks in, and leaves the crust it has just thinned as a sheet of 9 to 20 km that rides off with the mantle.
+- **Evidence, full simulation (order 8, `runs/controls/plow_o8`, 2.5 My frames):** softened crust over 28 km at the slab's coast at 421 My carries damage 0.38, its own stretch on record (`peak_extension`) is 0.06. At 433 My 66 % of the opening is in crust over 9 km; clean rift 13 to 19 % (325 to 388 My).
+- **Evidence, 1D copy of the law (`tools/plow_1d.py`, 7 lines, 24 My):** sheet 598 km today, 205 with own damage and no blur; fresh continent used 194 and 3. Other parts taken away: rupture at 18 km 236, no rate softening 327 (but the rift gets worse, 403 against 188).
+- **Trails are not wakes:** thickness and speed in the sheet correlate 0.1 (orders 8 and 9). Probably an uneven coast drawn out; not proven.
+- **Against the pick:** the rift margins in 1D get wider (188 to 289 km, both sides together). The blur also keeps rifts alike between orders: check orders 6, 7, 8. Film under 9 km stays. All planets change.
+- **Trap:** the first 1D count took a sheet far inland for the coast. Count only near the coast, and look at the profile.
+- Picture `runs/controls/plow_why.png`; tools `plow_*.py`; dumps `plow_dslab`, `plow_d421`, `plow_d430`, `plow_r302`; order 9 `plow_o9` (5 My frames).
+
+### Before: stretched crust, "the plowing plates" (2026-12-31, 18:00)
+
+- **Next, her yes: fix stretched crust for good.** Her words: "it drives me crazy and is probably my biggest bugbear (it made me haaaate the pixel plates sim and endless attempts to tweak it just drove me off of that whole architecture!)". She calls it *plowing plates*, I called it *smears*: the same thing. So: find the root, no tweaks.
+- **What it looks like:** place 4 in `tools/roi_lib.py` ("4 plowed smears", lat -31 to 13, lon 25 to 69) on `e2_o8_hist_7177`, clearest on `e2_o9_from400_7177`: stiff lumps drag straight trails through a film of thin crust (`roi_orders_0.png`).
+- **Known, measured:**
+  - Film under 9 km has almost no stiffness (`k_RuptureStretchFactor`, C-RHEO-02), stays in the mesh and moves with the mantle. Nothing takes it away: `ForearcSinkCS` only takes crust over 20 km.
+  - The slab was 38 % lava, an old collage of hotspot tracks. It was pulled off after 400 My. In its window the crust at 9 to 25 km and at 1 to 9 km grew together: it spread and did not part (`tools/two_rifts.py`).
+  - The good rift (place 5) put 80 % of its opening into 4 to 9 % of its crust until 388 My, and is a film of about 5 km too, only smoother. Lava 3 %, stiffer rock (trait/T 0.75 against 0.5 to 0.6).
+  - Smears of 3 to 20 km far from continents: 6.0 / 2.0 / 1.2 % of the planet at orders 6 / 7 / 8 (before the mud fix).
+- **Guessed, not tested:** the film has to part into new sea floor; the trails are wakes of the stiff lumps. Test both first.
+- **Read before any idea:** C-RHEO-01 to 04 (masking thin crust and a sink that deleted it both failed), C-MG-12, C-MG-13. Crust is booked: C1 and the ledger.
+- **Must not break:** the clean rift, seams and collisions (places 5 to 8), controls, trenches.
+- **Start:** first measure, no code; one picture, one short table, a pick, wait for her OK.
+- **State:** `bin/pit3` = the tree: matrix switch (`f5daade1`), mud fix (C-SURF-16), pit fix (C-SURF-17). 70 unit, 35 physics tests. She commits mud and pits herself. MSVC not checked.
+
+### Before: new matrix is the default, smears measured (2026-12-31)
+
+- **The old matrix is out**, no `--sheet` flag any more. `bin/corner5` = the tree, same bits as `corner4 --sheet=corners`. 67 unit tests, 33/33 physics, 3 whole order 8 histories clean. Not committed, not staged. MSVC not checked.
+- **Merges done with her yes:** master into `workstream0` (`9dec0159`), pull request 25 into master (`73874ef8`), `workstream1` moved up to master. The laptop needs a pull.
+- **Her eight places on `e2_o8_n_d50_7177` (v2, 445 My), investigated 2026-12-31, no code, waits for her pick.** Boxes in `tools/roi_lib.py`. Pictures in `runs/controls/`: `roi_orders_0.png`, `roi_orders_1.png` (order 8 against order 9), `roi_past_faults.png`, `roi_past_good.png` (50 to 445 My), `take_away.png` (order 7, one thing taken away), `roi_made_*.png`. History run with checkpoints: `e2_o8_hist_7177` (same bits); order 9 branches `e2_o9_from400_7177`, `e2_o9_from300_7177`.
+  - **3 wormtrack:** hotspot tracks. They start as island chains. Crust over 20 km beside the sea then takes a share of the mud of the whole planet (`DenudeMarginRoom`, `DenudeDepositCS`: one global share), wherever it is: 48 % mud, 43 % lava. Trenches take no such crust, so the tracks fold up. No hotspots: gone. No wear: a thin film.
+  - **1, 2 thin islands:** arcs on the rims of drowned blocks, some of them start discs. No arc lava: gone. No discs: fewer, not gone. Their number is as on Earth (long and thin: Earth 17, ours 11 to 19 on 3 seeds, same cells).
+  - **4 plowed smears:** a collage of hotspot tracks (38 % lava) pulled off its continent after 400 My. Film under 9 km does not part, stiff lumps drag wakes through it. Order 9 shows the wakes clearer.
+  - **Good ones:** 5 opens along the seam where the two continents met (closed 50 to 300 My); 80 % of the opening in 4 to 9 % of the crust until 388 My; 3 % lava. 6 is a coast that folded shut, with an arc in the fold. 7 is a seam of several collisions. 8 has two hotspot tracks over a continent.
+  - **New fault, dotted pits** (reviewers' row 9): a trench is added in full to crust of at most 20 km and not at all above (`UnifiedElevationKm`, `trenchKm`), so cells near 20 km flicker. Height only. 1,337 pits at order 8, 3,381 at order 9.
+  - **Mud fix built (2026-12-31, her yes: "slightly off roadmap, but it's also still within the scope of this phase"):** `SphereMud.cpp`, card C-SURF-16, test C34, `bin/mud5` = the tree, 70 unit tests, 34 physics tests. Order 8 rerun `e2_o8_mud_7177`, pictures `mud_planets.png`, `roi_mud_0.png`, `roi_mud_1.png`. Not committed. MSVC not checked.
+  - **Dotted pits fixed (2026-12-31, her yes):** card C-SURF-17, test C35, `bin/pit3` = the tree, 70 unit tests, 35/35 physics. Runs `e2_o8_pit3_7177`, `e2_o9_pit3from400_7177`, pictures `pits_o9.png`, `pits_left.png`. Not committed. MSVC not checked. Trap: a file copied back keeps its old date, so the cook does not see it; touch it after a planted fault.
+  - **Next, her choice:** film under 9 km parts into new sea floor; then the discs.
+  - Order 9: 45 My in 9 min, at most 16 V-cycles.
+- **Smears measured (answered by the eight places).** Mostly a matter of cell size: 6.0 / 2.0 / 1.2 % of the planet at orders 6 / 7 / 8. About 80 % is stretched continent, the rest mostly lava. Trenches take no crust under 20 km. Picture `runs/controls/smears.png`. Pick: change nothing, judge at order 8, go on with round discs (step 4). Other way: trenches swallow thin crust, one number, 0 = today; its effect is not measured.
+
+### Before: the new matrix (2026-12-31, 15:00)
 
 - **Dryness is built and staged by her** (HISTORY C-MANTLE-17). Sheet `build/planetgen_captures/runs/controls/sheet_dryness.png`.
 - **The matrix of the velocity solve made energy** where crust thins below 9 km. Her yes to the fix. Built as `--sheet=corners` (`Corner.slang`), old form `--sheet=sides` still the default; card C-MG-13, diagnosis in `planetgen-solver-diagnosis.md`. `bin/corner4` = the tree. 67 unit tests; 33/33 physics tests with `TECTONICS_SHEET=corners`, 31/33 with the default: C30 and C31 fail on the old form on purpose.

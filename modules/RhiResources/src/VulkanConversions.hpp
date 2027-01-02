@@ -77,6 +77,9 @@
 /** @brief Returns the allocation flags for the creation flags. Host-visible domains get a host access flag when the
  *  creation flags name none, because VMA_MEMORY_USAGE_AUTO only picks mappable memory when one is set. */
 [[nodiscard]] VmaAllocationCreateFlags ToVmaAllocationFlags(ResourceDomain domain, ResourceCreationFlags flags) noexcept;
+/** @brief Returns HOST_COHERENT for every buffer that the host can map, and 0 for the others. Every Vulkan device has a
+ *  coherent memory type for such a buffer. Maps, unmaps and host writes then need no flush and no invalidate. */
+[[nodiscard]] VkMemoryPropertyFlags RequiredBufferMemory(ResourceDomain domain, ResourceCreationFlags flags) noexcept;
 /** @brief Returns the value for VK_EXT_memory_priority, from 0 to 1. Normal is 0.5, the value of memory with no priority. */
 // todo-ship: This could be evaluated more intelligently with a callback actually providing normalized values,
 // instead of being a super coarse stepped approximation. (we only have 3 levels, now)

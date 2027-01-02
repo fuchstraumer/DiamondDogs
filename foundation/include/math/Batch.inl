@@ -114,12 +114,16 @@ inline Batch<float, N> Lerp(Batch<float, N> from, Batch<float, N> to, Batch<floa
     const Batch<float, N> zero = Batch<float, N>::Zero();
     const Batch<float, N> one = Batch<float, N>::Replicate(1.0f);
 
-    // clang fuses these sums inside std::lerp where the machine can, and cl does not
-#if defined(__clang__) && DD_MATH_BATCH_BACKEND_AVX2
+    // std::lerp calls std::fma for the first sum. clang fuses the second one where the machine can, and cl does not.
+#if DD_MATH_BATCH_BACKEND_AVX2
     const Batch<float, N> along = t.MultiplyAdd(to - from, from);
-    const Batch<float, N> mixed = t.MultiplyAdd(to, (one - t) * from);
 #else
     const Batch<float, N> along = from + (t * (to - from));
+#endif
+
+#if defined(__clang__) && DD_MATH_BATCH_BACKEND_AVX2
+    const Batch<float, N> mixed = t.MultiplyAdd(to, (one - t) * from);
+#else
     const Batch<float, N> mixed = (t * to) + ((one - t) * from);
 #endif
 

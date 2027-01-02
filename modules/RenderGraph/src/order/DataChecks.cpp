@@ -79,12 +79,12 @@ namespace loom::order
         {
             const auto& writers = collated.Writers[slot];
             const auto& readers = collated.Readers[slot];
+            const auto& frameStartReaders = collated.FrameStartReaders[slot];
 
             // no writers: there's no way to have hazards if this slot is only read
-            // one writer: `AddDataFlowEdges` would have already added the necessary
-            // edges to prevent hazards, and this check runs after the sort. that means
-            // we already know for a fact that the writer is ordered correctly
-            if (writers.size() <= 1)
+            // one writer: `AddDataFlowEdges` ordered it before each reader, except a reader in the
+            // writer's own parallel scope
+            if (writers.empty())
             {
                 continue;
             }
@@ -119,6 +119,17 @@ namespace loom::order
                     }
 
                     if (!Ordered(reachability, writerNode, readerNode))
+                    {
+                        RecordHazard(context, hazards, slot, writer, reader);
+                    }
+                }
+
+                // `AddFrameStartEdges` ordered these before the writer, with the same exception
+                for (const auto reader : frameStartReaders)
+                {
+                    const NodeIndex readerNode{ reader.PassIdx };
+
+                    if (writerNode != readerNode && !Ordered(reachability, writerNode, readerNode))
                     {
                         RecordHazard(context, hazards, slot, writer, reader);
                     }

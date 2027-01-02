@@ -6,6 +6,7 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     ResourceContextFixture.hpp
     ResourceContextFixture.cpp
     test_buffers.cpp
+    test_map_batches.cpp
     test_device_address.cpp
     test_regions.cpp
     test_images.cpp

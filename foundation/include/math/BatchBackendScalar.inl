@@ -635,6 +635,21 @@ DD_MATH_FORCEINLINE Interleaved4<N> LoadInterleaved4(const float* ptr) noexcept
 }
 
 template <int32_t N>
+DD_MATH_FORCEINLINE InterleavedInts4<N> LoadInterleaved4(const int32_t* ptr) noexcept
+{
+    const auto every4 = [ptr](size_t first)
+    {
+        return Batch<int32_t, N>{ detail::MakeLanes<typename Batch<int32_t, N>::Register>(
+            [&](size_t i)
+            {
+                return ptr[(4u * i) + first];
+            }) };
+    };
+
+    return InterleavedInts4<N>{ every4(0u), every4(1u), every4(2u), every4(3u) };
+}
+
+template <int32_t N>
 DD_MATH_FORCEINLINE void StoreInterleaved2(float* ptr, Batch<float, N> first, Batch<float, N> second) noexcept
 {
     for (size_t i = 0u; i < static_cast<size_t>(N); ++i)

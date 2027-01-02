@@ -3,6 +3,7 @@
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
 #include "FramePlan.hpp"
+#include "GpuTimers.hpp"
 #include "GraphImpl.hpp"
 #include "Records.hpp"
 #include "ResourceTypes.hpp"
@@ -44,6 +45,9 @@ namespace
     // queue, which the segment's semaphore wait already ordered. A scope that loses stages waits on all commands, so
     // that the barrier (a layout change) still chains after the wait.
     SyncScope ScopeOnLane(const SyncScope& scope, QueueLane lane);
+
+    // True when the passes of this graph have timestamps around them
+    bool TimesPasses(const GraphImpl& graph);
 
 }
 
@@ -196,6 +200,17 @@ void RecordBatch(GraphImpl& graph, rhi::CommandBuffer& command_buffer, const Bar
     if (!anyGlobal && graph.ImageBarrierScratch.empty())
     {
         return;
+    }
+
+    // On NVIDIA (RTX 5080, driver 621.47), the end timestamp of a pass can stop a narrow barrier right after it from
+    // holding back the next dispatch. Only all stages with full memory access held in our tests: all stages alone did not.
+    if (TimesPasses(graph))
+    {
+        merged.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        merged.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        merged.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        merged.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        anyGlobal = true;
     }
 
     // straight to Vulkan: CommandBuffer::Barrier would copy each barrier into its own arrays first
@@ -427,6 +442,12 @@ namespace
         }
 
         return SyncScope{ .Stages = rhi::PipelineStage::AllCommands, .Accesses = accesses };
+    }
+
+    bool TimesPasses(const GraphImpl& graph)
+    {
+        return (graph.Timers.has_value() && graph.Timers->Active()) ||
+               (graph.ComputeTimers.has_value() && graph.ComputeTimers->Active());
     }
 
 }

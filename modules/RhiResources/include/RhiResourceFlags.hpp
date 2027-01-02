@@ -60,8 +60,8 @@ enum class ResourceCreationFlags : uint8_t
     DedicatedMemory = 1 << 1,
     /** @brief Map the resource as part of creation process */
     CreateMapped = 1 << 2,
-    /** @brief Keep the resource persistently mapped for its entire lifetime. The memory is host-coherent, so a write
-     *  through the pointer needs no flush. */
+    /** @brief Keep the resource persistently mapped for its entire lifetime. Map it once and keep the pointer. Use this
+     *  for a staging or a readback buffer that is used more than once. */
     PersistentlyMapped = 1 << 3,
     /** @brief Host will write to the resource in a consistent, linear fashion */
     HostWritesLinear = 1 << 4,

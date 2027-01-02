@@ -17,6 +17,8 @@ inline constexpr int32_t k_ArcVolcano = -1;
 struct Volcano
 {
     math::Double3 Direction;
+    // Where an arc volcano stands in the pattern of ArcPauses. It keeps that while it rides with the crust.
+    math::Double3 Pattern;
     double BornMy;
     double LifeMy;
     double Size;     // lava against the mean volcano of its kind
@@ -36,6 +38,7 @@ struct VolcanoLaw
     bool HasHotspots;
     double ArcDepositRate;
     double ArcBandWidthKm;
+    double ArcPauses;
     double HotspotScale;
     double HotspotFrequency;
     double EruptionOceanShare;
@@ -48,7 +51,7 @@ struct VolcanoFields
 {
     std::span<const float> ThicknessKm;
     std::span<const float> ArcState;   // 4 floats: strength at the coast, distance to it, distance of the arc from it, 0
-    std::span<const float> OceanState; // 2 floats: on land, y > 0.5 marks the forearc
+    std::span<const float> OceanState; // 2 floats: on land, y below 0 marks the forearc
     std::span<const float> VelKmPerMy; // 4 floats
 };
 

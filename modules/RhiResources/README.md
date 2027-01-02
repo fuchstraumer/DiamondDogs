@@ -20,7 +20,7 @@ Each call returns one of three move-only types, declared in `ResourceFuture.hpp`
 | Type | Returned by | `Get()` |
 |---|---|---|
 | `rhi::ResourceFuture<GraphicsResource>` | `CreateBuffer`, `CreateImage`, `CreateSampler`, `CopyBuffer`, `CopyImage`, `ReferenceResource`, and the placement calls `CreateMemoryHeap`, `CreatePlacedBuffer`, `CreatePlacedImage` | The resource |
-| `rhi::ResourceFuture<void*>` | `MapBuffer` | The mapped pointer |
+| `rhi::ResourceFuture<void*>` | `MapBuffer`, `MapBuffers` | The mapped pointer |
 | `rhi::OperationFuture` | Every other call | None |
 
 `State()`, `Error()`, `Completion()` and `IsDone()` never block. `ResourceContext::Wait(future, timeout_ns)` is the
@@ -166,6 +166,44 @@ calling thread, into a fixed 64-byte `DebugName` (63 chars and a length byte), s
 longer than 62 characters are truncated. Views, samplers and allocations are named after their resource, with a
 suffix such as `_image_view`. Names reach Vulkan only when validation is on.
 
+## Maps and readbacks
+
+**Do not map in a loop of map, wait, copy, unmap, wait.** Each wait is a round trip to the worker thread. Choose by how often
+the buffer is used:
+
+| The buffer is | Do this |
+|---|---|
+| Used more than once (a readback every N steps, a parameter buffer) | Create it with `ResourceCreationFlags::PersistentlyMapped`. Map it once, and keep the future and its pointer. Never unmap it. |
+| Used once, one of many | `MapBuffers`, `WaitAll`, every `memcpy`, then `UnmapBuffers`. |
+| Used once, alone | `MapBuffer` and `UnmapBuffer`. |
+
+A repeated readback, with `PersistentlyMapped` staging buffers:
+
+```cpp
+// once, after the staging buffers exist
+resources.MapBuffers(ranges, maps);
+const bool mapped = resources.WaitAll(maps, k_TimeoutNs) == rhi::FutureState::Complete;
+
+// each time: start every copy, wait once, then read
+for (size_t index = 0u; index < sources.size(); ++index)
+{
+    copies[index] = resources.CopyBufferContents(sources[index], ranges[index].Buffer, afterGraph);
+}
+
+if (resources.WaitAll(copies, k_TimeoutNs) == rhi::FutureState::Complete)
+{
+    // memcpy from each maps[index].Get()
+}
+```
+
+- **Wait for the copy before you read.** A map does not wait for the GPU. You can ask for the map before the copy is done, but
+  the bytes are valid only when the future of the copy is `Complete`.
+- **One message for each batch.** `MapBuffers` fills one future for each range, so each pointer and each error is separate, and
+  one bad range fails alone. `UnmapBuffers` has one future. It unmaps every good range, and fails with the first error.
+- **You can drop the future of an unmap.** Nothing waits for a flush, so the next submit needs no wait for it.
+- **Every mappable buffer is host-coherent** (`RequiredBufferMemory`). So no map, unmap or host write flushes or invalidates. On a device
+  with no memory type that is both cached and coherent, host reads are slower. Desktop GPUs have one.
+
 ## Host-visible writes are not ordered against the GPU
 
 `SetBufferData` on a host-visible buffer copies the data at once and reports `Complete`. Nothing orders that write
@@ -306,7 +344,7 @@ A transfer can wait for GPU work on another queue. `SetBufferData`, `SetImageDat
 `CopyImage`, `CopyBufferContents`, `CopyBufferRegions`, `CopyImageToBuffer`, `CopyBufferToImage`, `CopyImageContents`,
 `CopyBufferToImageRegions`, `CopyImageToBufferRegions`, `CopyImageRegions` and `SubmitTransferSet` take
 `std::span<const rhi::TransferWait> waits` as their last parameter. An empty span means no wait. The create calls,
-`MapBuffer`, `UnmapBuffer` and `DestroyResource` take none.
+the map and unmap calls and `DestroyResource` take none.
 
 Each `rhi::TransferWait` has a `Semaphore` (a timeline) and a `Value`. The transfer does not start on the GPU until the
 timeline reaches every value. A call takes at most `rhi::k_MaxTransferWaits` (4) waits. The message stores them in a
@@ -887,7 +925,7 @@ backend, with no worker thread and no transfer thread:
   validates `after` (failing with `InvalidWait` if the semaphore is null or the value is 0), and then behaves the same
   as the plain destroy because WebGPU has one ordered queue.
 - **Unsupported calls today.** Heaps and placed resources (`CreateMemoryHeap`, `CreatePlacedBuffer`,
-  `CreatePlacedImage`), `FillBuffer`, `MapBuffer`, `UnmapBuffer`, `CopyBuffer`, `CopyImage`, `SubmitTransferSet`, and
+  `CreatePlacedImage`), `FillBuffer`, the map and unmap calls, `CopyBuffer`, `CopyImage`, `SubmitTransferSet`, and
   image copy operations (`CopyImageToBuffer`, `CopyBufferToImage`, `CopyImageContents`, and their region variants) fail
   at once with `UnsupportedUsage` (or `UnsupportedCopy` for non-buffer `CopyResourceContentsMessage`). The video creates
   (`rhi::video::CreateVideoImage` and `CreateVideoBuffer`) and the three video usage bits fail with `UnsupportedUsage`

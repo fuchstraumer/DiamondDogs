@@ -71,6 +71,26 @@ namespace loom
         sequence = nullptr;
     }
 
+    ParallelScope::ParallelScope(SequenceBuilder& sequence) noexcept : sequence{ &sequence }
+    {
+    }
+
+    ParallelScope::~ParallelScope()
+    {
+        Close();
+    }
+
+    void ParallelScope::Close() noexcept
+    {
+        if (sequence == nullptr)
+        {
+            return;
+        }
+
+        sequence->closeParallel();
+        sequence = nullptr;
+    }
+
     SequenceBuilder::SequenceBuilder(GraphBuilder& graph, SequenceKey sequence, std::source_location where)
         : graph{ &graph }, record{ std::make_unique<SequenceRecord>() }
     {
@@ -115,6 +135,22 @@ namespace loom
     {
         ++pauseDepth;
         return GroupPause{ *this };
+    }
+
+    ParallelScope SequenceBuilder::OpenParallel()
+    {
+        if (parallelDepth == 0)
+        {
+            ++parallelScope;
+        }
+
+        ++parallelDepth;
+        return ParallelScope{ *this };
+    }
+
+    void SequenceBuilder::closeParallel() noexcept
+    {
+        --parallelDepth;
     }
 
     void SequenceBuilder::closeGroup(int32_t scope) noexcept
@@ -170,6 +206,7 @@ namespace loom
             }
         }
 
+        passRecord->ParallelScope = parallelDepth > 0 ? parallelScope : -1;
         record->Passes.push_back(std::move(*passRecord));
     }
 

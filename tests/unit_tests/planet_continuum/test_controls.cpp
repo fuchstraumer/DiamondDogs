@@ -62,6 +62,9 @@ namespace
         EXPECT_EQ(middle.LandFraction, 0.46);
         EXPECT_EQ(middle.RiverWear, 0.25);
         EXPECT_EQ(middle.RainFromSea, 1.0);
+        EXPECT_EQ(middle.TrenchScrape, 1.0);
+        EXPECT_EQ(middle.QuietCoast, 40.0);
+        EXPECT_EQ(middle.ArcPauses, 1.0);
         EXPECT_EQ(middle.World.WaterEarthOceans, 0.7);
         EXPECT_EQ(middle.TraitField.VoronoiCount, 40);
     }

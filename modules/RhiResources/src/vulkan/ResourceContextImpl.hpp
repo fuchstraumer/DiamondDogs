@@ -169,6 +169,8 @@ private:
     void processMessage(FillResourceMessage&& message);
     void processMessage(MapResourceMessage&& message);
     void processMessage(UnmapResourceMessage&& message);
+    void processMessage(MapBuffersMessage&& message);
+    void processMessage(UnmapBuffersMessage&& message);
     void processMessage(CopyResourceMessage&& message);
     void processMessage(CopyResourceContentsMessage&& message);
     void processMessage(TransferSetMessage&& message);
@@ -324,6 +326,8 @@ private:
 
     /** @brief Returns true when the allocation landed in host-visible memory, so data can be written without the transfer system. */
     [[nodiscard]] bool allocationIsHostVisible(entt::entity entity) const;
+    /** @brief Undoes one MapBuffer. Does nothing for a buffer that stays mapped for its lifetime. */
+    [[nodiscard]] rhi::ResourceError unmapBuffer(const GraphicsResource& buffer);
     // in case of host-visible buffers (e.g. UBOs and such) we just handle it in the resource context instead of the transfer system
     void setBufferDataHostOnly(entt::entity entity, InternalResourceDataContainer& data_container);
     void enqueueBufferUpload(entt::entity entity, InternalResourceDataContainer&& data, const TransferWaitSet& waits, int32_t future_slot);

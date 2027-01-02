@@ -241,6 +241,15 @@ namespace
             ASSERT_EQ(bytes.front(), 0xCDu);
             ASSERT_EQ(bytes.back(), 0xCDu);
             ExpectLanes(Ints::LoadBytes(bytes.data() + 1u), [&](size_t i) { return a[i] & 0xFF; }, "bytes");
+
+            std::array<int32_t, (4u * static_cast<size_t>(N)) + 1u> source{};
+            std::ranges::generate(source, [&]() { return wrap(engine()); });
+            const int32_t* input = source.data() + 1u;
+            const math::InterleavedInts4<N> four = math::LoadInterleaved4<N>(input);
+            ExpectLanes(four.First, [&](size_t i) { return input[4u * i]; }, "4 ints: first");
+            ExpectLanes(four.Second, [&](size_t i) { return input[(4u * i) + 1u]; }, "4 ints: second");
+            ExpectLanes(four.Third, [&](size_t i) { return input[(4u * i) + 2u]; }, "4 ints: third");
+            ExpectLanes(four.Fourth, [&](size_t i) { return input[(4u * i) + 3u]; }, "4 ints: fourth");
         }
     }
 

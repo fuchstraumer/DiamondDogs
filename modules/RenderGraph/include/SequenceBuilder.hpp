@@ -75,8 +75,33 @@ namespace loom
         SequenceBuilder* sequence{ nullptr };
     };
 
+    // The scope that SequenceBuilder::OpenParallel returns. The passes that the sequence adds while it is open are
+    // independent of each other. It closes when it is destroyed, or earlier with Close(). A nested scope joins the
+    // outer one.
+    class [[nodiscard]] ParallelScope
+    {
+    public:
+        ~ParallelScope();
+
+        ParallelScope(const ParallelScope&) = delete;
+        ParallelScope& operator=(const ParallelScope&) = delete;
+        ParallelScope(ParallelScope&&) = delete;
+        ParallelScope& operator=(ParallelScope&&) = delete;
+
+        // Closes the scope now. A second call does nothing.
+        void Close() noexcept;
+
+    private:
+        friend class SequenceBuilder;
+
+        explicit ParallelScope(SequenceBuilder& sequence) noexcept;
+
+        SequenceBuilder* sequence{ nullptr };
+    };
+
     // The builder an AddSequence lambda receives. Its passes run in source order: the Order stage chains each pass to
-    // the next (Q3d). An exposed anchor sits between the pass added before it and the pass added after it.
+    // the next (Q3d), except inside a ParallelScope. An exposed anchor sits between the pass added before it and the
+    // pass added after it.
     class SequenceBuilder
     {
     public:
@@ -100,6 +125,10 @@ namespace loom
         // While the returned pause is open, added passes join no group: for a pass that sits between group members
         // but must not fire with them (a debug dump with its own trigger). The open group scopes stay open.
         [[nodiscard]] GroupPause PauseGroups();
+        // The passes added while the returned scope is open can run at the same time on the GPU. All of them run after
+        // the pass before the scope, and before the pass after it. Two of them that share a resource that either one
+        // writes are LM502. An anchor exposed between two of them is LM127.
+        [[nodiscard]] ParallelScope OpenParallel();
 
         // `where` is forwarded into the pass builder, so Freeze points at this call, not at this header (S4).
         template<typename Build>
@@ -154,6 +183,7 @@ namespace loom
         friend class GraphBuilder;
         friend class PassGroupScope;
         friend class GroupPause;
+        friend class ParallelScope;
 
         SequenceBuilder(GraphBuilder& graph, SequenceKey sequence, std::source_location where);
 
@@ -166,6 +196,7 @@ namespace loom
         // "<family>.<index>", kept by the graph (CC-R5)
         [[nodiscard]] PassKey iterationKey(PassKey family, uint32_t index);
         void closeGroup(int32_t scope) noexcept;
+        void closeParallel() noexcept;
         void setGroupPredicate(int32_t scope, KeyRef predicate, int64_t byte_offset, PredicateSense sense,
                                std::source_location where) noexcept;
 
@@ -189,6 +220,8 @@ namespace loom
         std::vector<OpenGroupEntry> openGroups;
         int32_t nextScope{ 0 };
         int32_t pauseDepth{ 0 };        // open GroupPause scopes; above 0, no pass joins a group
+        int32_t parallelDepth{ 0 };     // open ParallelScopes; above 0, a pass joins parallelScope
+        int32_t parallelScope{ -1 };    // the index of the latest outermost ParallelScope in this sequence
     };
 
 }
