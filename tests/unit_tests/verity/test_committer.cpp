@@ -78,7 +78,7 @@ vy::TypeRegistry MakeTestRegistry()
     vy::TypeRegistry registry;
 
     const vy::RegisterResult counterResult =
-        registry.Register<committertest::Counter, foundation::reflect::SchemaHash<committertest::Counter>()>(
+        registry.Register<committertest::Counter>(
             vy::TypeRegistrationSpec
             {
                 .Name = "committertest.Counter",
@@ -89,7 +89,7 @@ vy::TypeRegistry MakeTestRegistry()
     EXPECT_TRUE(counterResult.Succeeded());
 
     const vy::RegisterResult rangeResult =
-        registry.Register<committertest::RangeAsset, foundation::reflect::SchemaHash<committertest::RangeAsset>()>(
+        registry.Register<committertest::RangeAsset>(
             vy::TypeRegistrationSpec
             {
                 .Name = "committertest.RangeAsset",

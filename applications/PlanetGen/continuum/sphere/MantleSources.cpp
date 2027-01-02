@@ -65,7 +65,6 @@ namespace
                                     std::span<const Double3> arc_points,
                                     DoubleVector eps) noexcept;
     ProfilePeak FindProfilePeak(const MantleArc& arc);
-    double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept;
     DriveSchedule MakeDriveSchedule(const SphereSceneData& scene,
                                     std::span<const size_t> driving_sources,
                                     double span_my);
@@ -365,6 +364,13 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
     return peak.HorizontalMax();
 }
 
+double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept
+{
+    const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+    const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+    return (uIn * uIn * (3.0 - (2.0 * uIn))) * (uOut * uOut * (3.0 - (2.0 * uOut)));
+}
+
 namespace
 {
     MantleArc MakeMantleArc(const MantleSourceSpec& spec, double planet_radius_km) noexcept
@@ -479,13 +485,6 @@ namespace
         }
 
         return ProfilePeak{ .Toward = toward.HorizontalMax(), .Around = around.HorizontalMax() };
-    }
-
-    double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept
-    {
-        const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-        const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-        return (uIn * uIn * (3.0 - (2.0 * uIn))) * (uOut * uOut * (3.0 - (2.0 * uOut)));
     }
 
     DriveSchedule MakeDriveSchedule(const SphereSceneData& scene,

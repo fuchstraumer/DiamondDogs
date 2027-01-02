@@ -1,11 +1,14 @@
 #include "ExecutorTypes.hpp"
 #include "ArtifactTable.hpp"
 #include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <utility>
 
 namespace cc
@@ -76,7 +79,7 @@ namespace cc
 
     void Context::SetOutput(int32_t output, Artifact artifact)
     {
-        assert(output >= 0 && output < static_cast<int32_t>(outputs.size()) && "the output is not an output of this kind");
+        assert(output >= 0 && std::cmp_less(output, outputs.size()) && "the output is not an output of this kind");
         assert(outputs[output].Kind == ArtifactKind::Invalid && "each output is set once");
         assert(artifact.Kind != ArtifactKind::Invalid && "an artifact needs a kind");
 
@@ -155,5 +158,33 @@ namespace cc
     std::span<const Diagnostic> Context::Diagnostics() const noexcept
     {
         return diagnostics;
+    }
+
+    KindResult FailRun(Context& context, std::string message)
+    {
+        context.Report(Diagnostic
+        {
+            .Level = Severity::Error,
+            .Message = std::move(message),
+        });
+
+        return KindResult{ .Status = KindStatus::Failed };
+    }
+
+    KindResult FailRun(Context& context,
+                       DiagnosticCode code,
+                       std::string field_path,
+                       std::string message)
+    {
+        context.Report(Diagnostic
+        {
+            .Level = Severity::Error,
+            .Code = code,
+            .Nodes = {},
+            .FieldPath = std::move(field_path),
+            .Message = std::move(message),
+        });
+
+        return KindResult{ .Status = KindStatus::Failed };
     }
 }

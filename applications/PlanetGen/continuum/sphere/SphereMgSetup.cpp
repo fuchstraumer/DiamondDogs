@@ -21,6 +21,11 @@ namespace continuum::sphere::detail
 {
     namespace
     {
+        [[nodiscard]] constexpr int64_t LandWords(int64_t cells) noexcept
+        {
+            return (cells + 31) / 32;
+        }
+
         void ImportAndDeclareLevelBuffers(loom::GraphBuilder& graph,
                                           const GraphConfig& cfg,
                                           const GraphBufferSizes& sizes,
@@ -40,13 +45,8 @@ namespace continuum::sphere::detail
                     .Prefix = prefix,
                     .Params = runtimeKey(prefix + "Params"),
                     .CellPos = runtimeKey(prefix + "CellPos"),
-                    .CellEdges = runtimeKey(prefix + "CellEdges"),
-                    .EdgeCells = runtimeKey(prefix + "EdgeCells"),
-                    .EdgeNormalLen = runtimeKey(prefix + "EdgeNormalLen"),
-                    .EdgeMidDist = runtimeKey(prefix + "EdgeMidDist"),
                     .CellCoeff = runtimeKey(prefix + "CellCoeff"),
-                    .CellGrad = runtimeKey(prefix + "CellGrad"),
-                    .EdgeTraction = runtimeKey(prefix + "EdgeTraction"),
+                    .LandBits = runtimeKey(prefix + "LandBits"),
                     .MgX = runtimeKey(prefix + "MgX"),
                     .MgB = runtimeKey(prefix + "MgB"),
                     .MgR = runtimeKey(prefix + "MgR"),
@@ -78,6 +78,7 @@ namespace continuum::sphere::detail
                 const int64_t cells = cfg.LevelCells[static_cast<size_t>(level)];
                 const int64_t levelF1 = cells * static_cast<int64_t>(sizeof(float));
                 const int64_t galEntries = cfg.LevelGalEntries[static_cast<size_t>(level)];
+                DeclarePersistentBuffer(graph, keys.LandBits, LandWords(cells) * static_cast<int64_t>(sizeof(uint32_t)), cfg);
 
                 // Coarse levels are Galerkin: they need positions, land masks and the transfer tables, not the mesh edges
                 if (level > 0)
@@ -88,7 +89,7 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration
                     {
                         .Key = keys.RestrictList,
-                        .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
+                        .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 4,
                     });
                     DeclarePersistentBuffer(graph, keys.CellCoeff, levelF1 * 4, cfg);
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
@@ -111,7 +112,7 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = levelF1 * 4 });
                     DeclarePersistentBuffer(graph, keys.ProlongNorm, levelF1, cfg);
                     DeclarePersistentBuffer(graph, keys.MgR, levelF1 * 2, cfg);
-                    DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 16, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 4, cfg);
                     const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
@@ -143,7 +144,7 @@ namespace continuum::sphere::detail
             // --dump-groups: one buffer per debug copy point in V-cycle B at k_DebugCopyLevel (the restrict output is on
             // the level below it)
             const bool debugCopies = cfg.DebugLevelCopies && k_DebugCopyLevel + 1 < cfg.LevelCount;
-            const std::array<std::string_view, 6> k_DebugCopyNames{ "InB", "AfterZeroX", "AfterPreX", "AfterPreR", "AfterResidualR", "AfterRestrictCoarseB" };
+            const std::array<std::string_view, 5> k_DebugCopyNames{ "InB", "AfterZeroX", "AfterPreX", "AfterResidualR", "AfterRestrictCoarseB" };
             out_debug_dumps.clear();
             out_debug_keys.clear();
 
@@ -198,6 +199,28 @@ namespace continuum::sphere::detail
         loom::PassGroupScope scope = ctx.Seq.OpenGroup(MgSetupGroup);
         ctx.SetLevel(0);
 
+        const auto addLandMasks = [&ctx](int32_t level)
+        {
+            const int32_t words = static_cast<int32_t>(LandWords(ctx.CellsOf(level)));
+            AddSphereDispatch(ctx.Seq, ctx.RuntimePassKey(std::format("Sphere.MgSetupLandL{}", level)), "MgLandBitsCS", sc::MgLandBitsCS::Bindings, words);
+
+            // the coarsest level has no sweeps, and GalDirectCS writes its zeros
+            if (level + 1 == ctx.Cfg.LevelCount)
+            {
+                return;
+            }
+
+            const auto clear = [&ctx, level](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "MgClearOceanCS");
+                pass.BindByName(sc::MgClearOceanCS::Bindings);
+                pass.Bind("SweepXOut", ctx.Level(level).MgXMid, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
+            };
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupOceanL{}", level)), k_Trigger, k_Queue, clear);
+        };
+        addLandMasks(0);
+
         for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
         {
             const MgLevelKeys& fine = ctx.Level(level - 1);
@@ -211,6 +234,7 @@ namespace continuum::sphere::detail
                 pass.DispatchThreads(cells, 1, 1);
             };
             ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupCoarsenL{}", level)), k_Trigger, k_Queue, coarsen);
+            addLandMasks(level);
 
             const MgLevelKeys& coarse = ctx.Level(level);
             ctx.SetLevel(level - 1);
@@ -229,16 +253,14 @@ namespace continuum::sphere::detail
         // scatter the result into the blocks of the rows it reaches
         ctx.SetLevel(0);
         const int32_t cells0 = ctx.CellsOf(0);
-        const int32_t edges0 = ctx.EdgesOf(0);
         const int32_t corners0 = ctx.Cfg.CornerCount;
-        const bool usesCorners = ctx.Cfg.Sheet == SheetKind::Corners;
         const auto probe = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
-            const uint32_t probeIndex = iteration.Index / 5u;
+            const uint32_t probeIndex = iteration.Index / 4u;
             const uint32_t colour = probeIndex / 2u;
             const uint32_t comp = probeIndex % 2u;
 
-            switch (iteration.Index % 5u)
+            switch (iteration.Index % 4u)
             {
             case 0u:
                 pass.Shader("ContinuumSphere", "GalProbeSetCS");
@@ -247,20 +269,9 @@ namespace continuum::sphere::detail
                 pass.DispatchThreads(cells0, 1, 1);
                 break;
             case 1u:
-                EmitPtCellGrad(pass, cells0, GalProbeXKey);
+                EmitCornerForce(pass, corners0, GalProbeXKey);
                 break;
             case 2u:
-                if (usesCorners)
-                {
-                    EmitCornerForce(pass, corners0, GalProbeXKey);
-                }
-                else
-                {
-                    EmitPtEdgeTraction(pass, edges0, GalProbeXKey);
-                }
-
-                break;
-            case 3u:
                 pass.Shader("ContinuumSphere", "ApplyOpCS");
                 pass.BindByName(sc::ApplyOpCS::Bindings);
                 pass.Bind("OpXIn", GalProbeXKey);
@@ -278,15 +289,11 @@ namespace continuum::sphere::detail
 
         if (ctx.Cfg.GalAssemble == GalAssembleKind::Probe)
         {
-            ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
-        }
-        else if (usesCorners)
-        {
-            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
+            ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 4u, k_Trigger, k_Queue, probe);
         }
         else
         {
-            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleL0CS", sc::GalAssembleL0CS::Bindings, cells0);
+            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
         }
 
         for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
@@ -341,7 +348,7 @@ namespace continuum::sphere::detail
                               "GalPackHalfCS", sc::GalPackHalfCS::Bindings, smoothCells);
         }
 
-        // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)
+        // the coarsest matrix, inverted once; each V-cycle applies it (GalBottomCS)
         ctx.SetLevel(ctx.Cfg.LevelCount - 1);
         AddSphereDispatch(ctx.Seq, MgSetupInvertPassKey, "GalInvertCS", sc::GalInvertCS::Bindings, k_GalDirectThreads);
 

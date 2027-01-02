@@ -248,6 +248,18 @@ namespace loom
         return out;
     }
 
+    std::string FormatText(std::span<const Diagnostic> diagnostics)
+    {
+        std::string out;
+
+        for (const Diagnostic& diagnostic : diagnostics)
+        {
+            out += FormatText(diagnostic);
+        }
+
+        return out;
+    }
+
     std::string FormatJson(const Diagnostic& diagnostic)
     {
         foundation::content::JsonWriter writer{ foundation::content::JsonStyle::Compact };

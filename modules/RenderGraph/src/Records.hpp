@@ -310,6 +310,8 @@ namespace loom
         // A pass of an AddIterated family: the family's base key, and the pass's index in it. Empty and -1 otherwise.
         KeyRef Family;
         int32_t FamilyIndex{ -1 };
+        // The index of the SequenceBuilder::OpenParallel scope in the sequence, or -1
+        int32_t ParallelScope{ -1 };
     };
 
     // One AddIterated call. Freeze checks the count (LM109) and makes the family a trigger set.

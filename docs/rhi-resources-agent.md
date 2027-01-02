@@ -28,7 +28,7 @@ fact stops being true, delete it. The long version with every past round and its
   values from the code.
 - WebGPU: the port agent (see `docs/rhi-agent.md`) wrote the backend. Keep the shared API the same on both backends.
 
-## 3. Current state (2026-12-24)
+## 3. Current state (2027-01-01)
 
 - Memory priority, device fault reports and the 32-byte coroutine frames are committed.
 - Device addresses are committed (841a7487): every storage buffer has one, a multiple of 32, `GpuStage` turns them on, and
@@ -90,7 +90,7 @@ Order (each step waits for her go):
    - After the patch, `VectorPointerCS` costs 1.02 of a bound load at 64 KiB (it was 3.92).
 
    **Next, in order:**
-   1. The switch for GPU-assisted validation. The plan is section 4.1.
+   1. The switch for GPU-assisted validation: done, with two open items (section 4.1).
    2. The brief for the PlanetGen agents, after the author has reviewed Loom's work. Bring it to her first.
    3. Bindless. Bring her a design before any code: the rules of the slot table also decide how streaming works.
 
@@ -105,47 +105,31 @@ WebGPU: the pinned Dawn headers have no bindless feature and no buffer pointers.
 buffers there. `docs/rhi-resources-design.md` (2026-10-20) predates retirement, tickets and Loom: refresh it before you build
 steps 2 to 4 from it.
 
-### 4.1 Plan: the switch for GPU-assisted validation (2026-12-24, no code yet)
+### 4.1 GPU-assisted validation (done 2027-01-01, two open items)
 
-**Goal.** A run can ask the validation layer to check each access through a device address on the GPU. Off by default, because it changes
-the shaders and is slow. It must work before the first PlanetGen shader moves to addresses: today a read past the end of a buffer gives no
-message, and a bad address is a GPU fault.
+`VK_LAYER_GPUAV_ENABLE=1` turns it on, beside our own layer settings. No API was needed. The RhiSystem README has the use, and
+`GpuValidationTest` is the proof: a write past the end of a placed buffer, in an empty heap of our own, so it cannot fault.
+- The layer also takes the prefixes `VK_VALIDATION_` and `VK_KHRONOS_VALIDATION_`, and a `vk_layer_settings.txt` through
+  `VK_LAYER_SETTINGS_PATH`. Any other layer setting takes the same form. Loom's handbook still says that the variable is ignored: wrong.
+- `VK_LAYER_GPUAV_DEBUG_PRINT_INSTRUMENTATION_INFO=1` prints the number of checks per shader.
+- **Open: `LoomComputeTest` gets wrong words with it on, on every run,** bound and with addresses. `Total` after frame 0 matches
+  hash(hash(x ^ 3) ^ 2), and it must be hash(hash(x ^ 1) ^ 2): `HashA` read what `FirstB` writes, or `FirstA` got the seed of `FirstB`. Only
+  `gpuav_shader_instrumentation=0` clears it. The barrier plan looks right when read. `syncval_shader_accesses_heuristic` is clean
+  there, and it proves nothing on shader objects. Settle this before PlanetGen depends on the switch.
+- **Open: two tests hang with it on** (the RhiSystem README names them). Cause not known.
+- The switch changes nothing in `AddressBenchmark`: no layer message, same run time. Not done: the cost on a real workload.
 
-**Facts** (SDK 1.4.363, the layer's JSON file, and our code):
-- `gpuav_enable` is off by default. With it on, `gpuav_buffer_address_oob`, `gpuav_descriptor_checks` and the checks of indirect
-  buffers are on by default.
-- `gpuav_safe_mode` tries to prevent the crash, and is much slower. `gpuav_select_instrumented_shaders` limits the work to named shaders.
-- `gpuav_shared_memory_data_race` is on by default, and its own description warns of false positives.
-- `Instance::createInstance` passes exactly one layer setting, `validate_sync`, from `WithSynchronization` up.
-- Loom's handbook records that the layer ignores its environment variable once the app passes settings, and that the settings do
-  work on shader objects. I did not test either one.
+### 4.2 Map batches (done 2027-01-01)
 
-**Step 1: test the environment variable again** (`VK_LAYER_GPUAV_ENABLE=1`, or the name that the layer's documentation gives), with the
-fault of step 3. If it works beside our settings, write it in the RhiSystem README and `CLAUDE.md`, keep the test, and stop: no
-new API is needed, and every test program and app gets the switch at once.
-
-**Step 2, only if step 1 fails: a field, and not a new `ValidationLayers` level.** The levels are compared with `>=`, so a new level would
-turn it on for `CrashDiagnostic` too.
-- `InstanceStartInfo` and `DeviceConfig` get an enum: `Off`, `On`, `Safe`. The config key is `GpuAssisted` in the "Device" section. An
-  unknown value fails, as for `Validation`.
-- `createInstance` builds a list of settings in place of the one. `On` sets `gpuav_enable`, and turns `gpuav_shared_memory_data_race` off.
-  `Safe` adds `gpuav_safe_mode`. With validation `None`, the switch fails the start: it cannot do anything.
-- `validationLayerHasExtension` prints that synchronization validation stays off. Its text must also cover this switch.
-- WebGPU ignores the field. Test programs have no config file, so they need a flag, `--gpu-validation`, in the ones that use addresses.
-
-**Step 3: the proof, with no GPU fault.** Place one small buffer at offset 0 of a large heap of our own, and leave the rest of the heap
-empty. The pattern shader writes past the end of the buffer, so the bytes land in memory that we own, and in no other buffer.
-- Switch on: one validation message that names the bad address. Switch off: no message. A write inside the buffer: no message.
-- Do it with a pipeline and with a shader object (`rhi::ShaderProgram`), because the engine uses shader objects.
-- These tests expect a validation message, so they must catch it, and not print it to the log that our scripts search.
-- Tell the author before the first run: a mistake here can still fault the GPU.
-
-**Step 4: use it.** Run `LoomComputeTest` (its address scenario), `AddressBenchmark` and `ContentGpuTest` with the switch on. Triage each
-message, and record the known false positives in the RhiSystem README. Measure the cost of one run. The layer may use a descriptor set
-for itself, so check that a layout with 4 sets still works.
-
-**Done when:** the proof passes, the three programs are clean or explained, and the README says how to turn it on in one line.
-Files: `modules/RhiSystem`, and `Bootstrap` plus `BootstrapVulkan` for step 2. No Loom files. Ask before a build if the Loom agent works.
+`MapBuffers`, `UnmapBuffers`, `WaitAll`, and coherent memory for every mappable buffer. The author asked for it: agents mapped arrays of
+buffers one at a time. The README ("Maps and readbacks") has the rule: persistent maps for buffers that are used again, a batch for the rest.
+- **A mapped readback must be cached memory.** `PersistentlyMapped` with `GPUToCPU` asked for write-combined memory until 2027-01-01: a 64 MiB
+  read took 260 ms, and 3 ms from cached memory. `ToVmaAllocationFlags` now checks the domain first, with a test.
+- **Coherent costs nothing on desktop.** NVIDIA and AMD here expose no host-visible type that is not coherent. Native mobile is not
+  a target (the author, 2027-01-01): WebGPU covers it, so do not build a path for cached memory that is not coherent.
+- The desktop GPU is an RTX 5080 now (driver 621.47). Results in this file that name a 4080 are older.
+Callers in PlanetGen still use the old form: `SphereSurfaceReadback::Collect` (ten fields, each step), `ReadbackBytes` and
+`UploadHostFloats` in `SphereGpu.cpp`, `ClimateGpuContext.cpp`, `ErosionGpu.cpp`.
 
 ## 5. Invariants
 

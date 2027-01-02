@@ -453,7 +453,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // Active foreland troughs, convergent forearcs, and fault-damaged margins shed turbid clastics instead
         // of clear-water tropical carbonate platforms.
         const float clasticBias = max(
-            max(saturate((-flexKm - 0.35f) / 0.75f), (oceanY > 0.5f) ? 0.85f : 0.0f),
+            max(saturate((-flexKm - 0.35f) / 0.75f), (oceanY > 0.5f || IsForearc(oceanY)) ? 0.85f : 0.0f),
             saturate((dmgSelf - 0.35f) / 0.50f));
         // Basin fill lies on top, so it goes first and is not wear of the crust.
         const float wornStepKm = max(WearStepIn[cell] - BasinFillIn[cell], 0.0f);
@@ -461,10 +461,11 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float shelfGrowthKm = (isSubmergedShelf && laidKm <= 0.0f) ? (Uniforms.DtMy * k_ShelfKmPerMy) : 0.0f;
         const float warmShare = isWarmLat ? (1.0f - clasticBias) : 0.0f;
         // Squeezed crust thickens, stretched crust thins, and an arc adds to it. This is before the wear.
-        const float arcGrowth = (tSelf > k_OceanMarginKm && OceanStateIn[cell].y <= 0.5f)
+        const float arcGrowth = (tSelf > k_OceanMarginKm && !IsForearc(OceanStateIn[cell].y))
             ? ArcGrowthAt(cell, tSelf)
             : 0.0f;
-        const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth - (tSelf * divV));
+        const float scrapeGrowth = (tSelf > k_OceanMarginKm) ? ScrapeGrowthAt(cell, tSelf) : 0.0f;
+        const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth + scrapeGrowth - (tSelf * divV));
         const float upliftKept = exp(-Uniforms.DtMy / k_UpliftMemoryMy);
         const uint stampNow = TimeStamp(timeMidMy);
         const float strainRate = EdotIn[cell];
@@ -635,7 +636,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
         // Arcs replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
-        const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
+        const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && !IsForearc(OceanStateIn[cell].y))
             ? ArcStrengthAt(cell)
             : 0.0f;
         const float arcCapFactor = saturate((78.0f - tSelf) / 42.0f);

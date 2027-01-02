@@ -609,6 +609,31 @@ namespace dd::ui
         }
     }
 
+    CompactScope::CompactScope()
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        const UiSpacing& spacing = CurrentTheme().Spacing;
+        const ResolvedFont font = ResolveFont(TextRole::Log);
+        ImGui::PushFont(font.Font, font.Size);
+        // the smaller face makes the rows shorter; less padding than this and the fixed-height controls overlap
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{ Px(spacing.Space2), Px(5.0f) });
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{ Px(spacing.Space2), Px(spacing.Space1) });
+        pushed = true;
+    }
+
+    CompactScope::~CompactScope()
+    {
+        if (pushed)
+        {
+            ImGui::PopStyleVar(2);
+            ImGui::PopFont();
+        }
+    }
+
     float LabelColumnWidth(float row_width) noexcept
     {
         const UiSpacing& spacing = CurrentTheme().Spacing;

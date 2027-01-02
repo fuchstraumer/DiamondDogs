@@ -65,6 +65,21 @@ namespace dd::ui
         ChevronRight,
         Plus,
         Minus,
+        Select,
+        Move,
+        Rotate,
+        Scale,
+        Focus,
+        Undo,
+        Redo,
+        Save,
+        Box,
+        Prism,
+        Cylinder,
+        Sphere,
+        Level,
+        Frame,
+        Folder,
     };
 
     struct ButtonParams
@@ -78,6 +93,20 @@ namespace dd::ui
         // 0 uses ControlHeight; positive uses Px(Height)
         float Height{ 0.0f };
         std::string_view Tooltip{};
+    };
+
+    /** @brief A square-cornered card with a large icon over its label, for palettes and asset grids. The item that it
+     *  leaves behind can start a drag. */
+    struct TileParams
+    {
+        const char* Id{ nullptr };
+        std::string_view Label{};
+        IconKind Icon{ IconKind::None };
+        // the side lengths at a DPI scale of 1
+        float Width{ 72.0f };
+        float Height{ 64.0f };
+        std::string_view Tooltip{};
+        bool Selected{ false };
     };
 
     struct IntFieldParams
@@ -115,6 +144,12 @@ namespace dd::ui
     };
 
     [[nodiscard]] bool DrawButton(const ButtonParams& params);
+
+    [[nodiscard]] bool DrawTile(const TileParams& params);
+
+    /** @brief Draws an icon on the current window, centred at a screen position, with no item of its own. size is at a
+     *  DPI scale of 1 */
+    void DrawIconAt(IconKind icon, float center_x, float center_y, float size, uint32_t color);
 
     [[nodiscard]] bool DrawLitDrag(const LitDragParams& params,
                                    double* value);

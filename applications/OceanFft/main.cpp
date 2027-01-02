@@ -4,7 +4,10 @@
 #include "ArcballController.hpp"
 #include "ArcballInputAdapter.hpp"
 #include "AudioPanel.hpp"
+#include "AudioSystem.hpp"
+#include "ImageDataFormats.hpp"
 #include "InputFrame.hpp"
+#include "OutputLog.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -28,7 +31,6 @@
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "OceanAmbiance.hpp"
@@ -63,13 +65,14 @@
 #include "UiTickPolicy.hpp"
 #include "WindowedBoot.hpp"
 #include "math/MathStorage.hpp"
+#include "math/ShaderHostTypes.hpp"
 #include "timing/FramePacer.hpp"
 #include "utility/Delegate.hpp"
 #include "cli/CommandLine.hpp"
 #include <imgui.h>
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
-#include <charconv>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -84,7 +87,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -224,21 +226,6 @@ namespace
         foundation::cli::NamedValue<UiBackend>{ "loom", UiBackend::Loom },
     };
 
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& command_line)
-    {
-        if (result.Flag.empty())
-        {
-            std::cerr << std::format("OceanFft: {} ({})\n\n", result.Detail, foundation::cli::ToString(result.Code));
-        }
-        else
-        {
-            std::cerr << std::format("OceanFft: {}: {} ({})\n\n", result.Flag, result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-
-        std::cerr << command_line.Usage();
-    }
-
     // The dock layout lives in the user's config folder, not beside the executable. Empty keeps no file
     [[nodiscard]] std::filesystem::path UiLayoutFile()
     {
@@ -295,7 +282,7 @@ namespace
 
             if (!claimed.Succeeded())
             {
-                PrintCliError(claimed, commandLine);
+                std::cerr << foundation::cli::FormatError("OceanFft", claimed) << "\n\n" << commandLine.Usage();
                 return std::unexpected{ 2 };
             }
         }
@@ -310,7 +297,7 @@ namespace
 
         if (!finished.Succeeded())
         {
-            PrintCliError(finished, commandLine);
+            std::cerr << foundation::cli::FormatError("OceanFft", finished) << "\n\n" << commandLine.Usage();
             return std::unexpected{ 2 };
         }
 
@@ -411,6 +398,12 @@ namespace
             hideUi = hidden;
         }
 
+        // True once the UI image for this frame matches hideUi; an in-flight imgui_loom draw can defer the update by a frame
+        [[nodiscard]] bool ReadyForCapture() const noexcept
+        {
+            return backend == UiBackend::Official || (hiddenDrawn == hideUi && !retry);
+        }
+
         [[nodiscard]] ocean_loom::PanelChanges ConsumeChanges() noexcept
         {
             const ocean_loom::PanelChanges consumed = changes;
@@ -479,10 +472,14 @@ namespace
             {
                 const bool changed = runImGui();
                 animating = changed || imgui->IsInteracting();
-                hiddenDrawn = hideUi;
                 // a set that grew drops this draw: the next frame ticks again
                 retry = !renderer->Update(graph, imgui->EndFrame());
                 dropped += retry ? 1 : 0;
+
+                if (!retry)
+                {
+                    hiddenDrawn = hideUi;
+                }
             }
 
             policy.MarkFrame(reason, now);
@@ -522,16 +519,6 @@ namespace
         bool animating{ false };
         bool retry{ false };
     };
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
-        }
-    }
 
     // The pass that writes the UI image: imgui_loom's draw (OnTrigger), or a Record pass for the official backend
     void RegisterUi(loom::GraphBuilder& graph, UiPass& ui, UiBackend backend)
@@ -578,19 +565,6 @@ namespace
         terms.SkyShCoeffs[0] = math::Float4{ 0.45f, 0.72f, 1.15f, 0.0f };
         terms.SkyShCoeffs[1] = math::Float4{ 0.12f, 0.18f, 0.28f, 0.0f };
         return terms;
-    }
-
-    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
     }
 
     // Binds the swapchain's present wait to the pacer. A wait with nothing to wait for (an id not presented yet, or
@@ -815,7 +789,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "Compile failed\n";
-            PrintDiagnostics(arguments.Sink);
+            std::cerr << loom::FormatText(arguments.Sink.Diagnostics());
             return nullptr;
         }
 
@@ -1145,7 +1119,8 @@ namespace
             graph.Enable(ocean::OceanTemporalGraph::ExposureReducePassKey(), exposure.Auto);
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
             graph.Enable(ocean_loom::ManualExposurePassKey(), true);
-            graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(), tools.HasQueuedCapture());
+            graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(),
+                         tools.HasQueuedCapture() && ui.ReadyForCapture());
 
             const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ clampedDelta });
             ui.EndTick(graph);
@@ -1256,7 +1231,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingForSwapchain(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget displayTarget =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities,
@@ -1358,7 +1333,7 @@ namespace
 
         if (sink.ErrorCount() != 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 

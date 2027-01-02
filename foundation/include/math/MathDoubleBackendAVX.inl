@@ -879,12 +879,12 @@ inline DoubleVector Lerp(DoubleVector from, DoubleVector to, DoubleVector t) noe
     const DoubleVector zero = DoubleVector::Zero();
     const DoubleVector one = DoubleVector::Replicate(1.0);
 
-    // clang fuses these sums inside std::lerp, and cl does not
-#if defined(__clang__)
     const DoubleVector along = t.MultiplyAdd(to - from, from);
+
+    // std::lerp calls std::fma for the first sum. clang fuses the second one, and cl does not.
+#if defined(__clang__)
     const DoubleVector mixed = t.MultiplyAdd(to, (one - t) * from);
 #else
-    const DoubleVector along = from + (t * (to - from));
     const DoubleVector mixed = (t * to) + ((one - t) * from);
 #endif
 

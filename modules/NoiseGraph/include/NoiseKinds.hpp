@@ -215,6 +215,8 @@ namespace foundation::reflect
     struct Describe<noise::Basis>
     {
         static constexpr std::string_view Name = "noise.Basis";
+        // Invalid is intentionally omitted from authored choices
+        static constexpr size_t UndescribedCases = 1;
         static constexpr std::array Cases
         {
             EnumCase<noise::Basis>{ "Perlin", noise::Basis::Perlin },
@@ -227,6 +229,8 @@ namespace foundation::reflect
     struct Describe<noise::CellularMetric>
     {
         static constexpr std::string_view Name = "noise.CellularMetric";
+        // Invalid is intentionally omitted from authored choices
+        static constexpr size_t UndescribedCases = 1;
         static constexpr std::array Cases
         {
             EnumCase<noise::CellularMetric>{ "Euclidean", noise::CellularMetric::Euclidean },
@@ -241,6 +245,8 @@ namespace foundation::reflect
     struct Describe<noise::CellularOutput>
     {
         static constexpr std::string_view Name = "noise.CellularOutput";
+        // Invalid is intentionally omitted from authored choices
+        static constexpr size_t UndescribedCases = 1;
         static constexpr std::array Cases
         {
             EnumCase<noise::CellularOutput>{ "F1", noise::CellularOutput::F1 },

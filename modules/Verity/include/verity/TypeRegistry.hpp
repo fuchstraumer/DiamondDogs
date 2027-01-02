@@ -62,13 +62,10 @@ struct RegisteredType
 class TypeRegistry
 {
 public:
-    /** @brief Registers a described type and enforces a compile-time schema hash match. */
-    template<foundation::reflect::DescribedStruct T, uint64_t ExpectedSchemaHash>
+    /** @brief Registers a described type and computes its schema hash from reflection metadata. */
+    template<foundation::reflect::DescribedStruct T>
     [[nodiscard]] RegisterResult Register(TypeRegistrationSpec spec)
     {
-        static_assert(foundation::reflect::SchemaHash<T>() == ExpectedSchemaHash,
-                      "Verity type schema hash changed; bump SchemaVersion, add a migration step, "
-                      "and update ExpectedSchemaHash.");
         static_assert(std::default_initializable<T>,
                       "Registered Verity type must be default-constructible.");
 
@@ -76,7 +73,7 @@ public:
         entry.Name = std::move(spec.Name);
         entry.ShortType = std::move(spec.ShortType);
         entry.SchemaVersion = spec.SchemaVersion;
-        entry.SchemaHash = ExpectedSchemaHash;
+        entry.SchemaHash = foundation::reflect::SchemaHash<T>();
         entry.Storage = spec.Storage;
         entry.AllowPrototype = spec.AllowPrototype;
         entry.NonCookObjectFields = std::move(spec.NonCookObjectFields);

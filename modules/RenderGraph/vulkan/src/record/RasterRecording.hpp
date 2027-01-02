@@ -27,6 +27,9 @@ namespace loom
         PFN_vkCmdSetColorBlendEquationEXT SetColorBlendEquation{ nullptr };
         PFN_vkCmdSetColorWriteMaskEXT SetColorWriteMask{ nullptr };
         PFN_vkCmdSetLogicOpEnableEXT SetLogicOpEnable{ nullptr };
+        // null when the device has no line rasterization state to set
+        PFN_vkCmdSetLineRasterizationModeEXT SetLineRasterizationMode{ nullptr };
+        PFN_vkCmdSetLineStippleEnableEXT SetLineStippleEnable{ nullptr };
     };
 
     // False when the device lacks one of them

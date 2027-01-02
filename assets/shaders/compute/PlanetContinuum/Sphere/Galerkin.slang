@@ -7,7 +7,7 @@ __include Sphere.Multigrid;
 // 10. Galerkin coarse operators (Opus, 2026-12-07)
 // =============================================================================
 // Level 0 stays matrix-free; its 2x2 blocks are built once per step for the smoother's diagonal and for R A P, by
-// GalAssembleL0CS (the default) or by probes (GalProbeSetCS, the operator, GalProbeScatterCS). Coarse levels use the
+// GalAssembleCornersCS (the default) or by probes (GalProbeSetCS, the operator, GalProbeScatterCS). Coarse levels use the
 // assembled blocks. The design and its tests are in applications/PlanetGen/continuum/README.md.
 
 internal float4 BlockMul(float4 a, float4 b)
@@ -113,188 +113,6 @@ void GalProbeScatterCS(uint3 tid : SV_DispatchThreadID, uniform uint colour, uni
     }
 }
 
-// One edge's stress map, M v = n (alpha n.v + gamma t.v) + t (beta t.v + delta n.v), with n and t in the row cell's
-// frame (rowN, rowT) for the output side
-struct GalEdgeMap
-{
-    float3 n;
-    float3 t;
-    float2 rowN;
-    float2 rowT;
-    float alpha;
-    float beta;
-    float gamma;
-    float delta;
-};
-
-internal float2 GalEdgeMapApply(GalEdgeMap m, float nv, float tv)
-{
-    return m.rowN * (m.alpha * nv + m.gamma * tv) + m.rowT * (m.beta * tv + m.delta * nv);
-}
-
-// Adds scale * B_row^T M (P B_col) to block (row, col). nIn and tIn are n and t after the input projection P (the
-// identity for the chord term, the gradient cell's tangent projection for the gradient term). An ocean column stays
-// zero, as a probe vector is zero there.
-internal void GalAddColumn(uint begin, uint end, uint col, GalEdgeMap m, float3 nIn, float3 tIn, float scale)
-{
-    if (!LandSelf(CellLandIn[col]))
-    {
-        return;
-    }
-
-    float3 b1;
-    float3 b2;
-    BuildTangentBasis(CellPosIn[col].xyz, b1, b2);
-    const float2 c0 = scale * GalEdgeMapApply(m, dot(nIn, b1), dot(tIn, b1));
-    const float2 c1 = scale * GalEdgeMapApply(m, dot(nIn, b2), dot(tIn, b2));
-
-    for (uint s = begin; s < end; ++s)
-    {
-        if (GalColsIn[s] == col)
-        {
-            GalBlocksRW[s] += float4(c0.x, c1.x, c0.y, c1.y);
-            return;
-        }
-    }
-}
-
-// Adds the terms of scale * M EvalCellGradAlong(c, t): the cell gradient of land cell c, along t, is
-// P_c sum_k h_k (x_nb - x_c) with h_k = 0.5 invArea_c len_k (n_out_k . P_c t) (PtCellGradCS)
-internal void GalAddGradTerms(uint begin, uint end, uint c, GalEdgeMap m, float scale)
-{
-    const float4 cellPos = CellPosIn[c];
-    float3 b1;
-    float3 b2;
-    BuildTangentBasis(cellPos.xyz, b1, b2);
-    const float3 tc = b1 * dot(m.t, b1) + b2 * dot(m.t, b2);
-    const float3 nc = b1 * dot(m.n, b1) + b2 * dot(m.n, b2);
-    const uint4 packedEdges = CellEdgesIn[c];
-    const uint4 nbrs = CellNbrsIn[c];
-    const uint land = CellLandIn[c];
-    float hSum = 0.0f;
-
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        if (!LandNbr(land, k))
-        {
-            continue;
-        }
-
-        const uint packed = packedEdges[k];
-        const uint eIdx = UnpackEdgeIdx(packed);
-        const uint nb = nbrs[k];
-        const float4 nLen = EdgeNormalLenIn[eIdx];
-        const float h = 0.5f * cellPos.w * nLen.w * dot(nLen.xyz * UnpackEdgeSign(packed), tc);
-        GalAddColumn(begin, end, nb, m, nc, tc, scale * h);
-        hSum += h;
-    }
-
-    GalAddColumn(begin, end, c, m, nc, tc, -scale * hSum);
-}
-
-// The level 0 blocks assembled directly, one thread per row: the same operator as PtCellGradCS, PtEdgeTractionCS and
-// ApplyOpCS, differentiated by hand (applications/PlanetGen/continuum/README.md, "Velocity Solver"). It
-// replaces the probes.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void GalAssembleL0CS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    // No pass reads the row of an ocean cell, so the set-up leaves old numbers there.
-    if (coeff.x <= 0.0f)
-    {
-        return;
-    }
-
-    const uint begin = GalRowStartIn[idx];
-    const uint end = GalRowStartIn[idx + 1u];
-
-    for (uint s = begin; s < end; ++s)
-    {
-        GalBlocksRW[s] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-
-    for (uint s = begin; s < end; ++s)
-    {
-        if (GalColsIn[s] == idx)
-        {
-            GalBlocksRW[s] += float4(coeff.y, 0.0f, 0.0f, coeff.y);
-        }
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    float3 rowB1;
-    float3 rowB2;
-    BuildTangentBasis(cellPos.xyz, rowB1, rowB2);
-    const uint4 packedEdges = CellEdgesIn[idx];
-
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        const uint packed = packedEdges[k];
-        const uint eIdx = UnpackEdgeIdx(packed);
-        const uint2 cells = EdgeCellsIn[eIdx];
-        const float4 coeffA = CellCoeffIn[cells.x];
-        const float4 coeffB = CellCoeffIn[cells.y];
-
-        if (coeffA.x <= 0.0f || coeffB.x <= 0.0f)
-        {
-            continue;
-        }
-
-        // The edge geometry of PtEdgeTractionCS
-        const float cEdge = HarmonicEdgeCoeff(coeffA.z, coeffB.z);
-        const float4 nLen = EdgeNormalLenIn[eIdx];
-        const float4 midDist = EdgeMidDistIn[eIdx];
-        const float3 nVec = nLen.xyz;
-        const float3 mVec = midDist.xyz;
-        const float3 tVec = cross(mVec, nVec);
-        const float3 rA = CellPosIn[cells.x].xyz;
-        const float3 rB = CellPosIn[cells.y].xyz;
-        const float3 chordTang = ProjectTangent(rB - rA, mVec);
-        const float3 eAB = chordTang / max(length(chordTang), k_SmallEps);
-        const float cN = max(dot(eAB, nVec), 0.5f);
-        const float cT = dot(eAB, tVec);
-        const float lc = nLen.w * cEdge;
-
-        // Row term: -invArea * sgn * traction
-        const float scale = -cellPos.w * UnpackEdgeSign(packed);
-
-        GalEdgeMap m;
-        m.n = nVec;
-        m.t = tVec;
-        m.rowN = float2(dot(nVec, rowB1), dot(nVec, rowB2));
-        m.rowT = float2(dot(tVec, rowB1), dot(tVec, rowB2));
-
-        // Chord term: traction = lc ((4 / cN) n n^T + (1 / cN) t t^T) (x_B - x_A) / dist
-        m.alpha = 4.0f * lc / cN;
-        m.beta = lc / cN;
-        m.gamma = 0.0f;
-        m.delta = 0.0f;
-        const float chordScale = scale / max(midDist.w, k_SmallEps);
-        GalAddColumn(begin, end, cells.y, m, nVec, tVec, chordScale);
-        GalAddColumn(begin, end, cells.x, m, nVec, tVec, -chordScale);
-
-        // Tangential term: traction = lc (-(4 cT / cN) n n^T + 2 n t^T - (cT / cN) t t^T + t n^T) dV/dt, with
-        // dV/dt = 0.5 (grad_A t + grad_B t)
-        m.alpha = -4.0f * lc * cT / cN;
-        m.beta = -lc * cT / cN;
-        m.gamma = 2.0f * lc;
-        m.delta = lc;
-        GalAddGradTerms(begin, end, cells.x, m, 0.5f * scale);
-        GalAddGradTerms(begin, end, cells.y, m, 0.5f * scale);
-    }
-}
-
 // R A P factors, bound on the fine level: W[a, q] = (B_a^T B_c) P[a, c] for the q-th prolongation target c of fine cell
 // a, zero when a or c is not land. The restriction factor (B_c^T B_a) P[a, c] is its transpose.
 [shader("compute")]
@@ -310,14 +128,17 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
 
     const float3 ra = CellPosIn[idx].xyz;
     const uint4 src = ProlongIdxIn[idx];
+    uint4 turns = uint4(0u, 0u, 0u, 0u);
 
     [unroll]
     for (uint q = 0u; q < 4u; ++q)
     {
         const uint col = src[q];
-        const float w = (CoarseCellCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
-        GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
+        const float w = HasLandBit(CoarseLandBitsIn[col >> 5u], col) ? ProlongWeight(idx, q) : 0.0f;
+        turns[q] = (w > 0.0f) ? PackTurn(FrameChange(ra, CoarseCellPosIn[col].xyz) * w) : 0u;
     }
+
+    GalFrameWOut[idx] = turns;
 }
 
 // One block of A P per thread, bound on the fine level: (A P)[a, J] = sum over the blocks (a, b) of row a and the
@@ -335,7 +156,7 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
 
     const uint a = ApRowOfIn[s];
 
-    if (CellCoeffIn[a].x <= 0.0f)
+    if (!IsLand(a))
     {
         return;
     }
@@ -355,7 +176,7 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
         {
             if (src[q] == col)
             {
-                acc += BlockMul(GalBlocksIn[fs], GalFrameWIn[b * 4u + q]);
+                acc += BlockMul(GalBlocksIn[fs], UnpackTurn(GalFrameWIn[b][q]));
             }
         }
     }
@@ -381,21 +202,23 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
     const uint col = GalColsIn[s];
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    if (CellCoeffIn[row].x > 0.0f)
+    if (IsLand(row))
     {
         const uint rBegin = RestrictStartIn[row];
         const uint rEnd = RestrictStartIn[row + 1u];
 
         for (uint e = rBegin; e < rEnd; ++e)
         {
-            const uint2 entry = RestrictListIn[e];
-            const uint a = entry.x;
-            const float4 left = BlockTranspose(FineGalFrameWIn[a * 4u + entry.y]);
+            const uint entry = RestrictListIn[e];
+            const uint a = entry / 4u;
+            const uint turn = FineGalFrameWIn[a][entry & 3u];
 
-            if (all(left == float4(0.0f, 0.0f, 0.0f, 0.0f)))
+            if (turn == 0u)
             {
                 continue;
             }
+
+            const float4 left = BlockTranspose(UnpackTurn(turn));
 
             // The columns of a row of A P ascend; stop at the first one past col
             const uint aBegin = FineApRowStartIn[a];
@@ -440,7 +263,7 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         GalSmoothInvOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
@@ -453,7 +276,7 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
     for (uint s = begin + 1u; s < end; ++s)
     {
         const float4 m = GalBlocksIn[s];
-        const float land = (CellCoeffIn[GalColsIn[s]].x > 0.0f) ? 1.0f : 0.0f;
+        const float land = IsLand(GalColsIn[s]) ? 1.0f : 0.0f;
         rowAbs += land * float2(abs(m.x) + abs(m.y), abs(m.z) + abs(m.w));
     }
 
@@ -502,18 +325,11 @@ void GalResidualCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x / k_GalRowLanes;
     const uint lane = tid.x % k_GalRowLanes;
-    const bool valid = idx < Uniforms.CellCount;
-    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const bool land = idx < Uniforms.CellCount && IsLand(idx);
     const float2 ax = GalRowProduct(idx, lane, land);
 
-    if (!valid || lane != 0u)
+    if (!land || lane != 0u)
     {
-        return;
-    }
-
-    if (!land)
-    {
-        MgROut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -527,18 +343,11 @@ void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
 {
     const uint idx = tid.x / k_GalRowLanes;
     const uint lane = tid.x % k_GalRowLanes;
-    const bool valid = idx < Uniforms.CellCount;
-    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const bool land = idx < Uniforms.CellCount && IsLand(idx);
     const float2 ax = GalRowProduct(idx, lane, land);
 
-    if (!valid || lane != 0u)
+    if (!land || lane != 0u)
     {
-        return;
-    }
-
-    if (!land)
-    {
-        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -558,9 +367,8 @@ void GalFirstSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
-        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -580,7 +388,7 @@ void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         return;
     }
@@ -620,7 +428,7 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
     {
         const uint r0 = 2u * cell;
 
-        if (CellCoeffIn[cell].x <= 0.0f)
+        if (!IsLand(cell))
         {
             SolverDirectSet96(r0, r0, 1.0f);
             SolverDirectSet96(r0 + 1u, r0 + 1u, 1.0f);
@@ -650,7 +458,7 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
 
     if (lane < k_SolverDirectCells)
     {
-        const float2 b = (CellCoeffIn[lane].x > 0.0f) ? MgBIn[lane] : float2(0.0f, 0.0f);
+        const float2 b = IsLand(lane) ? MgBIn[lane] : float2(0.0f, 0.0f);
         SolverDirectSetRhs96(2u * lane, b.x);
         SolverDirectSetRhs96(2u * lane + 1u, b.y);
     }
@@ -661,6 +469,6 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
     {
         const float2 x = float2(SolverDirectApplyRow96(GalInverseIn, 2u * lane),
                                 SolverDirectApplyRow96(GalInverseIn, 2u * lane + 1u));
-        MgX[lane] = (CellCoeffIn[lane].x > 0.0f) ? x : float2(0.0f, 0.0f);
+        MgX[lane] = IsLand(lane) ? x : float2(0.0f, 0.0f);
     }
 }

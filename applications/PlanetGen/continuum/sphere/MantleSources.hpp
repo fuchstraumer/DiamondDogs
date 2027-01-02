@@ -32,6 +32,8 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
                                                           double planet_radius_km);
 // Returns the largest drive speed over the run. Reads the packed source records of the scene.
 [[nodiscard]] double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
+// Returns the smoothstepped activity envelope of a mantle source in [0, 1] at time_my.
+[[nodiscard]] double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept;
 
 }
 

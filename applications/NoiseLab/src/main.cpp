@@ -16,7 +16,6 @@
 #include "LabGraph.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "NoiseKinds.hpp"
 #include "PassBuilders.hpp"
@@ -68,9 +67,7 @@ namespace
     };
 
     [[nodiscard]] std::optional<noise_lab::LabOptions> ParseOptions(int argc, char* argv[]);
-    [[nodiscard]] color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept;
     [[nodiscard]] std::vector<bootstrap::Need> AppNeeds();
-    void PrintDiagnostics(const loom::CollectingSink& sink);
 
     std::unique_ptr<loom::Graph> BuildGraph(noise_lab::LabBoot& boot, const loom::CompileInputs& inputs,
                                             loom::SwapchainFrameTarget& target, noise_lab::ScreenCapture& screen_capture,
@@ -92,7 +89,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "NoiseLab: Compile failed\n";
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
 
             return nullptr;
         }
@@ -142,7 +139,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingOf(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget display = color::ResolveDisplayTarget(
             platform.GetActiveDisplayInfo().ColorCapabilities, surface,
@@ -218,7 +215,7 @@ namespace
 
         if (sink.ErrorCount() > 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             succeeded = false;
         }
 
@@ -326,19 +323,6 @@ namespace
         return options;
     }
 
-    color::DisplayEncoding EncodingOf(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
-    }
-
     std::vector<bootstrap::Need> AppNeeds()
     {
         std::vector<bootstrap::Need> needs;
@@ -352,16 +336,6 @@ namespace
         });
 
         return needs;
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}', binding '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name, diagnostic.Binding);
-        }
     }
 }
 

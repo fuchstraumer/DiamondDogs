@@ -57,8 +57,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - **GPU timing A/B:** interleave the variants, wait for an idle GPU, compare the fastest runs, and check that the dispatch
   counts and the results are equal. Loom's timers are off in Release (`RHI_GPU_TIMERS_ENABLED`). Two GPU traces of one app can
   hold different passes: align them by shader sequence before you compare totals.
-- **GPU-AV on shader objects** works only through `VK_EXT_layer_settings` (`gpuav_enable` beside `validate_sync` in
-  `Instance.cpp`); the env var is ignored once the app chains layer settings.
+- **GPU-assisted validation:** `VK_LAYER_GPUAV_ENABLE=1` (RhiSystem README). It is slow.
 - **Web tests:** `cmake --build build/emscripten --config Debug --target WebGpuLoomComputeTest WebGpuLoomImageTest
   WebGpuLoomDrawTest loom_tests` (`EMSDK` is set; no vcvars). Serve `build/emscripten/tests/integration_tests` with `python -m http.server` on 127.0.0.1, open
   `<Test>/Debug/<Test>.html` in the built-in browser, read `window.__ddTestPassed`, then the console. An exception in the
@@ -70,10 +69,25 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
-## 4. State (2026-12-28)
+## 4. State (2027-01-01, night)
 
-Nothing is in flight. All of my work is committed, the last of it `037df3b8` (`Graph::CancelTrigger`) and `24aa848d` (`OceanFftTest`, its
-benchmark and the pre-Loom `OceanSimulation` class deleted). The branch on this machine is `workstream0`.
+Nothing is in flight. All of my work is committed on `workstream0`: `dfbff573` (`OpenParallel`, LM127) and `4b06c84c` (a full barrier when pass
+timestamps are on). This machine has an RTX 5080 now; older notes say 4080.
+
+**Handed to PlanetGen:** it puts the end of `MgSetupGroup` in an `OpenParallel` scope, `GalInvertCS` first. In my trial: 905 -> about 800 us, same bits.
+
+**The NVIDIA timestamp fault** (RTX 5080, driver 621.47; the same symptom on the older card in December 2026): the END timestamp of a pass, just before a
+barrier, can stop the barrier from holding back the next dispatch. Our code follows the spec and validation is clean.
+- The fix is in `RecordBatch` (`TimesPasses`): all commands, MEMORY_WRITE to MEMORY_READ | MEMORY_WRITE. All-commands stages alone do not help, and a
+  top-of-pipe end stamp also hides the fault. A Record callback with its own timers has no such fix. Release has no timers.
+- **Do not undo it or narrow it.** To see the fault without it: run four copies of `LoomComputeTest` at once (about 1 run in 7 fails).
+- It costs about 1 ms of 18 ms per step in the sphere, so compare speeds in Release or Nsight.
+- **With timers on, a barrier with too narrow a scope is hidden.** Test scopes with `PassTimestamps::Off` and in `loom_tests`.
+- It was probably also why the `ADDRESSES` cases failed under GPU-assisted validation: with the fix, 6 of 6 runs are clean.
+- She told NVIDIA in public, and may have a contact in devtech. A small standalone repro does not exist: offered, "not now".
+
+**The web build is broken, not by us:** `foundation/src/system/OsRandomEmscripten.cpp` (`b3125d13`) calls `arc4random_buf`, which Emscripten does not have.
+Step 4.1 needs it fixed first: tell her, or fix it with her yes. Because of it, `OpenParallel` has not run on WebGPU.
 
 ### 4.1 Next: the ocean on her phone
 
@@ -138,7 +152,7 @@ too), Record passes, pass times, canvas and offscreen targets. The README covers
 - A pass with params in both stages is LM302 on WGSL. A blend over a target that the same pass clears is LM503 (open, for her).
 - Not tested: a depth image that Loom binds (needs `texture_depth_2d`), a Record pass that reads a history ring or loads a frame target,
   vertex buffers.
-- Two browsers, both on the RTX 4080. The app's browser is the baseline: `timestamp-query`, no multi-draw. Her Chrome
+- Two browsers on this machine. The app's browser is the baseline: `timestamp-query`, no multi-draw. Her Chrome
   (`enable-unsafe-webgpu`, through Claude in Chrome) also has the experimental multi-draw. A timer test needs a real dependency between its passes.
 
 **Device addresses, traps:**
@@ -147,12 +161,29 @@ too), Record passes, pass times, canvas and offscreen targets. The README covers
 - Cost: 0.1 to 0.6 us per dispatch. On 287,185 small dispatches 5.4 %, and 2.5 % with shared slices. No gain from shared descriptor sets, dynamic
   offsets or hot fields first. Push constants not tried (needs Lodestone).
 
-**The content compiler:** its requests are committed. `GpuBatch` does not call `CancelTrigger` yet: its agent has its own wait, on the laptop. Still open:
+**The content compiler:** its requests are committed, and it uses `CancelTrigger` (`cf28d1e7`). Still open:
 - `SphereGpu.cpp` submits to the general queue itself, so PlanetGen cannot use a `SoleQueue` yet.
 - `GpuBatch` makes one graph per shape, so it can pass the four-timeline limit.
 - Not tested: a supplied row that each lane first uses in a different frame.
 
 ### 4.3 Later, only when she asks
+
+**A smarter barrier planner. She is certain that we want it in one or two months (said 2027-01-01), when more draw and compute code comes together.
+Not yet: wait for her word, and bring it up when a graph has many passes that could overlap.**
+- **The idea:** `RecordBatch` merges the buffer barriers of a batch into one global barrier, but `PlanBarriers` tracks each resource alone. So a pass that rewrites
+  a buffer of the last Tick gets a barrier, though an earlier one in this Tick already covers that old use. Drop a batch when every conflicting access
+  is older than the last barrier that covers its scope.
+- **The prototype:** `docs/loom-smarter-barriers-prototype.patch` (not tracked by git, made against `4b06c84c`, `PlanBarriers.cpp` only). It is measuring code,
+  not code to ship: switches from environment variables (`LOOM_EXP_GLOBAL=1` turns it on), static state, and it claims coverage only for compute
+  storage accesses. It does not handle async lanes, and it keeps every batch with a layout change or an alias takeover.
+- **Measured in the sphere, order 8:** 17,123 -> 15,828 barriers (MgSetup 66 -> 30 per Tick, V-cycle 50 -> 50), 17.9 -> 17.6 ms per step, same bits. To skip
+  only the repeated reads (PlanetGen's "part B") removes 33 and gains nothing.
+- **Keep each barrier as narrow as it is now.** `DrawIndirect` with `IndirectCommandRead` added to every barrier cost 1.4 ms per step, about 2 us each.
+  `UniformRead` is free.
+- **A limit:** every barrier waits for all earlier compute, so a long pass still cannot run beside a chain of dependent passes. That needs split barriers.
+- **Also tried:** edges from the hazards of a sequence, in place of its chain: 489 -> 399 levels, same results, but `GalInvertCS` still ran alone at the end.
+  It is a complement to `OpenParallel`, not a replacement.
+
 
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313, her decision to refuse for now.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Bind accepts handles as stored values; Realize refuses them.
@@ -179,11 +210,9 @@ Settled designs are in the README. These are the rules that a change can break b
   so do their readers. Whole-image views share their parent's row, so two passes writing two planes need anchors.
 - **`Previous` reads get no edge and no hazard check:** history copies are separate memory (rings). Never alias a
   history copy. `BindFrameStart` is the explicit "read before this frame's writers" form (LM506).
-- **Persistence:** contents persist when any writer's run policy is not `EveryFrame` (LM503 uses this).
-  CLOSED (her decision, 2026-12-07): KEEP `ResourceLifetime`, required and explicit; Q3i's "retire the field" is
-  SUPERSEDED. Reason: an EveryFrame read-modify-write state buffer (most PlanetGen `Persistent` buffers) fits none of
-  Q3i's sources. Inference may ADD persistence (history, import, `CpuAccess`, non-EveryFrame writer) but never removes
-  it; only `Frame` resources alias.
+- **Persistence:** contents persist when any writer's run policy is not `EveryFrame` (LM503 uses this). `ResourceLifetime` stays, required and
+  explicit (her decision): an EveryFrame read-modify-write buffer, as in PlanetGen, fits no inference. Inference may add persistence, never remove
+  it, and only `Frame` resources alias.
 - **Skips:** strict whole frames by default; `PipelinePending`/`NotCreated` propagate (Q3g). No "render as pipelines
   arrive" mode (persistent state drifts). Startup gates on `Ready()`.
 - **Paths:** chosen once per device, before Freeze. Inputs are path-local; outputs (`Produces`) are the contract.
@@ -196,48 +225,31 @@ Settled designs are in the README. These are the rules that a change can break b
   the `FrozenGraph` mutably).
 - **WebGPU:** Loom ends its shared compute pass around a Record callback. No native Dawn build. The baked render pipelines are private to the
   backend. **Never raise a Vulkan `VkPipeline` path, or one pipeline shape for both: she calls it the third rail.**
-- **WGSL params stay a uniform buffer:** Slang cannot put WGSL entry-point params in immediates (Lodestone's reply,
-  2026-11-26). HER DECISION (2026-12-07): A2. File the drafted Slang issue
-  (`Lodestone/docs/slang-issue-wgsl-entry-point-immediates.md`), write the patch ourselves as an upstream PR, and carry
-  it in Lodestone's Slang submodule until it merges (Lodestone's work; she knows Slang devs at Khronos). WebGPU keeps
-  the uniform buffer until then.
+- **WGSL params stay a uniform buffer** until Slang can put entry-point params in immediates. Her decision: we write the Slang patch as an upstream PR, and
+  Lodestone carries it (`Lodestone/docs/slang-issue-wgsl-entry-point-immediates.md`). That is Lodestone's work.
 
 ## 6. Open items
 
-**PARKED, HER ERGONOMICS (2026-12-04, from writing CdlodLoom herself; not soon, no token budget):** the builder surface
-grates on her, and she says she let her own ergonomics and opinions slide while agents scaled usage up. Record it and
-weigh it in every future Loom API choice. (1) Lambda builders: she now wants scoped RAII objects (`loom::DispatchPass
-pass = sequence.Dispatch(...)`, commit at scope end; `for (Iteration it : sequence.Iterate(...))`; an opened
-sequence). The redundancy she named: a `SequenceKey`, then a named lambda, then `AddSequence(key, lambda)`. Q10's only
-recorded reason is "no destructor commit"; Q8 (builders never fail) removes the classic objection, and a count of open
-passes closes the interleave risk. She has been burned by lambda-heavy render graphs in production. (2) Params: a
-`Params<CookProfile>` type per entry point that she must find in the host header and alias, plus a `ParamsKey` per
-use ("death by a thousand annoyances"). (3) `Bind` and `Import` do not feel natural; she does not yet know the shape she
-wants. Do a grilling round on the whole builder surface when she asks, not before.
+**PARKED, HER ERGONOMICS (2026-12-04, from writing CdlodLoom herself):** the builder surface grates on her. Weigh this in every new Loom API, and do a
+grilling round on the whole surface when she asks, not before.
+1. Lambda builders: she wants scoped RAII objects (`loom::DispatchPass pass = sequence.Dispatch(...)`, commit at scope end; `for (Iteration it :
+   sequence.Iterate(...))`). `OpenGroup` and `OpenParallel` already have that form. Builders never fail, so a commit in a destructor is safe; a count of open passes
+   stops interleaving. Lambda-heavy render graphs have burned her in production.
+2. Params: a `Params<CookProfile>` type to find and alias per entry point, plus a `ParamsKey` per use ("death by a thousand annoyances").
+3. `Bind` and `Import` do not feel natural. She does not know yet what shape she wants.
 
-**PARKED (her call, 2026-12-22): memory accounting per graph.** She wants to know how much memory each graph uses, in
-each of its components; the value grows with the size of the engine. Not started, no date. It is for accounting, NOT for
-speed: `HostRows` and Tick allocate nothing per frame, so an arena there gains nothing. My notes for the design:
-- **Two sources.** CPU: a mimalloc heap per graph, with `FrameHeap` (`foundation/async`) as the model: a heap that is
-  bound to a thread, counters, a snapshot, and a leak line in Debug. GPU: mimalloc never sees this memory. Loom knows
-  the size of each buffer that it declares and makes; an image needs its allocation size from Vulkan.
-- **Components to report:** CPU compiled data, runtime state and `HostRows` storage; GPU persistent rows, history
-  copies, `HostCopies` (one per frame slot), params and LoomFrame buffers, and the alias heaps
-  (`AliasLayout::HeapBytes` exists). Report imports apart: the app owns them, and two graphs can share one.
-- **Open questions:** `std::vector` uses the global `operator new`, so CPU data needs an allocator or a bound heap
-  around Compile and Realize; the compile thread allocates too. The GPU half needs no heap, so it can come first.
-- **Output:** a snapshot struct that the agent tools and a panel can read, beside `ExplainAliasing()`.
+**PARKED (her call, 2026-12-22): memory accounting per graph.** How much memory each graph uses, by component. For accounting, not for speed.
+- CPU: a mimalloc heap per graph, as `FrameHeap` (`foundation/async`) does it: compiled data, runtime state, `HostRows`. `std::vector` uses the global
+  `operator new`, so it needs an allocator or a bound heap around Compile and Realize, and the compile thread allocates too.
+- GPU: needs no heap, so it can come first: persistent buffers, history copies, `HostCopies`, params and LoomFrame buffers, alias heaps
+  (`AliasLayout::HeapBytes`). An image needs its size from Vulkan. Report imports apart: the app owns them.
+- Output: a snapshot struct for the agent tools and a panel, beside `ExplainAliasing()`.
 
-**PARKED (her call, 2026-12-04): subgraph instances via a key scope.** The way to handle "instances of a repeated
-subgraph" requests (two CDLOD terrains, shadow cascades, a second view). Today it works, but verbosely: the declaring
-function makes every key with `FromName` under an instance prefix, and returns a handle struct of the keys a consumer
-needs (`CdlodInstance { PassGroupKey Update; ResourceKey<Buffer> IndirectArgs; ... }`), as `DeclarePingPong` returns a
-`ResourceRing`. The helper to build when a second user wants it: `const loom::KeyScope s = graph.OpenScope(instance);`
-with `s.Buffer("Nodes")`, `s.Group("Update")` etc. returning always-valid keys (no optional), and the scope serving as
-the `BindByName` prefix. No Freeze/Order change: an instance's rows and passes are ordinary; equal pipelines merge in
-Layout. About a day. NOT for Materials: a material graph is a shader (Lodestone variants), a material instance is a
-row of parameters indexed by instance/draw ID, drawn by one pass (MDI); a graph instance per material instance would
-make the pass count grow with content.
+**PARKED (her call, 2026-12-04): subgraph instances via a key scope**, for two CDLOD terrains, shadow cascades or a second view. Today: make each key with
+`FromName` under an instance prefix, and return a struct of the keys, as `DeclarePingPong` does. The helper, when a second user wants it (about a day):
+`const loom::KeyScope s = graph.OpenScope(instance);` with `s.Buffer("Nodes")` and so on, and the scope as the `BindByName` prefix. No change to Freeze or
+Order. Not for materials: an instance there is a record of parameters, drawn by one pass.
+
 **DEFERRED (her call, 2026-12-04): descriptor sets by frequency, with sequence defaults.** For the binding design, not for speed:
 binding is about 9 % of a small CPU cost, and shared sets gave no GPU gain (2026-12-25). State that belongs to a sequence or to
 the graph is stated per pass today.
@@ -251,12 +263,9 @@ the graph is stated per pass today.
 - **New API:** graph-level binds for set 0; binds and pass defaults (policy, queue) on `SequenceBuilder` for set 1.
 
 **Smaller items, her call:**
-- LM506's hint should name the fixes (first-frame clear, initial data, Reset).
 - A checker for the one gap in sync validation: a missing barrier between compute dispatches shows only as wrong data.
 - Startup waits are left in `FoamMaterial::Load`, `SphereGpu.cpp` and `ErosionGpu.cpp`.
-- FlexureSweeps is forced even in the sphere graph (removal changes numbers).
-- `vulkan/src/Realize.cpp` is 1,473 lines: raise a split before a large addition.
-- An NVIDIA driver repro of the visibility bug (offered). Cold shader compiles take about 6 s on Loom's one compile thread.
+- Cold shader compiles take about 6 s on Loom's one compile thread.
 
 **Features not built (roughly her order):** split barriers; per-plane barrier state for views; views in paths; image poison and a
 GPU test of image aliasing; `BindPrevious` on imports; a frame-start form for Record `Uses`; `DrawIndirect` byte offset;

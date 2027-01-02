@@ -1,10 +1,16 @@
 #include "AcceptTestSchema.hpp"
+#include "io/TextFile.hpp"
+#include "reflect/TypeInfo.hpp"
+#include "verity/AssetFile.hpp"
 #include "verity/Committer.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
+#include "verity/VerityAssets.hpp"
 #include "verity/VerityHost.hpp"
 #include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
+#include "world/WorldTypes.hpp"
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
@@ -184,8 +190,186 @@ std::string DescribeActionTarget(const vy::Snapshot& snap,
 }
 } // namespace
 
+template<typename T>
+std::string EncodeWorldData(const T& value)
+{
+    const vy::EncodeDataResult encoded =
+        vy::EncodeTypedDataErased(foundation::reflect::GetTypeInfo<T>(), &value);
+    return encoded.Succeeded() ? encoded.DataJson : std::string{};
+}
+
+int RunWorldTrustCrashWorker(const std::filesystem::path& project_dir, int32_t debounce_ms)
+{
+    vy::TypeRegistry registry;
+
+    if (!vy::RegisterBuiltinAssetTypes(registry).Succeeded())
+    {
+        std::cerr << "failed to register world asset types\n";
+        return 3;
+    }
+
+    registry.Freeze();
+
+    vy::HostOptions options{};
+    options.WriteDebounceMs = debounce_ms;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = true;
+
+    vy::VerityHost host;
+    const vy::HostOpenResult openRes = host.Open(project_dir, registry, options);
+
+    if (!openRes.Succeeded())
+    {
+        std::cerr << "failed to open host\n";
+        return 4;
+    }
+
+    const vy::ProposerId editor{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const vy::AssetId frameId = vy::GenerateAssetId();
+    const vy::AssetId levelId = vy::GenerateAssetId();
+    const vy::AssetId item1Id = vy::GenerateAssetId();
+    const vy::AssetId item2Id = vy::GenerateAssetId();
+    const vy::AssetId item3Id = vy::GenerateAssetId();
+
+    world::Frame frame{};
+    frame.OriginFromRoot = { 123.5, 0.0, -45.25 };
+    world::Level level{};
+    level.Frame = vy::Ref<world::Frame>{ .Id = frameId, .PathHint = {}, .Object = {} };
+
+    world::PlacedItem item1{};
+    item1.Position = { 1.0, 2.0, 3.0 };
+    item1.Rotation = world::CanonicalizeQuaternion({ 0.0f, 0.25f, 0.0f, 1.0f });
+    item1.Payload = world::PlaceholderBoxPayload{};
+
+    world::PlacedItem item2{};
+    item2.Position = { 4.0, 5.0, 6.0 };
+    item2.Payload = world::PlaceholderBoxPayload{};
+
+    world::PlacedItem item3 = item1;
+
+    vy::Proposal seed{};
+    seed.Proposer = editor;
+    seed.Description = "Seed world crash test";
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = frameId,
+        .Type = std::string{ vy::k_WorldFrameTypeName },
+        .LogicalPath = "levels/frame",
+        .Name = "Frame",
+        .InitialDataJson = EncodeWorldData(frame),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = {},
+        .SortKey = {},
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = levelId,
+        .Type = std::string{ vy::k_WorldLevelTypeName },
+        .LogicalPath = "levels/main",
+        .Name = "Main",
+        .InitialDataJson = EncodeWorldData(level),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = {},
+        .SortKey = {},
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = item1Id,
+        .Type = std::string{ vy::k_WorldPlacedItemTypeName },
+        .LogicalPath = "levels/item1",
+        .Name = "Item 1",
+        .InitialDataJson = EncodeWorldData(item1),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = levelId,
+        .SortKey = "0001",
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = item2Id,
+        .Type = std::string{ vy::k_WorldPlacedItemTypeName },
+        .LogicalPath = "levels/item2",
+        .Name = "Item 2",
+        .InitialDataJson = EncodeWorldData(item2),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = levelId,
+        .SortKey = "0002",
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = item3Id,
+        .Type = std::string{ vy::k_WorldPlacedItemTypeName },
+        .LogicalPath = "levels/item3",
+        .Name = "Item 3",
+        .InitialDataJson = EncodeWorldData(item3),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = levelId,
+        .SortKey = "0003",
+        .Links = {},
+    });
+
+    const vy::CommitResult seedResult = host.GetCommitter().Submit(std::move(seed));
+
+    if (!seedResult.Succeeded())
+    {
+        std::cerr << "seed commit failed\n";
+        return 5;
+    }
+
+    vy::Proposal move{};
+    move.Proposer = editor;
+    move.Description = "Move item2 before crash";
+    move.Ops.push_back(vy::OpSetField{
+        .Asset = item2Id,
+        .Object = vy::ObjectId{ 0 },
+        .FieldPath = "Position",
+        .ValueJson = R"({"x":42.5,"y":7.25,"z":-13.75})",
+    });
+
+    const vy::CommitResult moveResult = host.GetCommitter().Submit(std::move(move));
+
+    if (!moveResult.Succeeded())
+    {
+        std::cerr << "move commit failed\n";
+        return 6;
+    }
+
+    std::cout << "READY "
+              << frameId.ToUuidString() << ' '
+              << levelId.ToUuidString() << ' '
+              << item1Id.ToUuidString() << ' '
+              << item2Id.ToUuidString() << ' '
+              << item3Id.ToUuidString() << ' '
+              << moveResult.CommittedRevision.Value << '\n';
+    std::cout.flush();
+    (void)foundation::io::ReplaceTextFile(project_dir / "worker_ready.flag", "ready\n");
+
+    std::string line;
+    std::getline(std::cin, line);
+
+    host.FlushAll();
+    host.Close();
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 4 && std::string_view{ argv[1] } == "--world-trust")
+    {
+        int32_t debounceMs = 0;
+
+        if (!ParseInt32(argv[3], debounceMs) || debounceMs < 1)
+        {
+            std::cerr << "invalid debounce_ms\n";
+            return 2;
+        }
+
+        return RunWorldTrustCrashWorker(std::filesystem::path{ argv[2] }, debounceMs);
+    }
+
     if (argc < 5)
     {
         std::cerr << "usage: verity_crash_worker <project_dir> <seed> <count> <debounce_ms>\n";

@@ -363,12 +363,23 @@ struct Interleaved4
     Batch<float, N> Fourth;
 };
 
+template <int32_t N>
+struct InterleavedInts4
+{
+    Batch<int32_t, N> First;
+    Batch<int32_t, N> Second;
+    Batch<int32_t, N> Third;
+    Batch<int32_t, N> Fourth;
+};
+
 // Reads 2N floats a0 b0 a1 b1 ... into { a, b }. No alignment requirement, here and below.
 template <int32_t N>
 [[nodiscard]] Interleaved2<N> LoadInterleaved2(const float* ptr) noexcept;
 // Reads 4N floats a0 b0 c0 d0 a1 ... into { a, b, c, d }.
 template <int32_t N>
 [[nodiscard]] Interleaved4<N> LoadInterleaved4(const float* ptr) noexcept;
+template <int32_t N>
+[[nodiscard]] InterleavedInts4<N> LoadInterleaved4(const int32_t* ptr) noexcept;
 template <int32_t N>
 void StoreInterleaved2(float* ptr, Batch<float, N> first, Batch<float, N> second) noexcept;
 template <int32_t N>

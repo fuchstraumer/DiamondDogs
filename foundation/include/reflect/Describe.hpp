@@ -153,6 +153,96 @@ namespace foundation::reflect
 
     namespace detail
     {
+        struct AnyInit
+        {
+            template<typename U>
+            operator U() const noexcept
+            {
+                // never called: only used in unevaluated requires expressions for aggregate member counting
+                std::unreachable();
+            }
+        };
+
+        template<typename T, size_t... Indices>
+        concept InitsWith =
+#if defined(__clang__)
+            requires { T{ { (void(Indices), AnyInit{}) }... }; };
+#else
+            // MSVC rejects { AnyInit{} } for aggregates with nameless unions (math::Float2/3/4).
+            requires { T{ (void(Indices), AnyInit{})... }; };
+#endif
+
+        template<typename T, size_t N>
+        consteval bool Inits()
+        {
+            return []<size_t... Indices>(std::index_sequence<Indices...>)
+            {
+                return InitsWith<T, Indices...>;
+            }(std::make_index_sequence<N>{});
+        }
+
+        template<typename T, size_t N = 64>
+        consteval size_t MemberCountImpl()
+        {
+            if constexpr (N == 0 || Inits<T, N>())
+            {
+                return N;
+            }
+            else
+            {
+                return MemberCountImpl<T, N - 1>();
+            }
+        }
+
+        template<auto V>
+        consteval bool IsNamedEnumerator() noexcept
+        {
+#if defined(__clang__)
+            constexpr std::string_view signature = __PRETTY_FUNCTION__;
+            constexpr std::string_view marker = "V = ";
+            const size_t start = signature.find(marker);
+            const size_t end = signature.rfind(']');
+
+            if (start == std::string_view::npos || end == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const std::string_view valueText = signature.substr(start + marker.size(),
+                                                                end - (start + marker.size()));
+
+            return !valueText.empty() && valueText.front() != '(';
+#elif defined(_MSC_VER)
+            constexpr std::string_view signature = __FUNCSIG__;
+            constexpr std::string_view suffix = ">(void)";
+            const size_t end = signature.rfind(suffix);
+
+            if (end == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const size_t start = signature.rfind('<', end);
+
+            if (start == std::string_view::npos)
+            {
+                return false;
+            }
+
+            const std::string_view valueText = signature.substr(start + 1, end - (start + 1));
+
+            return !valueText.empty() && valueText.front() != '(';
+#else
+            return false;
+#endif
+        }
+
+        template<typename E, size_t... Values>
+        consteval size_t NamedCountInSequence(std::index_sequence<Values...>) noexcept
+        {
+            return (static_cast<size_t>(IsNamedEnumerator<static_cast<E>(Values)>()) + ...);
+        }
+
         constexpr bool NamesAreUnique(std::span<const std::string_view> names) noexcept
         {
             for (size_t index = 0; index < names.size(); ++index)
@@ -181,6 +271,18 @@ namespace foundation::reflect
             const bool hasNaNLimit = range->Min != range->Min || range->Max != range->Max;
 
             return !hasNaNLimit && range->Min <= range->Max;
+        }
+
+        constexpr bool ValueIsInsideRange(double value, const std::optional<FieldRange>& range) noexcept
+        {
+            if (!range.has_value())
+            {
+                return true;
+            }
+
+            const bool hasNaN = (value != value) || (range->Min != range->Min) || (range->Max != range->Max);
+
+            return !hasNaN && value >= range->Min && value <= range->Max;
         }
 
         constexpr bool SliderRangeIsValid(const std::optional<FieldRange>& range,
@@ -228,6 +330,76 @@ namespace foundation::reflect
                                        std::get<Indices>(Describe<T>::Fields).Metadata.Ui.Slider) && ...);
         }
 
+        template<typename T, size_t... Indices>
+        constexpr std::string_view FirstDefaultOutsideRangeImpl(const T& defaults,
+                                                                std::index_sequence<Indices...>) noexcept
+        {
+            std::string_view offending{};
+
+            auto checkField = [&defaults, &offending](const auto& field) noexcept
+            {
+                if (!offending.empty())
+                {
+                    return;
+                }
+
+                using MemberType = std::remove_cvref_t<decltype(defaults.*(field.Pointer))>;
+
+                if constexpr (std::is_arithmetic_v<MemberType> && !std::is_same_v<MemberType, bool>)
+                {
+                    const double value = static_cast<double>(defaults.*(field.Pointer));
+
+                    if (!ValueIsInsideRange(value, field.Metadata.Range))
+                    {
+                        offending = field.Name;
+                    }
+                }
+            };
+
+            (checkField(std::get<Indices>(Describe<T>::Fields)), ...);
+
+            return offending;
+        }
+
+        template<typename Ptr>
+        struct MemberPointerTraits;
+
+        template<typename Owner, typename Member>
+        struct MemberPointerTraits<Member Owner::*>
+        {
+            using OwnerType = Owner;
+            using MemberType = Member;
+        };
+
+        template<auto MemberPtr, typename Owner, size_t... Indices>
+        consteval FieldMetadata MetaOfImpl(std::index_sequence<Indices...>) noexcept
+        {
+            FieldMetadata result{};
+            bool found{ false };
+
+            auto matchField = [&result, &found](const auto& field) noexcept
+            {
+                if (found)
+                {
+                    return;
+                }
+
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(field.Pointer)>,
+                                             std::remove_cvref_t<decltype(MemberPtr)>>)
+                {
+                    if (field.Pointer == MemberPtr)
+                    {
+                        result = field.Metadata;
+                        found = true;
+                    }
+                }
+            };
+
+            (matchField(std::get<Indices>(Describe<Owner>::Fields)), ...);
+
+            return result;
+        }
+
         template<typename E, size_t... Indices>
         consteval bool EnumCaseNamesAreUnique(std::index_sequence<Indices...>)
         {
@@ -237,6 +409,43 @@ namespace foundation::reflect
             };
 
             return NamesAreUnique(names);
+        }
+
+        template<auto CandidatePtr, typename FieldPtr>
+        consteval bool MemberPtrMatches(FieldPtr field_ptr) noexcept
+        {
+            if constexpr (std::is_same_v<std::remove_cv_t<decltype(CandidatePtr)>,
+                                         std::remove_cv_t<FieldPtr>>)
+            {
+                return CandidatePtr == field_ptr;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        template<typename T, auto... HandledPtrs, size_t... Indices>
+        consteval std::string_view FirstUnhandledImpl(std::index_sequence<Indices...>) noexcept
+        {
+            std::string_view unhandled{};
+
+            auto checkField = [&unhandled](const auto& field) noexcept
+            {
+                if (!unhandled.empty())
+                {
+                    return;
+                }
+
+                if (!(MemberPtrMatches<HandledPtrs>(field.Pointer) || ...))
+                {
+                    unhandled = field.Name;
+                }
+            };
+
+            (checkField(std::get<Indices>(Describe<T>::Fields)), ...);
+
+            return unhandled;
         }
     }
 
@@ -261,6 +470,56 @@ namespace foundation::reflect
         return detail::FieldSliderRangesAreValid<T>(std::make_index_sequence<k_FieldCount<T>>{});
     }
 
+    /** @brief Returns the name of the first described arithmetic field whose value in defaults lies
+     *  outside its FieldMetadata::Range, or an empty view when all ranged fields are valid. */
+    template<DescribedStruct T>
+    constexpr std::string_view FirstDefaultOutsideRange(const T& defaults) noexcept
+    {
+        return detail::FirstDefaultOutsideRangeImpl<T>(defaults, std::make_index_sequence<k_FieldCount<T>>{});
+    }
+
+    /** @brief Returns the name of the first described arithmetic field whose default-initialized value
+     *  lies outside its FieldMetadata::Range, or an empty view when all ranged fields are valid. */
+    template<DescribedStruct T>
+    constexpr std::string_view FirstDefaultOutsideRange() noexcept
+    {
+        return FirstDefaultOutsideRange<T>(T{});
+    }
+
+    /** @brief Returns the FieldMetadata of the described struct member identified by MemberPtr. */
+    template<auto MemberPtr>
+    consteval FieldMetadata MetaOf() noexcept
+    {
+        using Owner = typename detail::MemberPointerTraits<std::remove_cvref_t<decltype(MemberPtr)>>::OwnerType;
+
+        return detail::MetaOfImpl<MemberPtr, Owner>(std::make_index_sequence<k_FieldCount<Owner>>{});
+    }
+
+    /** @brief True when both fields declare ordered ranges and the asset range fits inside the kind range. */
+    template<auto AssetMemberPtr, auto KindMemberPtr>
+    concept RangeFits =
+        MetaOf<AssetMemberPtr>().Range.has_value() &&
+        MetaOf<KindMemberPtr>().Range.has_value() &&
+        detail::RangeIsOrdered(MetaOf<AssetMemberPtr>().Range) &&
+        detail::RangeIsOrdered(MetaOf<KindMemberPtr>().Range) &&
+        MetaOf<AssetMemberPtr>().Range->Min >= MetaOf<KindMemberPtr>().Range->Min &&
+        MetaOf<AssetMemberPtr>().Range->Max <= MetaOf<KindMemberPtr>().Range->Max;
+
+    /** @brief Returns the name of the first described field of T not listed in HandledPtrs, or an
+     *  empty view when every described field is accounted for. */
+    template<DescribedStruct T, auto... HandledPtrs>
+    consteval std::string_view FirstUnhandled() noexcept
+    {
+        static_assert(
+            (std::is_same_v<
+                 typename detail::MemberPointerTraits<std::remove_cvref_t<decltype(HandledPtrs)>>::OwnerType,
+                 T> && ...),
+            "FirstUnhandled<T, ...>: every member pointer must belong to T");
+
+        return detail::FirstUnhandledImpl<T, HandledPtrs...>(
+            std::make_index_sequence<k_FieldCount<T>>{});
+    }
+
     /** @brief Returns true when no two cases of the descriptor have the same name. */
     template<DescribedEnum E>
     consteval bool EnumCaseNamesAreUnique()
@@ -268,7 +527,35 @@ namespace foundation::reflect
         return detail::EnumCaseNamesAreUnique<E>(std::make_index_sequence<std::size(Describe<E>::Cases)>{});
     }
 
-    /** @brief Fails the build for a struct descriptor with a duplicate field name or an inverted range. */
+    /** @brief Returns the number of members of an aggregate type by probing brace initialization. */
+    template<typename T>
+        requires std::is_aggregate_v<T>
+    consteval size_t MemberCount()
+    {
+        return detail::MemberCountImpl<T>();
+    }
+
+    /** @brief Returns the optional UndescribedMembers count of a descriptor, or 0 when omitted. */
+    template<typename T>
+    consteval size_t Undescribed()
+    {
+        if constexpr (requires { Describe<T>::UndescribedMembers; })
+        {
+            return Describe<T>::UndescribedMembers;
+        }
+        else
+        {
+            return 0;
+        }
+    }
+
+    /** @brief True when an aggregate descriptor accounts for every member, or when T is not an aggregate. */
+    template<typename T>
+    concept DescribesEveryMember = DescribedStruct<T> &&
+        (!std::is_aggregate_v<T> || (MemberCount<T>() == k_FieldCount<T> + Undescribed<T>()));
+
+    /** @brief Fails the build for a struct descriptor with a duplicate field name, an inverted range,
+     *  or a member count mismatch on an aggregate type. */
     template<DescribedStruct T>
     consteval void CheckStructDescriptor()
     {
@@ -276,6 +563,52 @@ namespace foundation::reflect
         static_assert(FieldRangesAreOrdered<T>(), "Describe<T>: a field range has Min > Max or a NaN limit");
         static_assert(FieldSliderRangesAreValid<T>(),
                       "Describe<T>: a field UI slider range is inverted, NaN, or outside FieldMetadata::Range");
+
+        if constexpr (std::is_aggregate_v<T>)
+        {
+#if defined(__clang__)
+            static_assert(DescribesEveryMember<T>,
+                          "Describe<T>: field count + UndescribedMembers does not match struct member count");
+#else
+            // MSVC falls back to flat init, which permits brace elision on raw C-array members, so cl.exe
+            // can only catch over-described structs; it cannot catch a forgotten member (clang-cl is the gate).
+            static_assert(MemberCount<T>() >= k_FieldCount<T> + Undescribed<T>(),
+                          "Describe<T>: field count + UndescribedMembers exceeds struct member count");
+#endif
+        }
+    }
+
+    /** @brief Default exclusive upper bound probed by NamedCount<E>(). */
+    inline constexpr size_t k_EnumProbeLimit = 128;
+
+    /** @brief Returns the number of named enumerators of E in [0, k_EnumProbeLimit). */
+    template<typename E>
+        requires std::is_enum_v<E>
+    consteval size_t NamedCount() noexcept
+    {
+        return detail::NamedCountInSequence<E>(std::make_index_sequence<k_EnumProbeLimit>{});
+    }
+
+    /** @brief Returns the optional UndescribedCases count of an enum descriptor, or 0 when omitted. */
+    template<typename E>
+    consteval size_t UndescribedCases() noexcept
+    {
+        if constexpr (requires { Describe<E>::UndescribedCases; })
+        {
+            return Describe<E>::UndescribedCases;
+        }
+        else
+        {
+            return 0;
+        }
+    }
+
+    /** @brief Returns true when every named enumerator of E in [0, k_EnumProbeLimit) is accounted for
+     *  by Describe<E>::Cases plus optional UndescribedCases. */
+    template<DescribedEnum E>
+    consteval bool EnumCasesCoverEnumerators() noexcept
+    {
+        return NamedCount<E>() == std::size(Describe<E>::Cases) + UndescribedCases<E>();
     }
 
     /** @brief Fails the build for an enum descriptor that has a duplicate case name. */

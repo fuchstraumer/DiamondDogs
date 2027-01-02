@@ -1,6 +1,6 @@
 #include "verity/ProposalApply.hpp"
 #include "AssetJson.hpp"
-#include "AssetPath.hpp"
+#include "verity/AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "reflect/ValueAccess.hpp"
 #include "verity/AssetFile.hpp"
@@ -476,32 +476,6 @@ const RegisteredType* FindTypedRegistration(const TypeRegistry& registry,
     }
 
     return registered;
-}
-
-bool UnwrapActiveContainer(foundation::reflect::ResolvedValue& resolved) noexcept
-{
-    while (resolved.Type->Kind == foundation::reflect::TypeKind::Optional ||
-           resolved.Type->Kind == foundation::reflect::TypeKind::Variant)
-    {
-        const bool isOptional = resolved.Type->Kind == foundation::reflect::TypeKind::Optional;
-        const void* contained = isOptional ? resolved.Type->OptionalValue(resolved.Address)
-                                           : resolved.Type->ActiveValue(resolved.Address);
-
-        if (contained == nullptr)
-        {
-            return false;
-        }
-
-        const foundation::reflect::TypeInfo& containedType =
-            isOptional ? resolved.Type->Element()
-                       : resolved.Type->Alternatives[static_cast<size_t>(
-                             resolved.Type->ActiveIndex(resolved.Address))]();
-
-        resolved.Type = &containedType;
-        resolved.Address = contained;
-    }
-
-    return true;
 }
 
 bool ResolveTypedTarget(const RegisteredType& reg,
@@ -1209,7 +1183,7 @@ struct ApplyContext
                     return false;
                 }
 
-                if (!UnwrapActiveContainer(resolved) ||
+                if (!foundation::reflect::UnwrapActive(resolved) ||
                     resolved.Type->Kind != foundation::reflect::TypeKind::Sequence ||
                     resolved.Type->ResizeSequence == nullptr ||
                     resolved.Type->ElementAt == nullptr)
@@ -1637,7 +1611,7 @@ struct ApplyContext
             }
 
             if (resolved.Type->Kind == foundation::reflect::TypeKind::Optional &&
-                !UnwrapActiveContainer(resolved))
+                !foundation::reflect::UnwrapActive(resolved))
             {
                 AddError(Output.Diagnostics,
                          VerityCode::InvalidOperation,

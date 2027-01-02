@@ -120,6 +120,7 @@ namespace loom
 
     // The text that TextSink and JsonSink append for one record.
     [[nodiscard]] std::string FormatText(const Diagnostic& diagnostic);
+    [[nodiscard]] std::string FormatText(std::span<const Diagnostic> diagnostics);
     [[nodiscard]] std::string FormatJson(const Diagnostic& diagnostic);
 
 }

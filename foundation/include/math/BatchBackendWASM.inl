@@ -580,6 +580,22 @@ DD_MATH_FORCEINLINE Interleaved4<4> LoadInterleaved4<4>(const float* ptr) noexce
 }
 
 template <>
+DD_MATH_FORCEINLINE InterleavedInts4<4> LoadInterleaved4<4>(const int32_t* ptr) noexcept
+{
+    const std::array<v128_t, 4> columns = detail::Transpose4(wasm_v128_load(ptr),
+                                                             wasm_v128_load(ptr + 4),
+                                                             wasm_v128_load(ptr + 8),
+                                                             wasm_v128_load(ptr + 12));
+    return InterleavedInts4<4>
+    {
+        Batch<int32_t, 4>{ columns[0] },
+        Batch<int32_t, 4>{ columns[1] },
+        Batch<int32_t, 4>{ columns[2] },
+        Batch<int32_t, 4>{ columns[3] },
+    };
+}
+
+template <>
 DD_MATH_FORCEINLINE void StoreInterleaved2(float* ptr, Batch<float, 4> first, Batch<float, 4> second) noexcept
 {
     wasm_v128_store(ptr, wasm_i32x4_shuffle(first.Data(), second.Data(), 0, 4, 1, 5));

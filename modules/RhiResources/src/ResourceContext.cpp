@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -35,6 +36,9 @@ namespace
      *  is not valid. Returns true when it did. */
     [[nodiscard]] bool RefuseBadTransferSet(ResourceContextImpl& impl, int32_t slot, const TransferSetDesc& set);
     [[nodiscard]] TransferWaitSet MakeWaitSet(std::span<const rhi::TransferWait> waits) noexcept;
+    /** @brief Waits for each future in turn, with one deadline for all of them. */
+    template<typename Future>
+    [[nodiscard]] rhi::FutureState WaitForAll(const ResourceContext& context, std::span<const Future> futures, uint64_t timeout_ns);
 }
 
 std::string_view ToString(ResourceContextError error) noexcept
@@ -313,6 +317,60 @@ rhi::OperationFuture ResourceContext::UnmapBuffer(
     message.Resource = buffer;
     message.Size = size;
     message.Offset = offset;
+    message.Future = slot;
+
+    impl->PushMessage(std::move(message));
+    return future;
+}
+
+void ResourceContext::MapBuffers(
+    std::span<const BufferMapRange> ranges,
+    std::span<rhi::ResourceFuture<void*>> out_maps)
+{
+    rhi::FutureTable& futures = impl->Futures();
+    const bool sizesMatch = ranges.size() == out_maps.size();
+    MapBuffersMessage message;
+    message.Maps.reserve(sizesMatch ? ranges.size() : 0u);
+
+    for (auto&& [index, map] : std::views::enumerate(out_maps))
+    {
+        map = futures.AllocatePointer();
+        const int32_t slot = rhi::FutureTable::SlotOf(map);
+
+        if (rhi::FutureTable::IsFullTableSlot(slot))
+        {
+            continue;
+        }
+
+        if (!sizesMatch)
+        {
+            futures.Fail(slot, rhi::ResourceError::InvalidRegion);
+            continue;
+        }
+
+        const BufferMapRange& range = ranges[index];
+        message.Maps.push_back(MapResourceMessage{ range.Buffer, range.Size, range.Offset, slot });
+    }
+
+    if (message.Maps.empty())
+    {
+        return;
+    }
+
+    impl->PushMessage(std::move(message));
+}
+
+rhi::OperationFuture ResourceContext::UnmapBuffers(std::span<const BufferMapRange> ranges)
+{
+    rhi::OperationFuture future = impl->Futures().AllocateOperation();
+    const int32_t slot = rhi::FutureTable::SlotOf(future);
+    if (rhi::FutureTable::IsFullTableSlot(slot))
+    {
+        return future;
+    }
+
+    UnmapBuffersMessage message;
+    message.Ranges.assign(ranges.begin(), ranges.end());
     message.Future = slot;
 
     impl->PushMessage(std::move(message));
@@ -716,6 +774,16 @@ rhi::FutureState ResourceContext::Wait(const rhi::OperationFuture& future, uint6
     return table->Wait(rhi::FutureTable::SlotOf(future), timeout_ns);
 }
 
+rhi::FutureState ResourceContext::WaitAll(std::span<const rhi::OperationFuture> futures, uint64_t timeout_ns) const
+{
+    return WaitForAll(*this, futures, timeout_ns);
+}
+
+rhi::FutureState ResourceContext::WaitAll(std::span<const rhi::ResourceFuture<void*>> futures, uint64_t timeout_ns) const
+{
+    return WaitForAll(*this, futures, timeout_ns);
+}
+
 ResourceContextCounters ResourceContext::Counters() const noexcept
 {
     return impl->Counters();
@@ -819,6 +887,35 @@ namespace
         TransferWaitSet result;
         result.Count = static_cast<int32_t>(waits.size());
         std::ranges::copy(waits, result.Items.begin());
+        return result;
+    }
+
+    template<typename Future>
+    rhi::FutureState WaitForAll(const ResourceContext& context, std::span<const Future> futures, uint64_t timeout_ns)
+    {
+        using Clock = std::chrono::steady_clock;
+        const Clock::time_point startTime = Clock::now();
+        rhi::FutureState result = rhi::FutureState::Complete;
+
+        for (const Future& future : futures)
+        {
+            uint64_t remainingNs = timeout_ns;
+
+            if (timeout_ns != rhi::k_WaitForever)
+            {
+                const int64_t elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - startTime).count();
+                remainingNs = std::cmp_greater_equal(elapsedNs, timeout_ns) ? 0u : timeout_ns - static_cast<uint64_t>(elapsedNs);
+            }
+
+            // a failure does not end the loop: the caller may reuse the buffers once this returns
+            const rhi::FutureState state = context.Wait(future, remainingNs);
+
+            if (state == rhi::FutureState::Failed || result == rhi::FutureState::Complete)
+            {
+                result = state;
+            }
+        }
+
         return result;
     }
 }

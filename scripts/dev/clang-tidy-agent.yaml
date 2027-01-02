@@ -1,0 +1,132 @@
+---
+# Stricter clang-tidy configuration for agents (used by scripts/dev/audit_diff.py).
+# Extends the root .clang-tidy with high-signal bugprone, static-analyzer, coroutine,
+# parameter, linkage, and size checks that stay off in the author's interactive IDE config.
+# Every entry in Checks must end with a comma.
+Checks: >
+  bugprone-*,
+  performance-*,
+  modernize-*,
+  cppcoreguidelines-*,
+  clang-analyzer-core.DivideZero,
+  clang-analyzer-core.NullDereference,
+  clang-analyzer-core.UndefinedBinaryOperatorResult,
+  clang-analyzer-core.uninitialized.*,
+  clang-analyzer-cplusplus.Move,
+  clang-analyzer-deadcode.DeadStores,
+  misc-coroutine-hostile-raii,
+  misc-definitions-in-headers,
+  misc-include-cleaner,
+  misc-redundant-expression,
+  misc-unused-parameters,
+  misc-unused-using-decls,
+  misc-use-internal-linkage,
+  readability-braces-around-statements,
+  readability-container-contains,
+  readability-container-data-pointer,
+  readability-container-size-empty,
+  readability-duplicate-include,
+  readability-function-cognitive-complexity,
+  readability-function-size,
+  readability-identifier-naming,
+  readability-make-member-function-const,
+  readability-math-missing-parentheses,
+  readability-non-const-parameter,
+  readability-redundant-casting,
+  readability-redundant-control-flow,
+  readability-redundant-declaration,
+  readability-redundant-member-init,
+  readability-redundant-string-cstr,
+  readability-redundant-string-init,
+  readability-reference-to-constructed-temporary,
+  readability-suspicious-call-argument,
+  readability-use-std-min-max,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-signed-bitwise,
+  -bugprone-throwing-static-initialization,
+  -cppcoreguidelines-avoid-c-arrays,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-avoid-reference-coroutine-parameters,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-pro-type-vararg,
+  -cppcoreguidelines-rvalue-reference-param-not-moved,
+  -cppcoreguidelines-special-member-functions,
+  -misc-non-private-member-variables-in-classes,
+  -modernize-avoid-c-arrays,
+  -modernize-use-auto,
+  -modernize-use-designated-initializers,
+  -modernize-use-emplace,
+  -modernize-use-std-print,
+  -modernize-use-trailing-return-type,
+  -modernize-use-using,
+  -performance-no-int-to-ptr,
+  -readability-avoid-const-params-in-decls,
+  -readability-convert-member-functions-to-static,
+  -readability-else-after-return,
+  -readability-magic-numbers,
+  -readability-uppercase-literal-suffix
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*(foundation|modules|tests|applications)/.*'
+
+CheckOptions:
+  # --- Types (CamelCase) ---
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.TypedefCase: CamelCase
+
+  # --- Variables and Members ---
+  readability-identifier-naming.VariableCase: CamelCase
+  readability-identifier-naming.PublicMemberCase: CamelCase
+  readability-identifier-naming.PublicMethodCase: CamelCase
+  readability-identifier-naming.PrivateMemberCase: camelBack
+  readability-identifier-naming.ProtectedMemberCase: camelBack
+
+  # --- Functions and Methods ---
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.MethodCase: CamelCase
+  readability-identifier-naming.PrivateMethodCase: camelBack
+  readability-identifier-naming.ProtectedMethodCase: camelBack
+
+  # --- Parameters & Locals ---
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.LocalVariableCase: camelBack
+
+  # --- Constants (k_CamelCase; PascalCase keys allowed) ---
+  readability-identifier-naming.GlobalVariableCase: CamelCase
+  readability-identifier-naming.GlobalVariablePrefix: k_
+  readability-identifier-naming.StaticConstexprVariableCase: CamelCase
+  readability-identifier-naming.StaticConstexprVariablePrefix: k_
+  readability-identifier-naming.LocalConstexprVariableCase: CamelCase
+  readability-identifier-naming.LocalConstexprVariablePrefix: k_
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k_
+  readability-identifier-naming.GlobalConstexprVariableCase: CamelCase
+  readability-identifier-naming.GlobalConstexprVariablePrefix: k_
+  readability-identifier-naming.StaticConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
+  readability-identifier-naming.LocalConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
+  readability-identifier-naming.ConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
+  readability-identifier-naming.GlobalConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
+
+  # --- Include Cleaner, Complexity & Size ---
+  misc-include-cleaner.DeduplicateFindings: 'true'
+  misc-include-cleaner.IgnoreHeaders: 'MathReflect\.hpp$;math[/\\].*\.inl$;\.reflect\.hpp$;nlohmann[/\\]json_fwd\.hpp$;nlohmann[/\\]detail[/\\].*;entt[/\\]entity[/\\].*;entt[/\\]core[/\\].*;gtest[/\\]internal[/\\].*'
+  readability-function-cognitive-complexity.IgnoreMacros: 'true'
+  readability-function-cognitive-complexity.Threshold: '25'
+  readability-function-size.LineThreshold: '120'
+  readability-function-size.ParameterThreshold: '8'
+  bugprone-narrowing-conversions.PedanticMode: 'false'
+  bugprone-narrowing-conversions.WarnOnFloatingPointNarrowingConversion: 'true'
+  bugprone-narrowing-conversions.WarnOnIntegerNarrowingConversion: 'true'
+  bugprone-narrowing-conversions.WarnWithinLHSOfAssignment: 'false'

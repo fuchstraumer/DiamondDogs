@@ -149,7 +149,7 @@ class SidecarTest(unittest.TestCase):
         self.fake = FakeEngine({
             "tool.get": lambda params: ("result", 5.0),
             "tool.set": lambda params: ("result", params["value"]),
-            "tool.describe": lambda params: ("result", {"objects": [], "path": params.get("path")}),
+            "tool.describe": self.describe_reply,
             "frame.wait": lambda params: ("result", {"Frame": 7 + params["arguments"]["Frames"]}),
             "capture.screen": lambda params: ("result", {"Path": png_path, "Width": 1, "Height": 1}),
             "capture.pixel": lambda params: ("result", {"Srgb8": [1, 2, 3]}),
@@ -166,6 +166,51 @@ class SidecarTest(unittest.TestCase):
         })
         self.fake.handlers["frame.info"] = slow_frame_info(self.fake)
         self.owner = sidecar.EngineThread(sidecar.Engine(None))
+
+    @staticmethod
+    def describe_reply(params):
+        path = params.get("path", "")
+        sea_schema = {
+            "type": "object",
+            "x-type": "ocean.SeaState",
+            "description": "Sea state.",
+            "properties": {
+                "WindForce": {"type": "number", "minimum": 0, "maximum": 12, "description": "Beaufort scale."},
+                "Depth": {"type": "number", "minimum": 1, "maximum": 1000},
+            },
+        }
+        settings_schema = {
+            "type": "object",
+            "x-type": "ocean.Settings",
+            "properties": {
+                "Sea": sea_schema,
+                "Temporal": {"type": "object", "properties": {"UseTaa": {"type": "boolean"}}},
+                "TimeScale": {"type": "number"},
+            },
+        }
+        lookat = {
+            "name": "camera.lookat",
+            "doc": "Places camera at Eye looking at Target.",
+            "params": {
+                "type": "object",
+                "properties": {"Eye": {"type": "array"}, "Target": {"type": "array"}, "Roll": {"type": "number"}},
+                "required": ["Eye", "Target"],
+            },
+            "reply": {"type": "object", "properties": {"Yaw": {"type": "number"}, "Pitch": {"type": "number"}}},
+        }
+        if not path:
+            return "result", {
+                "objects": [
+                    {"path": "ocean.settings", "schema": settings_schema},
+                    {"path": "ocean.sea", "schema": sea_schema},
+                ],
+                "commands": [lookat],
+            }
+        if path == "camera.lookat":
+            return "result", lookat
+        if path == "ocean.settings":
+            return "result", {"path": path, "schema": settings_schema}
+        return "result", {"path": path, "schema": sea_schema}
 
     def target_reply(self, params):
         """An image target, a one-element buffer, and a target whose file is too short for its shape."""
@@ -490,6 +535,61 @@ class SidecarTest(unittest.TestCase):
         result = await self.tool("engine_launch", {"executable": str(pathlib.Path(self.folder.name) / "nope.exe")})
         self.assertTrue(result.is_error)
         self.assertIn("no executable", text(result, 0))
+
+    async def test_launch_detects_early_process_exit_without_waiting_for_timeout(self):
+        # python.exe refuses the prepended --tool-port=0 and exits immediately with code 2, mimicking a bad engine flag
+        start = time.monotonic()
+        result = await self.tool("engine_launch", {
+            "executable": sys.executable,
+            "arguments": [],
+            "timeout_seconds": 30.0,
+        })
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 5.0)
+        self.assertTrue(result.is_error)
+        message = text(result, 0)
+        self.assertIn("exited with code 2", message)
+        self.assertIn("--tool-port=0", message)
+
+    async def test_describe_returns_compact_index_and_tiered_drilldown(self):
+        await self.connect()
+        index_res = await self.tool("describe", {})
+        self.assertFalse(index_res.is_error, index_res)
+        index_text = text(index_res, 0)
+        self.assertNotIn("\n  ", index_text)
+        index = json.loads(index_text)
+        self.assertEqual([obj["path"] for obj in index["objects"]], ["ocean.settings", "ocean.sea"])
+        self.assertEqual(index["objects"][1]["fields"], ["WindForce", "Depth"])
+        self.assertEqual(index["commands"][0]["params"], ["Eye*", "Target*", "Roll"])
+        self.assertIn("hint", index)
+
+        # nested struct collapses child structs by default; flat struct stays intact; full=True restores full tree
+        nested = json_text(await self.tool("describe", {"path": "ocean.settings"}), 0)
+        self.assertEqual(nested["schema"]["properties"]["Sea"]["fields"], ["WindForce", "Depth"])
+        self.assertEqual(nested["schema"]["properties"]["TimeScale"], {"type": "number"})
+        nested_full = json_text(await self.tool("describe", {"path": "ocean.settings", "full": True}), 0)
+        self.assertIn("properties", nested_full["schema"]["properties"]["Sea"])
+
+        flat = json_text(await self.tool("describe", {"path": "ocean.sea"}), 0)
+        self.assertEqual(flat["schema"]["properties"]["WindForce"]["maximum"], 12)
+
+        # command describe omits reply schema unless full=True
+        cmd = json_text(await self.tool("describe", {"path": "camera.lookat"}), 0)
+        self.assertNotIn("reply", cmd)
+        self.assertIn("params", cmd)
+        cmd_full = json_text(await self.tool("describe", {"path": "camera.lookat", "full": True}), 0)
+        self.assertIn("reply", cmd_full)
+
+        full_all = json_text(await self.tool("describe", {"full": True}), 0)
+        self.assertIn("schema", full_all["objects"][0])
+        self.assertIn("reply", full_all["commands"][0])
+
+    async def test_tools_list_strips_redundant_titles(self):
+        tools = (await self.client.list_tools()).tools
+        for tool in tools:
+            self.assertNotIn("title", tool.input_schema, tool.name)
+            for prop in tool.input_schema.get("properties", {}).values():
+                self.assertNotIn("title", prop, tool.name)
 
 
 class StdioTest(unittest.TestCase):

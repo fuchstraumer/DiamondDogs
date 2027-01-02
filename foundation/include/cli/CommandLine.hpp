@@ -55,6 +55,10 @@ struct CliResult
 /** @brief Returns the enum name of a CliCode value. */
 [[nodiscard]] std::string_view ToString(CliCode code) noexcept;
 
+/** @brief Formats a CliResult as "program: detail (code)", or "program: flag: detail (code)" when Flag
+ *  is non-empty, with no trailing newline. */
+[[nodiscard]] std::string FormatError(std::string_view program_name, const CliResult& result);
+
 /** @brief Converts the text after '=' to T, or returns one sentence that describes the error. */
 template<typename T>
 using Converter = std::expected<T, std::string> (*)(std::string_view text);

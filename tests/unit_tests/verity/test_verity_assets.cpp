@@ -1,19 +1,25 @@
-#include "DescriptorFile.hpp"
 #include "PlanetDescriptor.hpp"
 #include "PlanetDescriptor.reflect.hpp"
 #include "SeaState.reflect.hpp"
 #include "SeaStateData.hpp"
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/AssetHeader.hpp"
 #include "verity/AssetMerge.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityAssets.hpp"
 #include "verity/VerityIds.hpp"
+#include "verity/VerityResult.hpp"
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <format>
+#include <iostream>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 namespace
 {
@@ -212,4 +218,60 @@ TEST_F(VerityAssetsTest, NoiseGraphConversionAndThreeWayMerge)
     ASSERT_FALSE(mergedJson.is_discarded());
     EXPECT_EQ(mergedJson["data"]["objects"]["1"]["params"]["Octaves"], 6);
     EXPECT_DOUBLE_EQ(mergedJson["data"]["objects"]["2"]["params"]["Bias"].get<double>(), 0.25);
+}
+
+TEST(SchemaLock, DumpSchemas)
+{
+    vy::TypeRegistry registry;
+    const vy::RegisterResult reg = vy::RegisterBuiltinAssetTypes(registry);
+    ASSERT_TRUE(reg.Succeeded()) << reg.Message;
+    registry.Freeze();
+
+    ASSERT_FALSE(registry.Types().empty());
+
+    for (const vy::RegisteredType& entry : registry.Types())
+    {
+        if (entry.TypeInfo != nullptr)
+        {
+            EXPECT_NE(entry.SchemaHash, 0u) << entry.Name;
+        }
+    }
+
+    if (::testing::GTEST_FLAG(filter) != "SchemaLock.DumpSchemas")
+    {
+        return;
+    }
+
+    const auto storageLabel = [](vy::StorageKind kind) noexcept -> const char*
+    {
+        switch (kind)
+        {
+        case vy::StorageKind::Leaf:
+            return "leaf";
+        case vy::StorageKind::Container:
+            return "container";
+        case vy::StorageKind::Invalid:
+        default:
+            return "invalid";
+        }
+    };
+
+    Json schemas = Json::array();
+
+    for (const vy::RegisteredType& entry : registry.Types())
+    {
+        schemas.push_back(Json
+        {
+            { "allow_prototype", entry.AllowPrototype },
+            { "name", entry.Name },
+            { "schema_hash", std::format("0x{:016x}", entry.SchemaHash) },
+            { "schema_version", entry.SchemaVersion },
+            { "storage", storageLabel(entry.Storage) },
+        });
+    }
+
+    Json payload;
+    payload["module"] = "verity_assets";
+    payload["schemas"] = std::move(schemas);
+    std::cout << "DD_SCHEMA_LOCK_BEGIN\n" << payload.dump(2) << "\nDD_SCHEMA_LOCK_END\n";
 }

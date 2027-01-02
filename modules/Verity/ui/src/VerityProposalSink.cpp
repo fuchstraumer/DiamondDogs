@@ -107,6 +107,24 @@ namespace
             .ValueJson = std::move(*valueJson),
         };
     }
+    case dd::ui::ProposalOp::SetValueJson:
+    {
+        const std::string* json = std::get_if<std::string>(&proposal.Value);
+
+        if (json == nullptr)
+        {
+            out_error = MakeInvalidResult(VerityCode::InvalidOperation, proposal.Path, "Proposal has no JSON.");
+            return std::nullopt;
+        }
+
+        return OpSetField
+        {
+            .Asset = asset_id,
+            .Object = object_id,
+            .FieldPath = proposal.Path,
+            .ValueJson = *json,
+        };
+    }
     case dd::ui::ProposalOp::ResizeSequence:
     {
         if (!FitsInt32NonNegative(proposal.IntArgument))

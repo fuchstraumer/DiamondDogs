@@ -524,7 +524,6 @@ vy::cook::LowerAssetResult FoamTextureCookRule(vy::cook::SnapshotCookBuilder& bu
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 1,
         .WrapMips = true,
-        .SimulateCrash = false,
     });
     const uint32_t surfaceIndex = builder.AddNode(std::move(surfaceNode));
     builder.AddEdge(toolRes.NodeIndex, "Tool", surfaceIndex, "Encoder");
@@ -536,7 +535,6 @@ vy::cook::LowerAssetResult FoamTextureCookRule(vy::cook::SnapshotCookBuilder& bu
         .Mode = vy::cook::BasisLayerMode::NormalBc5,
         .PackLevel = 1,
         .WrapMips = true,
-        .SimulateCrash = false,
     });
     const uint32_t normalIndex = builder.AddNode(std::move(normalNode));
     builder.AddEdge(toolRes.NodeIndex, "Tool", normalIndex, "Encoder");
@@ -555,6 +553,16 @@ vy::cook::LowerAssetResult FoamTextureCookRule(vy::cook::SnapshotCookBuilder& bu
 [[nodiscard]] cc::ToolDescription EncoderToolDescription()
 {
     const std::filesystem::path exePath{ VERITY_BASIS_ENCODER_PATH };
+    return cc::ToolDescription{
+        .Folder = exePath.parent_path(),
+        .Program = exePath.filename().string(),
+        .OtherFiles = {},
+    };
+}
+
+[[nodiscard]] cc::ToolDescription CrashToolDescription()
+{
+    const std::filesystem::path exePath{ VERITY_CRASH_TOOL_PATH };
     return cc::ToolDescription{
         .Folder = exePath.parent_path(),
         .Program = exePath.filename().string(),
@@ -608,8 +616,7 @@ template<typename T>
 
 void RegisterAcceptanceTypes(vy::TypeRegistry& types)
 {
-    ASSERT_TRUE((types.Register<vyaccept2::FoamPreset,
-                                foundation::reflect::SchemaHash<vyaccept2::FoamPreset>()>(
+    ASSERT_TRUE((types.Register<vyaccept2::FoamPreset>(
         vy::TypeRegistrationSpec{
             .Name = std::string{ vyaccept2::k_FoamPresetType },
             .ShortType = "foam_preset",
@@ -619,8 +626,7 @@ void RegisterAcceptanceTypes(vy::TypeRegistry& types)
             .Validator = nullptr,
         }).Succeeded()));
 
-    ASSERT_TRUE((types.Register<vyaccept2::FoamTexture,
-                                foundation::reflect::SchemaHash<vyaccept2::FoamTexture>()>(
+    ASSERT_TRUE((types.Register<vyaccept2::FoamTexture>(
         vy::TypeRegistrationSpec{
             .Name = std::string{ vyaccept2::k_FoamTextureType },
             .ShortType = "foam_texture",
@@ -1119,54 +1125,54 @@ TEST(VerityV2Acceptance, CrashingBasisEncoderBreaksKindKeepsHostAliveAndRecovers
         tools.Add(EncoderToolDescription());
     ASSERT_TRUE(toolKey.has_value());
 
+    const std::expected<foundation::content::BlobKey, cc::Diagnostic> crashToolKey =
+        tools.Add(CrashToolDescription());
+    ASSERT_TRUE(crashToolKey.has_value());
+
     cc::AuthoredGraph graph;
     graph.Nodes.push_back(cc::MakeToolNode(*toolKey)); // 0
+    graph.Nodes.push_back(cc::MakeToolNode(*crashToolKey)); // 1
     graph.Nodes.push_back(cc::AuthoredNode{
         .KindName = std::string{ RawRgbaSourceKind::Name },
         .Params = cc::ParamsBox::Make(vyaccept2::RawRgbaSourceParams{ .Width = 32, .Height = 32, .Seed = 7 }),
-    }); // 1
+    }); // 2
 
-    auto addEncode = [&](vy::cook::BasisEncodeParams params) -> uint32_t
+    auto addEncode = [&](uint32_t encoder_node, vy::cook::BasisEncodeParams params) -> uint32_t
     {
         const uint32_t idx = static_cast<uint32_t>(graph.Nodes.size());
         graph.Nodes.push_back(cc::AuthoredNode{
             .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
             .Params = cc::ParamsBox::Make(params),
         });
-        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", idx, "Encoder" });
-        graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Image", idx, "Source" });
+        graph.Edges.push_back(cc::AuthoredEdge{ encoder_node, "Tool", idx, "Encoder" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 2u, "Image", idx, "Source" });
         return idx;
     };
 
-    const uint32_t validNode = addEncode(vy::cook::BasisEncodeParams{
+    const uint32_t validNode = addEncode(0u, vy::cook::BasisEncodeParams{
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 1,
         .WrapMips = true,
-        .SimulateCrash = false,
     });
-    const uint32_t crashNode0 = addEncode(vy::cook::BasisEncodeParams{
+    const uint32_t crashNode0 = addEncode(1u, vy::cook::BasisEncodeParams{
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 0,
         .WrapMips = true,
-        .SimulateCrash = true,
     });
-    const uint32_t crashNode1 = addEncode(vy::cook::BasisEncodeParams{
+    const uint32_t crashNode1 = addEncode(1u, vy::cook::BasisEncodeParams{
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 1,
         .WrapMips = true,
-        .SimulateCrash = true,
     });
-    const uint32_t crashNode2 = addEncode(vy::cook::BasisEncodeParams{
+    const uint32_t crashNode2 = addEncode(1u, vy::cook::BasisEncodeParams{
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 2,
         .WrapMips = true,
-        .SimulateCrash = true,
     });
-    const uint32_t recoveryNode = addEncode(vy::cook::BasisEncodeParams{
+    const uint32_t recoveryNode = addEncode(0u, vy::cook::BasisEncodeParams{
         .Mode = vy::cook::BasisLayerMode::LinearData,
         .PackLevel = 3,
         .WrapMips = true,
-        .SimulateCrash = false,
     });
 
     const std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =

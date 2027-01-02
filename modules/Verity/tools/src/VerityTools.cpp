@@ -533,53 +533,6 @@ void PopulateReadSetFromSnapshot(const Snapshot& snapshot,
 
     return arr.dump();
 }
-
-[[nodiscard]] std::vector<std::string> ParseTagsCsv(std::string_view text)
-{
-    std::vector<std::string> tags;
-    size_t pos = 0u;
-
-    while (pos < text.size())
-    {
-        while (pos < text.size() &&
-               (text[pos] == ',' || text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n'))
-        {
-            ++pos;
-        }
-
-        const size_t start = pos;
-
-        while (pos < text.size() &&
-               text[pos] != ',' && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n')
-        {
-            ++pos;
-        }
-
-        if (pos > start)
-        {
-            tags.emplace_back(text.substr(start, pos - start));
-        }
-    }
-
-    return tags;
-}
-
-[[nodiscard]] bool IsWatchSetChanged(const Snapshot& snapshot,
-                                     std::span<const ReadSetEntry> watch_set) noexcept
-{
-    for (const ReadSetEntry& entry : watch_set)
-    {
-        const std::optional<ObjectRevisionInfo> info = snapshot.RevisionOf(entry.Asset, entry.Object);
-        const uint64_t actual = info.has_value() ? info->Rev.Value : 0u;
-
-        if (actual != entry.ReadRevision.Value)
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
 } // namespace
 
 VerityToolSet::VerityToolSet(VerityHost& _host) :
@@ -1012,7 +965,7 @@ void VerityToolSet::runQuery(const QueryParams& params, agent::ReplyToken<QueryR
 
     if (params.Kind == "search")
     {
-        const std::vector<std::string> tags = ParseTagsCsv(params.TagsCsv);
+        const std::vector<std::string> tags = vy::SplitTags(params.TagsCsv);
         std::vector<std::string_view> tagViews;
         tagViews.reserve(tags.size());
 

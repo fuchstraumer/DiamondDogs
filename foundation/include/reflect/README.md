@@ -14,6 +14,8 @@ Reflection covers authored types only. Runtime structs need no descriptor, with 
 | `TypeInfo.hpp` | `GetTypeInfo<T>()`, the type-erased table, and the field and enum case lookups. |
 | `SchemaHash.hpp` | `SchemaHash<T>()` and `SchemaDigest<T>()`: a BLAKE3 hash of the structure of a type, at compile time. |
 | `BuildInput.hpp` | `ContainsNonBuildInput`: finds a type with `NotABuildInput = true` anywhere inside another type. |
+| `FiniteCheck.hpp` | `AllFinite<T>`: compile-time recursive check that every floating-point value reachable through `Describe<T>` is finite. |
+| `MathReflect.hpp` | `Describe<T>` specializations for `math::Float2/3/4` and `math::Double2/3`. |
 | `ValueAccess.hpp` | `ResolvePath` and `SetValue`: read and write a value by a path, with no compile-time type. |
 
 ## How to describe a type

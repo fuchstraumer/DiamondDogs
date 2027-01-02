@@ -216,11 +216,28 @@ namespace continuum::sphere::detail
             pass.BindFrameStart("OceanStateIn", OceanStateKey);
             pass.BindFrameStart("OceanElevIn", OceanElevKey);
             pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
+            pass.BindFrameStart("SeaMudIn", SeaMudKey);
+            pass.BindFrameStart("SlabIn", SlabKey);
             pass.Bind("ArcOut", initialArcKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
 
-        if (cfg.SlabPull)
+        if (cfg.SeaMud)
+        {
+            seq.AddDispatch(SeaMudStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "SeaMudStepCS");
+                pass.BindByName(sc::SeaMudStepCS::Bindings);
+                pass.Bind("VelIn", VelKey);
+                pass.BindFrameStart("SeaMudIn", SeaMudKey);
+                pass.BindFrameStart("SlabIn", SlabKey);
+                pass.DispatchThreads(cfg.CellCount, 1, 1);
+            });
+
+            AddSphereDispatch(seq, SeaMudCommitPassKey, "SeaMudCommitCS", sc::SeaMudCommitCS::Bindings, cfg.CellCount);
+        }
+
+        if (cfg.Slab)
         {
             seq.AddDispatch(SlabStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
             {
@@ -302,6 +319,7 @@ namespace continuum::sphere::detail
             pass.Shader("ContinuumSphere", "ForearcSinkCS");
             pass.BindByName(sc::ForearcSinkCS::Bindings);
             pass.Bind("OceanStateIn", oceanSrc);
+            pass.Bind("ArcIn", arcSrc);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
 

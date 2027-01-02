@@ -59,6 +59,14 @@ namespace foundation::reflect
      */
     [[nodiscard]] int64_t ReadIntegerBits(const TypeInfo& type, const void* value) noexcept;
 
+    /** @brief Writes the low bits of an Int or Enum value using memcpy so that an Enum object does not alias
+     *  its underlying integer type. */
+    void WriteIntegerBits(const TypeInfo& type, void* value, int64_t bits) noexcept;
+
+    /** @brief Advances through nested optionals and variants to the active contained value. Returns false if
+     *  an optional is empty or a variant is valueless. */
+    [[nodiscard]] bool UnwrapActive(ResolvedValue& resolved) noexcept;
+
     /** @brief Walks a path such as "Spectrum.Bands[2].Height" from a root value. Optionals and variants on the
      *  path are transparent: a name or an index applies to the contained value. An empty path returns the root.
      */

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -39,8 +40,8 @@ struct InProgressGuard
 {
     std::vector<vy::AssetId>& Stack;
 
-    explicit InProgressGuard(std::vector<vy::AssetId>& _stack, const vy::AssetId& id) :
-        Stack(_stack)
+    explicit InProgressGuard(std::vector<vy::AssetId>& stack_ref, const vy::AssetId& id) :
+        Stack(stack_ref)
     {
         Stack.push_back(id);
     }
@@ -87,7 +88,15 @@ bool CookRuleRegistry::TransparentStringEqual::operator()(std::string_view left,
 
 void CookRuleRegistry::Register(std::string_view asset_type, CookRuleFn rule, void* user_data)
 {
-    if (asset_type.empty() || rule == nullptr)
+    RegisterWithRefPolicy(asset_type, rule, user_data, CookRefPolicy::FailParent);
+}
+
+void CookRuleRegistry::RegisterWithRefPolicy(std::string_view asset_type,
+                                             CookRuleFn rule,
+                                             void* user_data,
+                                             CookRefPolicy ref_policy)
+{
+    if (asset_type.empty() || rule == nullptr || ref_policy == CookRefPolicy::Invalid)
     {
         return;
     }
@@ -96,16 +105,17 @@ void CookRuleRegistry::Register(std::string_view asset_type, CookRuleFn rule, vo
 
     if (it != rules.end())
     {
-        it->second = RuleEntry{ .Rule = rule, .UserData = user_data };
+        it->second = RuleEntry{ .Rule = rule, .UserData = user_data, .RefPolicy = ref_policy };
         return;
     }
 
-    rules.emplace(std::string{ asset_type }, RuleEntry{ .Rule = rule, .UserData = user_data });
+    rules.emplace(std::string{ asset_type },
+                  RuleEntry{ .Rule = rule, .UserData = user_data, .RefPolicy = ref_policy });
 }
 
 bool CookRuleRegistry::HasRule(std::string_view asset_type) const noexcept
 {
-    return rules.find(asset_type) != rules.end();
+    return rules.contains(asset_type);
 }
 
 CookRuleFn CookRuleRegistry::FindRule(std::string_view asset_type) const noexcept
@@ -114,14 +124,20 @@ CookRuleFn CookRuleRegistry::FindRule(std::string_view asset_type) const noexcep
     return it != rules.end() ? it->second.Rule : nullptr;
 }
 
+CookRefPolicy CookRuleRegistry::FindRefPolicy(std::string_view asset_type) const noexcept
+{
+    const auto it = rules.find(asset_type);
+    return it != rules.end() ? it->second.RefPolicy : CookRefPolicy::FailParent;
+}
+
 void* CookRuleRegistry::FindUserData(std::string_view asset_type) const noexcept
 {
     const auto it = rules.find(asset_type);
     return it != rules.end() ? it->second.UserData : nullptr;
 }
 
-SnapshotCookBuilder::SnapshotCookBuilder(const SnapshotCookContext& _context) :
-    context(_context)
+SnapshotCookBuilder::SnapshotCookBuilder(const SnapshotCookContext& cook_context) :
+    context(cook_context)
 {
 }
 
@@ -184,7 +200,7 @@ LowerAssetResult SnapshotCookBuilder::lowerBlobNode(const BlobRef& blob, std::st
         return result;
     }
 
-    if (blob.SizeBytes < 0 || actualSize != static_cast<uintmax_t>(blob.SizeBytes))
+    if (std::cmp_not_equal(actualSize, blob.SizeBytes))
     {
         result.Code = VerityCode::BlobSizeMismatch;
         AddError(result.Diagnostics,
@@ -215,6 +231,129 @@ LowerAssetResult SnapshotCookBuilder::lowerBlobNode(const BlobRef& blob, std::st
     result.Code = VerityCode::Success;
     result.Output = CookNodeOutput{ .NodeIndex = sourceNodeIndex, .OutputName = std::string{ k_SourceOutputName } };
     return result;
+}
+
+bool SnapshotCookBuilder::lowerRefEdges(const std::vector<ExtractedRefEdge>& edges,
+                                        CookRefPolicy ref_policy,
+                                        std::vector<LoweredRefBinding>& out_refs,
+                                        LowerAssetResult& out_result)
+{
+    out_refs.reserve(edges.size());
+
+    for (const ExtractedRefEdge& edge : edges)
+    {
+        std::vector<VerityDiagnostic> edgeDiagnostics;
+        VerityCode edgeErrorCode = VerityCode::Success;
+
+        if (!edge.ExpectedType.empty())
+        {
+            const AssetSnapshot* target = context.Snap->Find(edge.TargetId);
+
+            if (target == nullptr)
+            {
+                edgeErrorCode = VerityCode::MissingRefTarget;
+                AddError(edgeDiagnostics,
+                         VerityCode::MissingRefTarget,
+                         edge.FieldPath,
+                         "Referenced asset was not found in snapshot: " + edge.TargetId.ToUuidString());
+            }
+            else if (target->Document.Header.Type != edge.ExpectedType)
+            {
+                edgeErrorCode = VerityCode::RefTypeMismatch;
+                AddError(edgeDiagnostics,
+                         VerityCode::RefTypeMismatch,
+                         edge.FieldPath,
+                         "Expected ref target type '" + edge.ExpectedType + "', got '" +
+                             target->Document.Header.Type + "'.");
+            }
+        }
+
+        LowerAssetResult upstream{};
+
+        if (edgeErrorCode == VerityCode::Success)
+        {
+            upstream = LowerAsset(edge.TargetId);
+
+            if (!upstream.Succeeded())
+            {
+                edgeErrorCode = upstream.Code;
+                edgeDiagnostics = std::move(upstream.Diagnostics);
+            }
+        }
+
+        if (edgeErrorCode != VerityCode::Success)
+        {
+            if (ref_policy != CookRefPolicy::RecordFailedRef)
+            {
+                out_result.Code = edgeErrorCode;
+                out_result.Diagnostics = std::move(edgeDiagnostics);
+                return false;
+            }
+
+            for (const VerityDiagnostic& diag : edgeDiagnostics)
+            {
+                out_result.Diagnostics.push_back(VerityDiagnostic
+                                                 {
+                                                     .Severity = DiagnosticSeverity::Warning,
+                                                     .Code = diag.Code,
+                                                     .Path = edge.FieldPath,
+                                                     .Message = diag.Message,
+                                                 });
+            }
+
+            out_refs.push_back(LoweredRefBinding
+                               {
+                                   .FieldPath = edge.FieldPath,
+                                   .TargetId = edge.TargetId,
+                                   .TargetObject = edge.TargetObject,
+                                   .ExpectedType = edge.ExpectedType,
+                                   .TargetOutput = {},
+                                   .Succeeded = false,
+                                   .Diagnostics = std::move(edgeDiagnostics),
+                               });
+            continue;
+        }
+
+        out_refs.push_back(LoweredRefBinding
+                           {
+                               .FieldPath = edge.FieldPath,
+                               .TargetId = edge.TargetId,
+                               .TargetObject = edge.TargetObject,
+                               .ExpectedType = edge.ExpectedType,
+                               .TargetOutput = std::move(upstream.Output),
+                               .Succeeded = true,
+                               .Diagnostics = {},
+                           });
+    }
+
+    return true;
+}
+
+bool SnapshotCookBuilder::lowerBlobEdges(const std::vector<ExtractedBlobEdge>& edges,
+                                         std::vector<LoweredBlobBinding>& out_blobs,
+                                         LowerAssetResult& out_result)
+{
+    out_blobs.reserve(edges.size());
+
+    for (const ExtractedBlobEdge& edge : edges)
+    {
+        LowerAssetResult sourceResult = lowerBlobNode(edge.Blob, edge.FieldPath);
+
+        if (!sourceResult.Succeeded())
+        {
+            out_result = std::move(sourceResult);
+            return false;
+        }
+
+        out_blobs.push_back(LoweredBlobBinding
+                            {
+                                .FieldPath = edge.FieldPath,
+                                .Blob = edge.Blob,
+                                .SourceNodeIndex = sourceResult.Output.NodeIndex,
+                            });
+    }
+
+    return true;
 }
 
 LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
@@ -248,25 +387,17 @@ LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
         return result;
     }
 
-    bool isInProgress = false;
-
     for (const AssetId& activeId : inProgress)
     {
         if (activeId == asset_id)
         {
-            isInProgress = true;
-            break;
+            result.Code = VerityCode::RefCycle;
+            AddError(result.Diagnostics,
+                     VerityCode::RefCycle,
+                     asset_id.ToUuidString(),
+                     FormatCycleMessage(inProgress, asset_id));
+            return result;
         }
-    }
-
-    if (isInProgress)
-    {
-        result.Code = VerityCode::RefCycle;
-        AddError(result.Diagnostics,
-                 VerityCode::RefCycle,
-                 asset_id.ToUuidString(),
-                 FormatCycleMessage(inProgress, asset_id));
-        return result;
     }
 
     const InProgressGuard guard{ inProgress, asset_id };
@@ -280,72 +411,21 @@ LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
         return result;
     }
 
+    const CookRefPolicy refPolicy =
+        (context.Rules != nullptr) ? context.Rules->FindRefPolicy(payload.Type) : CookRefPolicy::FailParent;
+
     std::vector<LoweredRefBinding> loweredRefs;
-    loweredRefs.reserve(payload.Refs.size());
 
-    for (const ExtractedRefEdge& edge : payload.Refs)
+    if (!lowerRefEdges(payload.Refs, refPolicy, loweredRefs, result))
     {
-        if (!edge.ExpectedType.empty())
-        {
-            const AssetSnapshot* target = context.Snap->Find(edge.TargetId);
-
-            if (target == nullptr)
-            {
-                result.Code = VerityCode::MissingRefTarget;
-                AddError(result.Diagnostics,
-                         VerityCode::MissingRefTarget,
-                         edge.FieldPath,
-                         "Referenced asset was not found in snapshot: " + edge.TargetId.ToUuidString());
-                return result;
-            }
-
-            if (target->Document.Header.Type != edge.ExpectedType)
-            {
-                result.Code = VerityCode::RefTypeMismatch;
-                AddError(result.Diagnostics,
-                         VerityCode::RefTypeMismatch,
-                         edge.FieldPath,
-                         "Expected ref target type '" + edge.ExpectedType + "', got '" +
-                             target->Document.Header.Type + "'.");
-                return result;
-            }
-        }
-
-        LowerAssetResult upstream = LowerAsset(edge.TargetId);
-
-        if (!upstream.Succeeded())
-        {
-            return upstream;
-        }
-
-        loweredRefs.push_back(LoweredRefBinding
-                              {
-                                  .FieldPath = edge.FieldPath,
-                                  .TargetId = edge.TargetId,
-                                  .TargetObject = edge.TargetObject,
-                                  .ExpectedType = edge.ExpectedType,
-                                  .TargetOutput = std::move(upstream.Output),
-                              });
+        return result;
     }
 
     std::vector<LoweredBlobBinding> loweredBlobs;
-    loweredBlobs.reserve(payload.Blobs.size());
 
-    for (const ExtractedBlobEdge& edge : payload.Blobs)
+    if (!lowerBlobEdges(payload.Blobs, loweredBlobs, result))
     {
-        LowerAssetResult sourceResult = lowerBlobNode(edge.Blob, edge.FieldPath);
-
-        if (!sourceResult.Succeeded())
-        {
-            return sourceResult;
-        }
-
-        loweredBlobs.push_back(LoweredBlobBinding
-                               {
-                                   .FieldPath = edge.FieldPath,
-                                   .Blob = edge.Blob,
-                                   .SourceNodeIndex = sourceResult.Output.NodeIndex,
-                               });
+        return result;
     }
 
     const uint32_t assetNodeIndex = AddNode(cc::MakeAssetNode(payload.Type, payload.CookDataJson));
@@ -378,10 +458,19 @@ LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
                 return ruleResult;
             }
 
+            if (!ruleResult.Diagnostics.empty())
+            {
+                result.Diagnostics.insert(result.Diagnostics.end(),
+                                          ruleResult.Diagnostics.begin(),
+                                          ruleResult.Diagnostics.end());
+            }
+
             if (!ruleResult.Output.OutputName.empty())
             {
                 lowered.Output = std::move(ruleResult.Output);
             }
+
+            lowered.DerivedOutputs = std::move(ruleResult.DerivedOutputs);
         }
     }
 

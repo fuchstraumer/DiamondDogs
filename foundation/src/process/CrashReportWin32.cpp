@@ -258,4 +258,19 @@ namespace foundation::process
         // The report replaces the Debug runtime's abort() message box, which blocks an unattended run
         _set_abort_behavior(0u, _WRITE_ABORT_MSG);
     }
+
+    void WriteCurrentStackTrace() noexcept
+    {
+        if (g_Reporting.exchange(true))
+        {
+            return;
+        }
+
+        std::fflush(stdout);
+        std::fflush(stderr);
+        CONTEXT context{};
+        RtlCaptureContext(&context);
+        writeStack(context);
+        g_Reporting.store(false);
+    }
 }

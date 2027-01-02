@@ -8,7 +8,6 @@
 #include "HeadlessBoot.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
 #include "OceanSettings.hpp"
@@ -23,11 +22,12 @@
 #include "SeaStateMaskLoom.hpp"
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
+#include "cli/CommandLine.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -35,7 +35,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -66,135 +65,64 @@ namespace
         std::string OutputPath{ "sea_state_mask.rg16f" };
     };
 
-    bool ParseFloat(std::string_view text, float& out)
+    bool ParseOptions(std::span<char* const> args, DumpOptions& out_options)
     {
-        std::string copy{ text };
-        char* end = nullptr;
-        const float value = std::strtof(copy.c_str(), &end);
+        using foundation::cli::CliCode;
+        using foundation::cli::CliResult;
+        using foundation::cli::CommandLine;
+        using foundation::cli::FlagSet;
+        using foundation::cli::NamedValue;
 
-        if (end == copy.c_str() || *end != '\0')
+        constexpr std::array<NamedValue<bool>, 2> k_BillowChoices
         {
+            NamedValue<bool>{ "0", false },
+            NamedValue<bool>{ "1", true },
+        };
+
+        CommandLine cmd(args);
+        FlagSet flags("SeaStateMaskDump");
+        flags
+            .Value("out", out_options.OutputPath, "path", "Output path for RG16F mask dump.")
+            .Value("res", out_options.Resolution, "N", "Mask resolution (rounded to 256, 512, or 1024).")
+            .Value("world-size", out_options.Mask.WorldSize, "meters", "World size in meters.")
+            .Value("feature-size", out_options.Mask.FeatureSize, "meters", "Feature size in meters.")
+            .Value("anisotropy", out_options.Mask.Anisotropy, "value", "Mask anisotropy.")
+            .Value("gain", out_options.Mask.Gain, "value", "Fractal gain.")
+            .Value("lacunarity", out_options.Mask.Lacunarity, "value", "Fractal lacunarity.")
+            .Value("octaves", out_options.Mask.OctaveCount, "N", "Number of octaves.")
+            .Value("seed", out_options.Mask.Seed, "seed", "Noise seed.")
+            .Value("wind-dir", out_options.WindDirectionRadians, "radians", "Wind direction in radians.")
+            .Choice("billow",
+                    out_options.Mask.UseBillow,
+                    std::span<const NamedValue<bool>>{ k_BillowChoices },
+                    "Use billow noise (0 or 1).");
+
+        const CliResult claimRes = cmd.Claim(flags);
+
+        if (!claimRes.Succeeded())
+        {
+            std::cerr << foundation::cli::FormatError("SeaStateMaskDump", claimRes) << '\n';
             return false;
         }
 
-        out = value;
-        return true;
-    }
+        const CliResult finishRes = cmd.Finish();
 
-    bool ParseInt(std::string_view text, int32_t& out)
-    {
-        std::string copy{ text };
-        char* end = nullptr;
-        const long value = std::strtol(copy.c_str(), &end, 10);
-
-        if (end == copy.c_str() || *end != '\0')
+        if (finishRes.Code == CliCode::HelpRequested)
         {
+            std::cout << cmd.Usage();
             return false;
         }
 
-        out = static_cast<int32_t>(value);
-        return true;
-    }
-
-    bool ParseUint(std::string_view text, uint32_t& out)
-    {
-        std::string copy{ text };
-        char* end = nullptr;
-        const unsigned long value = std::strtoul(copy.c_str(), &end, 10);
-
-        if (end == copy.c_str() || *end != '\0')
+        if (!finishRes.Succeeded())
         {
+            std::cerr << foundation::cli::FormatError("SeaStateMaskDump", finishRes) << '\n';
             return false;
-        }
-
-        out = static_cast<uint32_t>(value);
-        return true;
-    }
-
-    DumpOptions ParseOptions(std::span<char*> args)
-    {
-        DumpOptions options{};
-
-        for (size_t index = 1u; index < args.size(); ++index)
-        {
-            const std::string_view arg{ args[index] };
-
-            auto takeValue = [&](std::string_view prefix, std::string_view& value) -> bool
-            {
-                if (!arg.starts_with(prefix))
-                {
-                    return false;
-                }
-
-                value = arg.substr(prefix.size());
-                return true;
-            };
-
-            std::string_view value{};
-
-            if (takeValue("--out=", value))
-            {
-                options.OutputPath = std::string{ value };
-            }
-            else if (takeValue("--res=", value))
-            {
-                (void)ParseInt(value, options.Resolution);
-            }
-            else if (takeValue("--world-size=", value))
-            {
-                (void)ParseFloat(value, options.Mask.WorldSize);
-            }
-            else if (takeValue("--feature-size=", value))
-            {
-                (void)ParseFloat(value, options.Mask.FeatureSize);
-            }
-            else if (takeValue("--anisotropy=", value))
-            {
-                (void)ParseFloat(value, options.Mask.Anisotropy);
-            }
-            else if (takeValue("--gain=", value))
-            {
-                (void)ParseFloat(value, options.Mask.Gain);
-            }
-            else if (takeValue("--lacunarity=", value))
-            {
-                (void)ParseFloat(value, options.Mask.Lacunarity);
-            }
-            else if (takeValue("--octaves=", value))
-            {
-                (void)ParseInt(value, options.Mask.OctaveCount);
-            }
-            else if (takeValue("--seed=", value))
-            {
-                (void)ParseUint(value, options.Mask.Seed);
-            }
-            else if (takeValue("--wind-dir=", value))
-            {
-                (void)ParseFloat(value, options.WindDirectionRadians);
-            }
-            else if (takeValue("--billow=", value))
-            {
-                int32_t flag = 1;
-                if (ParseInt(value, flag))
-                {
-                    options.Mask.UseBillow = flag != 0;
-                }
-            }
         }
 
         // the SEA_STATE_MASK_SIZE axis values
-        options.Resolution = (options.Resolution >= 1024) ? 1024 : ((options.Resolution >= 512) ? 512 : 256);
-        return options;
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
-        }
+        out_options.Resolution =
+            (out_options.Resolution >= 1024) ? 1024 : ((out_options.Resolution >= 512) ? 512 : 256);
+        return true;
     }
 
     int32_t RunDump(HeadlessBoot& boot, const DumpOptions& options)
@@ -245,7 +173,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "SeaStateMaskDump: compile failed\n";
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
@@ -266,7 +194,7 @@ namespace
         if (!realized.has_value())
         {
             std::cerr << std::format("SeaStateMaskDump: realize failed ({})\n", loom::ToString(realized.error()));
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
@@ -361,7 +289,7 @@ namespace
 
         if (sink.ErrorCount() != 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 
@@ -372,7 +300,12 @@ namespace
 int main(int argc, char* argv[])
 {
     const std::span<char*> args{ argv, static_cast<size_t>(argc) };
-    const DumpOptions options = ParseOptions(args);
+    DumpOptions options{};
+
+    if (!ParseOptions(args, options))
+    {
+        return 1;
+    }
 
     const bootstrap::DeviceConfig config
     {

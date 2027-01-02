@@ -6,9 +6,8 @@ __include Sphere.Corner;
 // =============================================================================
 // 9. Multigrid transfers and the operator (Opus, 2026-12-06)
 // =============================================================================
-// The operator is in Operator.slang: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
-// operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
-// buffers (the level prefix picks them). The design and its tests are in
+// A x = a x + the forces of the corner elements of x (CornerForceCS) on land cells. Each multigrid level runs the same
+// kernels on its own buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
 
 // Rows of the 2x2 block packed (m00, m01, m10, m11)
@@ -22,19 +21,18 @@ internal float4 BlockTranspose(float4 m)
     return float4(m.x, m.z, m.y, m.w);
 }
 
-internal float3 CellDivTau(uint idx, float3 r, float invArea)
+// A frame change is almost a pure turn: two numbers, each in 16 bits. The transfers and R A P read the same ones, so the
+// coarse operator stays exactly P^T A P.
+internal uint PackTurn(float4 m)
 {
-    const uint4 packedEdges = CellEdgesIn[idx];
-    float3 divTau = float3(0.0f, 0.0f, 0.0f);
+    return f32tof16(0.5f * (m.x + m.w)) | (f32tof16(0.5f * (m.z - m.y)) << 16u);
+}
 
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        const uint packed = packedEdges[k];
-        divTau += UnpackEdgeSign(packed) * EdgeTractionIn[UnpackEdgeIdx(packed)].xyz;
-    }
-
-    return ProjectTangent(divTau * invArea, r);
+internal float4 UnpackTurn(uint turn)
+{
+    const float c = f16tof32(turn);
+    const float s = f16tof32(turn >> 16u);
+    return float4(c, -s, s, c);
 }
 
 // P[fine cell, coarse cell in slot]: the base weight over the land coarse cells' weight sum; zero off land. The caller
@@ -43,7 +41,7 @@ internal float ProlongWeight(uint fine_cell, uint slot)
 {
     const float norm = FineProlongNormIn[fine_cell];
 
-    if (FineCellCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
+    if (!HasLandBit(FineLandBitsIn[fine_cell >> 5u], fine_cell) || norm <= 0.0f)
     {
         return 0.0f;
     }
@@ -89,6 +87,46 @@ void MgCoarsenCS(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
+void MgLandBitsCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint first = tid.x * 32u;
+
+    if (first >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const uint count = min(Uniforms.CellCount - first, 32u);
+    uint bits = 0u;
+
+    for (uint c = 0u; c < count; ++c)
+    {
+        bits |= (CellCoeffIn[first + c].x > 0.0f) ? (1u << c) : 0u;
+    }
+
+    LandBitsOut[tid.x] = bits;
+}
+
+// The passes of a V-cycle skip ocean cells, but read them through blocks that are zero. So they hold zeros for the
+// whole solve, and never a value that is not a number. SweepXOut: MgXMid.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgClearOceanCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount || IsLand(idx))
+    {
+        return;
+    }
+
+    MgX[idx] = float2(0.0f, 0.0f);
+    SweepXOut[idx] = float2(0.0f, 0.0f);
+    MgROut[idx] = float2(0.0f, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
 void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
@@ -105,11 +143,14 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        norm += (CoarseCellCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
+        norm += HasLandBit(CoarseLandBitsIn[src[s] >> 5u], src[s]) ? w[s] : 0.0f;
     }
 
     ProlongNormOut[idx] = norm;
 }
+
+// One after the other, each entry of a row waits for the loads of the one before. Together they wait once.
+internal static const uint k_RestrictBatch = 8u;
 
 // b_coarse = the transpose of the prolongation applied to the fine residual. GalRapCS uses the same weights, so the
 // coarse operator is R A P with R = P^T.
@@ -124,9 +165,8 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
-        MgBOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -134,10 +174,23 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
     const uint end = RestrictStartIn[idx + 1u];
     float2 acc = float2(0.0f, 0.0f);
 
-    for (uint e = begin; e < end; ++e)
+    for (uint first = begin; first < end; first += k_RestrictBatch)
     {
-        const uint2 entry = RestrictListIn[e];
-        acc += BlockMulVec(BlockTranspose(FineGalFrameWIn[(entry.x * 4u) + entry.y]), FineMgRIn[entry.x]);
+        float2 parts[k_RestrictBatch];
+
+        [unroll]
+        for (uint i = 0u; i < k_RestrictBatch; ++i)
+        {
+            const uint entry = RestrictListIn[min(first + i, end - 1u)];
+            const float2 part = BlockMulVec(BlockTranspose(UnpackTurn(FineGalFrameWIn[entry / 4u][entry & 3u])), FineMgRIn[entry / 4u]);
+            parts[i] = (first + i < end) ? part : float2(0.0f, 0.0f);
+        }
+
+        [unroll]
+        for (uint j = 0u; j < k_RestrictBatch; ++j)
+        {
+            acc += parts[j];
+        }
     }
 
     MgBOut[idx] = acc;
@@ -154,18 +207,19 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         return;
     }
 
     const uint4 src = ProlongIdxIn[idx];
+    const uint4 turns = GalFrameWIn[idx];
     float2 e = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        e += BlockMulVec(GalFrameWIn[(idx * 4u) + s], CoarseMgXIn[src[s]]);
+        e += BlockMulVec(UnpackTurn(turns[s]), CoarseMgXIn[src[s]]);
     }
 
     MgX[idx] += e;
@@ -181,7 +235,7 @@ void VecCopyCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// A x at one cell. The edge tractions of x come from the two passes before this one.
+// A x at one cell. The forces of x come from CornerForceCS, before this pass.
 internal float3 OperatorAt(uint idx)
 {
     const float4 coeff = CellCoeffIn[idx];
@@ -191,18 +245,11 @@ internal float3 OperatorAt(uint idx)
         return float3(0.0f, 0.0f, 0.0f);
     }
 
-    const float4 cellPos = CellPosIn[idx];
-
-    if (Uniforms.UsesCorners != 0u)
-    {
-        const float2 force = CornerForceOn(idx);
-        float3 b1;
-        float3 b2;
-        BuildTangentBasis(cellPos.xyz, b1, b2);
-        return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
-    }
-
-    return ProjectTangent(coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w), cellPos.xyz);
+    const float2 force = CornerForceOn(idx);
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(CellPosIn[idx].xyz, b1, b2);
+    return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
 }
 
 [shader("compute")]

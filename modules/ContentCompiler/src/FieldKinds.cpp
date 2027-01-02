@@ -1,5 +1,6 @@
 #include "FieldKinds.hpp"
 #include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
@@ -18,10 +19,6 @@
 namespace
 {
     constexpr size_t k_HeaderBytes{ 2 * sizeof(uint32_t) };
-
-    [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
-
-    [[nodiscard]] cc::KindResult SucceedRun() noexcept;
 }
 
 static_assert(cc::Kind<cc::field::ConstKind>);
@@ -32,17 +29,30 @@ namespace cc::field
 {
     Artifact MakeFieldArtifact(const FieldSamples& field)
     {
-        const size_t sampleCount = static_cast<size_t>(field.Width) * field.Height;
-        assert(field.Samples.size() == sampleCount && "a field needs Width * Height samples");
+        return PackField2D(static_cast<int32_t>(field.Width), static_cast<int32_t>(field.Height), field.Samples);
+    }
+
+    Artifact PackField2D(int32_t width, int32_t height, std::span<const float> values)
+    {
+        assert(width >= 0 && height >= 0 && "field dimensions must be non-negative");
+        const size_t sampleCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        assert(values.size() == sampleCount && "a field needs Width * Height samples");
+
+        const uint32_t uWidth = static_cast<uint32_t>(width);
+        const uint32_t uHeight = static_cast<uint32_t>(height);
 
         Artifact artifact;
         artifact.Kind = ArtifactKind::CpuBytes;
-        artifact.Bytes.resize(k_HeaderBytes + sampleCount * sizeof(float));
+        artifact.Bytes.resize(k_HeaderBytes + (sampleCount * sizeof(float)));
 
         std::byte* bytes = artifact.Bytes.data();
-        std::memcpy(bytes, &field.Width, sizeof(uint32_t));
-        std::memcpy(bytes + sizeof(uint32_t), &field.Height, sizeof(uint32_t));
-        std::memcpy(bytes + k_HeaderBytes, field.Samples.data(), sampleCount * sizeof(float));
+        std::memcpy(bytes, &uWidth, sizeof(uint32_t));
+        std::memcpy(bytes + sizeof(uint32_t), &uHeight, sizeof(uint32_t));
+
+        if (sampleCount > 0u)
+        {
+            std::memcpy(bytes + k_HeaderBytes, values.data(), sampleCount * sizeof(float));
+        }
 
         return artifact;
     }
@@ -70,7 +80,7 @@ namespace cc::field
                                                "samples", field.Width, field.Height, k_MaxSampleCount));
         }
 
-        const uint64_t expectedBytes = k_HeaderBytes + sampleCount * sizeof(float);
+        const uint64_t expectedBytes = k_HeaderBytes + (sampleCount * sizeof(float));
 
         if (stored.size() != expectedBytes)
         {
@@ -117,7 +127,7 @@ namespace cc::field
 
         for (float& sample : source->Samples)
         {
-            sample = sample * params.Scale + params.Bias;
+            sample = (sample * params.Scale) + params.Bias;
         }
 
         context.SetOutput(0, MakeFieldArtifact(*source));
@@ -193,24 +203,5 @@ namespace cc::field
         }
 
         return diagnostics;
-    }
-}
-
-namespace
-{
-    cc::KindResult FailRun(cc::Context& context, std::string message)
-    {
-        context.Report(cc::Diagnostic
-        {
-            .Level = cc::Severity::Error,
-            .Message = std::move(message),
-        });
-
-        return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    cc::KindResult SucceedRun() noexcept
-    {
-        return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
     }
 }

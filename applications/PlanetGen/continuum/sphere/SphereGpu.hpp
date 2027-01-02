@@ -44,16 +44,15 @@ namespace continuum::sphere
                                              loom::ResourceKey<loom::Buffer> key,
                                              std::span<const std::byte> initial_bytes,
                                              std::string_view name,
-                                             GraphicsResource& out_handle);
+                                             MappedBuffer& out_buffer);
     bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
                                     loom::Graph& graph,
                                     loom::ResourceKey<loom::Buffer> key,
                                     uint64_t byte_size,
                                     std::string_view name,
                                     GraphicsResource& out_handle);
-    bool UploadHostFloats(ResourceContext& resources,
-                          GraphicsResource dst,
-                          std::span<const float> src);
+    // Writes the values at once. No submitted work can still read the buffer.
+    void WriteUpload(const MappedBuffer& dst, std::span<const float> src) noexcept;
     bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
                                       loom::Graph& graph,
                                       loom::ResourceKey<loom::Buffer> key,
@@ -62,7 +61,7 @@ namespace continuum::sphere
     bool CreateReadbackBuffer(ResourceContext& resources,
                               uint64_t byte_size,
                               std::string_view name,
-                              GraphicsResource& out_handle);
+                              MappedBuffer& out_buffer);
     // GPU time per runner category. Loom's LatestTimings() is the latest *collected* frame, which is an earlier
     // group's frame, so each block is credited by the passes it holds (timer hash = pass key name), once per submission.
     enum class GpuTimeSlot : int32_t
@@ -102,12 +101,12 @@ namespace continuum::sphere
     bool ReadbackBytes(ResourceContext& resources,
                        const loom::Graph& graph,
                        GraphicsResource src,
-                       GraphicsResource staging,
+                       const MappedBuffer& staging,
                        std::span<std::byte> dst);
     bool ReadbackFloats(ResourceContext& resources,
                         const loom::Graph& graph,
                         GraphicsResource src,
-                        GraphicsResource staging,
+                        const MappedBuffer& staging,
                         std::span<float> dst);
     bool CaptureSheetPng(const rhi::Device& device,
                          capture::FrameCapture& frame_capture,

@@ -19,6 +19,9 @@ namespace continuum::sphere::detail
 {
 namespace
 {
+    // The level whose whole work, with that of the level below it, is one pass (GalBottomCS)
+    [[nodiscard]] int32_t BottomLevelOf(const GraphConfig& cfg) noexcept;
+    [[nodiscard]] bool HasBottomPass(const GraphConfig& cfg) noexcept;
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep);
     void HookSetLevel(void* user_data, loom::SequenceBuilder& seq, int32_t level);
     void HookEmitMgZeroX(void* user_data,
@@ -82,33 +85,14 @@ namespace
         }
     }
 
-    void AddForcesOf(const MgBuildContext& ctx,
-                        loom::PassKey grad_key,
-                        loom::PassKey traction_key,
-                        loom::ResourceKey<loom::Buffer> vec)
+    void AddForcesOf(const MgBuildContext& ctx, loom::PassKey pass_key, loom::ResourceKey<loom::Buffer> vec)
     {
-        const int32_t cellCount = ctx.Cfg.CellCount;
-        const int32_t edgeCount = ctx.Cfg.EdgeCount;
         const int32_t cornerCount = ctx.Cfg.CornerCount;
-
-        if (ctx.Cfg.Sheet == SheetKind::Corners)
+        const auto forces = [cornerCount, vec](loom::DispatchBuilder& pass)
         {
-            const auto forces = [cornerCount, vec](loom::DispatchBuilder& pass)
-            {
-                EmitCornerForce(pass, cornerCount, vec);
-            };
-            ctx.Seq.AddDispatch(traction_key, k_Trigger, k_Queue, forces);
-            return;
-        }
-
-        ctx.Seq.AddDispatch(grad_key, k_Trigger, k_Queue, [cellCount, vec](loom::DispatchBuilder& pass)
-        {
-            EmitPtCellGrad(pass, cellCount, vec);
-        });
-        ctx.Seq.AddDispatch(traction_key, k_Trigger, k_Queue, [edgeCount, vec](loom::DispatchBuilder& pass)
-        {
-            EmitPtEdgeTraction(pass, edgeCount, vec);
-        });
+            EmitCornerForce(pass, cornerCount, vec);
+        };
+        ctx.Seq.AddDispatch(pass_key, k_Trigger, k_Queue, forces);
     }
 
     void AddVecCopy(const MgBuildContext& ctx,
@@ -132,7 +116,7 @@ namespace
     {
         return planet::solver::GpuSolverConfig
         {
-            .LevelCount = cfg.LevelCount,
+            .LevelCount = HasBottomPass(cfg) ? cfg.LevelCount - 1 : cfg.LevelCount,
             .LevelCells = cfg.LevelCells,
             .PreSweeps = static_cast<int32_t>(k_MgPreSweeps),
             .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
@@ -181,6 +165,17 @@ namespace
 
 namespace
 {
+    int32_t BottomLevelOf(const GraphConfig& cfg) noexcept
+    {
+        return cfg.LevelCount - 2;
+    }
+
+    bool HasBottomPass(const GraphConfig& cfg) noexcept
+    {
+        // a dump needs the vectors of every level, and the bottom pass keeps its own
+        return BottomLevelOf(cfg) > 0 && !cfg.DebugLevelCopies;
+    }
+
     // Block Jacobi sweeps on one level. The first of a pair goes from MgX to MgXMid, the second back.
     // first_sweep: the place of the first one in its pair (k_GalSweepOmegas)
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep)
@@ -283,6 +278,13 @@ namespace
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
+
+        // GalBottomCS does its own
+        if (HasBottomPass(ctx->Cfg) && coarse_level == BottomLevelOf(ctx->Cfg))
+        {
+            return;
+        }
+
         const MgLevelKeys& fine = ctx->Level(fine_level);
         const int32_t coarseCells = ctx->CellsOf(coarse_level);
 
@@ -323,9 +325,31 @@ namespace
                                  int32_t coarsest_level)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
-        (void)coarsest_level;
-        (void)user_data;
-        AddSphereDispatch(seq, pass_key, "GalDirectCS", sc::GalDirectCS::Bindings, k_GalDirectThreads);
+        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
+
+        if (!HasBottomPass(ctx->Cfg))
+        {
+            AddSphereDispatch(seq, pass_key, "GalDirectCS", sc::GalDirectCS::Bindings, k_GalDirectThreads);
+            return;
+        }
+
+        const MgLevelKeys& fine = ctx->Level(coarsest_level - 1);
+        const MgLevelKeys& coarse = ctx->Level(coarsest_level + 1);
+        const auto bottom = [ctx, fine, coarse](loom::DispatchBuilder& pass)
+        {
+            const GalBottomParams params
+            {
+                .firstOmega = k_GalSweepOmegas[0],
+                .secondOmega = k_GalSweepOmegas[1],
+            };
+            pass.Shader("ContinuumSphere", "GalBottomCS");
+            pass.BindByName(sc::GalBottomCS::Bindings);
+            BindOtherLevel(*ctx, pass, sc::GalBottomCS::Bindings, "Fine", fine);
+            BindOtherLevel(*ctx, pass, sc::GalBottomCS::Bindings, "Coarse", coarse);
+            pass.StaticParams(params);
+            pass.DispatchThreads(k_GalBottomThreads, 1, 1);
+        };
+        seq.AddDispatch(pass_key, k_Trigger, k_Queue, bottom);
     }
 
     void HookEmitMgDebugCopy(void* user_data,
@@ -358,17 +382,14 @@ namespace
         case planet::solver::GpuMgDebugPoint::AfterPreX:
             AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterPreX"), fine.MgX, ctx->DebugKeys[2u], cells);
             break;
-        case planet::solver::GpuMgDebugPoint::AfterPreR:
-            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterPreR"), fine.MgR, ctx->DebugKeys[3u], cells);
-            break;
         case planet::solver::GpuMgDebugPoint::AfterResidualR:
-            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterResidualR"), fine.MgR, ctx->DebugKeys[4u], cells);
+            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterResidualR"), fine.MgR, ctx->DebugKeys[3u], cells);
             break;
         case planet::solver::GpuMgDebugPoint::AfterRestrictCoarseB:
             AddVecCopy(*ctx,
                        loom::PassKey::FromName(graph, at + "DbgAfterRestrictCoarseB"),
                        ctx->Level(level + 1).MgB,
-                       ctx->DebugKeys[5u],
+                       ctx->DebugKeys[4u],
                        ctx->CellsOf(level + 1));
             break;
         case planet::solver::GpuMgDebugPoint::Invalid:

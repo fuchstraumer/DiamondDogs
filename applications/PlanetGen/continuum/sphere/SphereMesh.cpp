@@ -50,7 +50,6 @@ namespace continuum::sphere
                               std::vector<uint32_t>& out_start,
                               std::vector<uint32_t>& out_list);
         void BuildStencilPattern(const SphereMeshData& mesh,
-                                 SheetKind sheet,
                                  std::vector<uint32_t>& out_start,
                                  std::vector<uint32_t>& out_cols);
         void BuildProductPattern(MultigridData& data, size_t level);
@@ -105,7 +104,7 @@ namespace continuum::sphere
         return mesh;
     }
 
-    MultigridData BuildMultigridData(const SphereMeshData& fine, SheetKind sheet)
+    MultigridData BuildMultigridData(const SphereMeshData& fine)
     {
         const size_t levelCount = size_t{ fine.Order - k_MgCoarsestOrder } + 1u;
         MultigridData data{};
@@ -124,7 +123,7 @@ namespace continuum::sphere
             data.CoarseMeshes.push_back(BuildSphereMesh(order - 1u, fine.RadiusKm));
         }
 
-        BuildStencilPattern(fine, sheet, data.GalRowStart[0], data.GalCols[0]);
+        BuildStencilPattern(fine, data.GalRowStart[0], data.GalCols[0]);
         ColourStencil(data);
 
         for (size_t level = 0; level + 1u < levelCount; ++level)
@@ -408,28 +407,25 @@ namespace continuum::sphere
 
             std::partial_sum(out_start.begin(), out_start.end(), out_start.begin());
             std::vector<uint32_t> fill(out_start.begin(), out_start.end() - 1);
-            out_list.resize(prolong_cells.size() * 2u);
+            out_list.resize(prolong_cells.size());
 
             for (size_t entry = 0; entry < prolong_cells.size(); ++entry)
             {
                 const size_t at = fill[prolong_cells[entry]]++;
-                out_list[at * 2u] = static_cast<uint32_t>(entry / 4u);
-                out_list[(at * 2u) + 1u] = static_cast<uint32_t>(entry % 4u);
+                out_list[at] = static_cast<uint32_t>(entry);
             }
         }
 
         // The rows of the Galerkin matrices have the diagonal first, then the other columns in ascending
-        // order. Level 0: forces on sides couple a cell to its neighbours and theirs (gradients of the
-        // neighbours enter the edge tractions), and corner elements to the eight cells round it
+        // order. Level 0: corner elements couple a cell to the eight cells round it
         void BuildStencilPattern(const SphereMeshData& mesh,
-                                 SheetKind sheet,
                                  std::vector<uint32_t>& out_start,
                                  std::vector<uint32_t>& out_cols)
         {
             const size_t cellCount = mesh.CellDirs.size();
             RowColumns set = MakeRowColumns(cellCount);
             out_start.assign(cellCount + 1u, 0u);
-            out_cols.reserve(cellCount * 13u);
+            out_cols.reserve(cellCount * 9u);
 
             for (uint32_t row = 0; row < cellCount; ++row)
             {
@@ -437,20 +433,10 @@ namespace continuum::sphere
                 set.Stamp[row] = row + 1u; // the diagonal is not one of the others
                 AddColumns(set, ring, row + 1u);
 
-                if (sheet == SheetKind::Corners)
+                for (size_t slot = 1u; slot < 8u; slot += 2u)
                 {
-                    for (size_t slot = 1u; slot < 8u; slot += 2u)
-                    {
-                        const uint32_t diagonal = static_cast<uint32_t>(mesh.CellRing[(size_t{ row } * 8u) + slot]);
-                        AddColumns(set, std::span{ &diagonal, 1u }, row + 1u);
-                    }
-                }
-                else
-                {
-                    for (const uint32_t neighbor : ring)
-                    {
-                        AddColumns(set, NeighborsOf(mesh, neighbor), row + 1u);
-                    }
+                    const uint32_t diagonal = static_cast<uint32_t>(mesh.CellRing[(size_t{ row } * 8u) + slot]);
+                    AddColumns(set, std::span{ &diagonal, 1u }, row + 1u);
                 }
 
                 out_cols.push_back(row);
@@ -470,7 +456,7 @@ namespace continuum::sphere
             const size_t rowCount = rowStart.size() - 1u;
             RowColumns set = MakeRowColumns(data.RestrictStart[level + 1u].size() - 1u);
             start.assign(rowCount + 1u, 0u);
-            cols.reserve(rowCount * ((level == 0u) ? 13u : 19u)); // about the mean row length
+            cols.reserve(rowCount * ((level == 0u) ? 9u : 19u)); // about the mean row length
 
             for (size_t row = 0; row < rowCount; ++row)
             {
@@ -506,7 +492,7 @@ namespace continuum::sphere
                 for (size_t entry = gatherStart[row]; entry < gatherStart[row + 1u]; ++entry)
                 {
                     AddColumns(set,
-                               RowOf(data.ApRowStart[level], data.ApCols[level], gatherList[entry * 2u]),
+                               RowOf(data.ApRowStart[level], data.ApCols[level], gatherList[entry] / 4u),
                                stamp);
                 }
 

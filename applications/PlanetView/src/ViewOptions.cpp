@@ -1,7 +1,7 @@
 #include "ViewOptions.hpp"
+#include "cli/CommandLine.hpp"
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -28,28 +28,14 @@ namespace planet_view
 
         [[nodiscard]] std::optional<int32_t> NonNegativeInt(std::string_view text)
         {
-            int32_t value = 0;
-            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+            const std::expected<int32_t, std::string> value = foundation::cli::ConvertStrict<int32_t>(text);
 
-            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || value < 0)
+            if (!value || *value < 0)
             {
                 return std::nullopt;
             }
 
-            return value;
-        }
-
-        [[nodiscard]] std::optional<double> Number(std::string_view text)
-        {
-            double value = 0.0;
-            const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-
-            if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-            {
-                return std::nullopt;
-            }
-
-            return value;
+            return *value;
         }
 
         // Five comma-separated numbers: latitude, longitude, distance (km), heading, tilt
@@ -62,7 +48,7 @@ namespace planet_view
             {
                 const std::size_t comma = text.find(',');
                 const std::string_view field = text.substr(0, comma);
-                const std::optional<double> value = Number(field);
+                const std::expected<double, std::string> value = foundation::cli::ConvertStrict<double>(field);
 
                 if (!value || count == values.size())
                 {
@@ -186,9 +172,16 @@ namespace planet_view
             if (const std::optional<std::string_view> point = ValueOf(argument, "--sun="))
             {
                 const size_t comma = point->find(',');
-                const std::optional<double> latitude = Number(point->substr(0, comma));
-                const std::optional<double> longitude =
-                    (comma == std::string_view::npos) ? std::nullopt : Number(point->substr(comma + 1));
+
+                if (comma == std::string_view::npos)
+                {
+                    return std::unexpected(std::format("--sun: '{}' is not <lat>,<lon> in degrees\n{}", *point, k_Usage));
+                }
+
+                const std::expected<double, std::string> latitude =
+                    foundation::cli::ConvertStrict<double>(point->substr(0, comma));
+                const std::expected<double, std::string> longitude =
+                    foundation::cli::ConvertStrict<double>(point->substr(comma + 1));
 
                 if (!latitude || !longitude || std::abs(*latitude) > 90.0)
                 {
@@ -201,13 +194,14 @@ namespace planet_view
 
             if (const std::optional<std::string_view> ev = ValueOf(argument, "--exposure="))
             {
-                exposure = Number(*ev);
+                const std::expected<double, std::string> parsedEv = foundation::cli::ConvertStrict<double>(*ev);
 
-                if (!exposure)
+                if (!parsedEv)
                 {
                     return std::unexpected(std::format("--exposure: '{}' is not a number\n{}", *ev, k_Usage));
                 }
 
+                exposure = *parsedEv;
                 continue;
             }
 
@@ -233,15 +227,14 @@ namespace planet_view
 
             if (const std::optional<std::string_view> time = ValueOf(argument, "--time-my="))
             {
-                double value = 0.0;
-                const std::from_chars_result parsed = std::from_chars(time->data(), time->data() + time->size(), value);
+                const std::expected<double, std::string> value = foundation::cli::ConvertStrict<double>(*time);
 
-                if (parsed.ec != std::errc{} || parsed.ptr != time->data() + time->size())
+                if (!value)
                 {
                     return std::unexpected(std::format("--time-my: '{}' is not a number\n{}", *time, k_Usage));
                 }
 
-                timeMy = value;
+                timeMy = *value;
                 continue;
             }
 

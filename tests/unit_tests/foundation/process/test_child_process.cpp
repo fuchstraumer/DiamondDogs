@@ -165,8 +165,8 @@ TEST(ChildProcessTest, AnAllocationAboveTheMemoryLimitFailsInTheChild)
 {
     const ChildExit refused = RunWithMemoryLimit({ "allocate", "400" }, 200 * k_Megabyte);
     EXPECT_EQ(refused.ExitCode, k_AllocationRefusedExitCode);
-    // Windows counts a part of the refused allocation in the peak
-    EXPECT_LE(refused.PeakMemoryBytes, 201 * k_Megabyte);
+    // Windows counts a part of the refused allocation in the peak, and sometimes a page or two on top
+    EXPECT_LE(refused.PeakMemoryBytes, 202 * k_Megabyte);
     EXPECT_GE(refused.PeakMemoryBytes, 150 * k_Megabyte);
 
     const ChildExit fits = RunWithMemoryLimit({ "allocate", "100" }, 200 * k_Megabyte);

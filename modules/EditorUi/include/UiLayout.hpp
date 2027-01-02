@@ -231,6 +231,21 @@ namespace dd::ui
      *  theme's minimum and maximum (scaled by the frame DPI). */
     [[nodiscard]] float LabelColumnWidth(float row_width) noexcept;
 
+    /** @brief Tighter padding and a smaller face until the scope ends, for inspectors, lists and logs. Open it before
+     *  the window that it applies to, so that it outlives every End */
+    class CompactScope
+    {
+    public:
+        CompactScope();
+        ~CompactScope();
+
+        CompactScope(const CompactScope&) = delete;
+        CompactScope& operator=(const CompactScope&) = delete;
+
+    private:
+        bool pushed{ false };
+    };
+
     /** @brief Two-column RAII inspector row, the one row layout for every scalar kind. The label column holds the
      *  non-default mark, the label (with an ellipsis and a tooltip when it does not fit) and the badge. A click on
      *  the label does nothing to the value. */

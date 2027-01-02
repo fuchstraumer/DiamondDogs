@@ -42,6 +42,11 @@
 
 namespace continuum::sphere
 {
+    namespace
+    {
+        bool MapForLife(ResourceContext& resources, uint64_t byte_size, MappedBuffer& io_buffer);
+    }
+
     bool WaitAndDestroy(ResourceContext& resources, GraphicsResource handle)
     {
         if (!handle)
@@ -84,11 +89,12 @@ namespace continuum::sphere
                                              loom::ResourceKey<loom::Buffer> key,
                                              std::span<const std::byte> initial_bytes,
                                              std::string_view name,
-                                             GraphicsResource& out_handle)
+                                             MappedBuffer& out_buffer)
     {
         const RhiBufferResourceData init{ initial_bytes, 0u };
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::CPUToGPU;
+        info.Flags = ResourceCreationFlags::PersistentlyMapped;
         info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
         info.Size = initial_bytes.size();
         info.Name = name;
@@ -100,9 +106,9 @@ namespace continuum::sphere
             return false;
         }
 
-        out_handle = reply.Get();
+        out_buffer.Handle = reply.Get();
         graph.Supply(key, std::move(reply));
-        return true;
+        return MapForLife(resources, info.Size, out_buffer);
     }
 
     bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
@@ -130,21 +136,9 @@ namespace continuum::sphere
         return true;
     }
 
-    bool UploadHostFloats(ResourceContext& resources,
-                          GraphicsResource dst,
-                          std::span<const float> src)
+    void WriteUpload(const MappedBuffer& dst, std::span<const float> src) noexcept
     {
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(dst, src.size_bytes(), 0u);
-
-        if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
-        {
-            std::println(stderr, "PlanetContinuumSphere: host buffer map failed");
-            return false;
-        }
-
-        std::memcpy(mapReply.Get(), src.data(), src.size_bytes());
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(dst, src.size_bytes(), 0u);
-        return resources.Wait(unmapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+        std::memcpy(dst.Bytes, src.data(), src.size_bytes());
     }
 
     bool CreateAndSupplyUniformBuffer(ResourceContext& resources,
@@ -176,10 +170,11 @@ namespace continuum::sphere
     bool CreateReadbackBuffer(ResourceContext& resources,
                               uint64_t byte_size,
                               std::string_view name,
-                              GraphicsResource& out_handle)
+                              MappedBuffer& out_buffer)
     {
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::GPUToCPU;
+        info.Flags = ResourceCreationFlags::PersistentlyMapped;
         info.Usage = BufferUsageBits::TransferDestination;
         info.Size = byte_size;
         info.Name = name;
@@ -191,8 +186,8 @@ namespace continuum::sphere
             return false;
         }
 
-        out_handle = reply.Get();
-        return true;
+        out_buffer.Handle = reply.Get();
+        return MapForLife(resources, byte_size, out_buffer);
     }
 
     bool BuildGpuTimeBook(const loom::Graph& graph, std::span<const GpuTimeGroup> groups, GpuTimeBook& out_book)
@@ -310,7 +305,7 @@ namespace continuum::sphere
     bool ReadbackFloats(ResourceContext& resources,
                         const loom::Graph& graph,
                         GraphicsResource src,
-                        GraphicsResource staging,
+                        const MappedBuffer& staging,
                         std::span<float> dst)
     {
         return ReadbackBytes(resources, graph, src, staging, std::as_writable_bytes(dst));
@@ -319,24 +314,23 @@ namespace continuum::sphere
     bool ReadbackBytes(ResourceContext& resources,
                        const loom::Graph& graph,
                        GraphicsResource src,
-                       GraphicsResource staging,
+                       const MappedBuffer& staging,
                        std::span<std::byte> dst)
     {
         const rhi::GpuWait last = graph.LastSubmit();
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
-        rhi::OperationFuture copyReply = resources.CopyBufferContents(src, staging, std::span{ &afterGraph, 1u });
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(staging, dst.size_bytes(), 0u);
+        const rhi::OperationFuture copyReply = resources.CopyBufferContents(src,
+                                                                            staging.Handle,
+                                                                            std::span{ &afterGraph, 1u });
 
-        if (resources.Wait(copyReply, k_TimeoutNs) != rhi::FutureState::Complete ||
-            resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
+        if (resources.Wait(copyReply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
-            std::println(stderr, "PlanetContinuumSphere: readback copy or map failed");
+            std::println(stderr, "PlanetContinuumSphere: readback copy failed");
             return false;
         }
 
-        std::memcpy(dst.data(), mapReply.Get(), dst.size_bytes());
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(staging, dst.size_bytes(), 0u);
-        return resources.Wait(unmapReply, k_TimeoutNs) == rhi::FutureState::Complete;
+        std::memcpy(dst.data(), staging.Bytes, dst.size_bytes());
+        return true;
     }
 
     bool CaptureSheetPng(const rhi::Device& device,
@@ -447,7 +441,7 @@ namespace continuum::sphere
         const size_t cells = static_cast<size_t>(mesh.CellCount);
         std::vector<float> cellScratch(cells, 0.0f);
         std::vector<float> vecScratch(cells * 4u, 0.0f);
-        GraphicsResource vecReadback{};
+        MappedBuffer vecReadback{};
 
         if (!CreateReadbackBuffer(resources, sizeof(float) * 4u * cells, "Sphere.DumpVecReadback", vecReadback))
         {
@@ -471,7 +465,7 @@ namespace continuum::sphere
             && ReadbackFloats(resources, graph, bufs.Drive, vecReadback, vecScratch)
             && WriteBinaryFloats(dir / "drive.f32", vecScratch);
 
-        if (!WaitAndDestroy(resources, vecReadback))
+        if (!WaitAndDestroy(resources, vecReadback.Handle))
         {
             std::println(stderr, "PlanetContinuumSphere: dump readback buffer was not destroyed");
         }
@@ -502,5 +496,22 @@ namespace continuum::sphere
                             uniforms.TraitLog2Span, drive_alpha, pt_iters, rel_resid);
         meta << "}\n";
         return ok && edgesOut.good() && edgeCellsOut.good() && meta.good();
+    }
+
+    namespace
+    {
+        bool MapForLife(ResourceContext& resources, uint64_t byte_size, MappedBuffer& io_buffer)
+        {
+            const rhi::ResourceFuture<void*> reply = resources.MapBuffer(io_buffer.Handle, byte_size, 0u);
+
+            if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+            {
+                std::println(stderr, "PlanetContinuumSphere: host buffer map failed");
+                return false;
+            }
+
+            io_buffer.Bytes = static_cast<std::byte*>(reply.Get());
+            return true;
+        }
     }
 }

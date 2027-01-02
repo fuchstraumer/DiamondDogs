@@ -1,9 +1,8 @@
 #include "SphereWaves.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -50,35 +49,32 @@ void SolveWaves(const SphereMeshData& mesh,
                 const WaveLaw& law,
                 WaveMap& out_map)
 {
-    using math::FloatVector8;
-    using math::IntVector8;
+    using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+    using IntBatch = math::Batch<int32_t, math::k_FloatLanes>;
+    using FourSides = math::InterleavedInts4<math::k_FloatLanes>;
 
+    constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
     const size_t nCells = above_sea_km.size();
     SpreadWaves(mesh, above_sea_km, connected_ocean, law, out_map.Strength);
     out_map.WearKmPerMy.resize(nCells);
 
     // Each side of the cell that has waves goes back, and takes the whole height of the cell above the wave base.
-    const FloatVector8 perSide = FloatVector8::Replicate(static_cast<float>(law.RetreatKmPerMy * k_CoastPerStair / mesh.DxKm));
-    const FloatVector8 base = FloatVector8::Replicate(static_cast<float>(law.BaseKm));
-    const FloatVector8 none = FloatVector8::Zero();
+    const FloatBatch perSide = FloatBatch::Replicate(static_cast<float>(law.RetreatKmPerMy * k_CoastPerStair / mesh.DxKm));
+    const FloatBatch base = FloatBatch::Replicate(static_cast<float>(law.BaseKm));
+    const FloatBatch none = FloatBatch::Zero();
+    const int32_t* const neighbors = reinterpret_cast<const int32_t*>(mesh.CellNbrs.data());
 
-    for (size_t first = 0u; first < nCells; first += 8u)
+    for (size_t first = 0u; first < nCells; first += k_Lanes)
     {
-        FloatVector8 sides = none;
+        const FourSides across = math::LoadInterleaved4<math::k_FloatLanes>(neighbors + (first * 4u));
+        FloatBatch sides = none;
 
-        for (size_t side = 0u; side < 4u; ++side)
+        for (const IntBatch next : { across.First, across.Second, across.Third, across.Fourth })
         {
-            std::array<int32_t, 8> across{};
-
-            for (size_t lane = 0u; lane < 8u; ++lane)
-            {
-                across[lane] = static_cast<int32_t>(mesh.CellNbrs[((first + lane) * 4u) + side]);
-            }
-
-            sides = sides + FloatVector8::Gather(out_map.Strength.data(), IntVector8::Load(across.data()));
+            sides = sides + FloatBatch::Gather(out_map.Strength.data(), next);
         }
 
-        const FloatVector8 height = (FloatVector8::Load(&above_sea_km[first]) + base).Max(none);
+        const FloatBatch height = (FloatBatch::Load(&above_sea_km[first]) + base).Max(none);
         (sides * perSide * height).Store(&out_map.WearKmPerMy[first]);
     }
 }

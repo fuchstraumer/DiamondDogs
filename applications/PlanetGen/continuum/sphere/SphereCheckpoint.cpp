@@ -41,6 +41,8 @@ namespace
     constexpr std::string_view PendingSeaBlock = "Pending.SeaState";
     constexpr std::string_view PendingLavaBlock = "Pending.VolcanoLava";
     constexpr std::string_view PendingWavesBlock = "Pending.WaveWear";
+    constexpr std::string_view PendingMudBlock = "Pending.MudShare";
+    constexpr std::string_view PendingSeaMudBlock = "Pending.SeaMudSource";
     constexpr std::string_view PendingTurnsBlock = "Pending.PlateTurn";
     constexpr std::string_view PendingRainBlock = "Pending.Rain";
     constexpr std::string_view PendingBasinsBlock = "Pending.BasinTarget";
@@ -239,6 +241,18 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
             return std::nullopt;
         }
 
+        // nor those from before mud stayed at home
+        if (checkpoint.Block(PendingMudBlock).has_value() && !LoadBlock(checkpoint, PendingMudBlock, host.Pending.MudShare))
+        {
+            return std::nullopt;
+        }
+
+        // nor those from before rivers brought mud to the trenches
+        if (checkpoint.Block(PendingSeaMudBlock).has_value() && !LoadBlock(checkpoint, PendingSeaMudBlock, host.Pending.SeaMudSource))
+        {
+            return std::nullopt;
+        }
+
         std::ranges::copy(sea, host.Pending.SeaState.begin());
         host.Pending.IsThere = true;
     }
@@ -258,7 +272,7 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 17> hostBlocks
+    const std::array<HostBlock, 19> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
@@ -272,6 +286,8 @@ bool SaveCheckpoint(ResourceContext& resources,
         HostBlock{ PendingSeaBlock, std::as_bytes(std::span{ host.Pending.SeaState }) },
         HostBlock{ PendingLavaBlock, std::as_bytes(std::span{ host.Pending.VolcanoLava }) },
         HostBlock{ PendingWavesBlock, std::as_bytes(std::span{ host.Pending.WaveWear }) },
+        HostBlock{ PendingMudBlock, std::as_bytes(std::span{ host.Pending.MudShare }) },
+        HostBlock{ PendingSeaMudBlock, std::as_bytes(std::span{ host.Pending.SeaMudSource }) },
         HostBlock{ PendingTurnsBlock, std::as_bytes(std::span{ host.Pending.PlateTurn }) },
         HostBlock{ PendingRainBlock, std::as_bytes(std::span{ host.Pending.Rain }) },
         HostBlock{ PendingBasinsBlock, std::as_bytes(std::span{ host.Pending.BasinTarget }) },
@@ -311,7 +327,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         return false;
     }
 
-    GraphicsResource staging{};
+    MappedBuffer staging{};
 
     if (!CreateReadbackBuffer(resources, largest, "Sphere.CheckpointReadback", staging))
     {
@@ -330,7 +346,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         std::ranges::copy(block.second, created->Block(block.first).begin());
     }
 
-    const bool destroyed = WaitAndDestroy(resources, staging);
+    const bool destroyed = WaitAndDestroy(resources, staging.Handle);
 
     if (!read || !destroyed)
     {

@@ -284,7 +284,7 @@ namespace
         const DoubleBatch blend = u * u * (DoubleBatch::Replicate(3.0) - (u + u));
         const DoubleBatch airy = (thickness_km - DoubleBatch::Replicate(k_T0Km)) * crust_buoyancy;
         const DoubleBatch seamount = ocean_elev_km + (thickness_km * crust_buoyancy);
-        const DoubleBatch trench = Select(thickness_km.CompareLessOrEqual(blendKm), zero, trench_km);
+        const DoubleBatch trench = Select(thickness_km.CompareLessOrEqual(blendKm), zero, trench_km.Max(zero));
         return seamount + ((airy - seamount) * blend) - trench + flexure_km + dynamic_topo_km;
     }
 

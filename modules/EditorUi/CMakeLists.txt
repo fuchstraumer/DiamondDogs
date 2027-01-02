@@ -3,6 +3,7 @@ set(EDITOR_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiFrame.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/OutputLog.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/CommandLine.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/EditorShell.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiLayout.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiControls.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/EditProposal.hpp"
@@ -13,6 +14,7 @@ set(EDITOR_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SearchMenu.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/AskDialog.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiText.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Rotation.hpp"
 )
 
 set(EDITOR_UI_SOURCES
@@ -20,6 +22,7 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiFrame.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OutputLog.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CommandLine.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/EditorShell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiLayout.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiControls.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/EditProposal.cpp"
@@ -30,6 +33,7 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SearchMenu.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/AskDialog.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiText.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Rotation.cpp"
 )
 
 add_module(editor_ui

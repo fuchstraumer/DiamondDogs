@@ -96,7 +96,7 @@ int main(int argc, char** argv)
     }
 
     const CheckpointReader* const resumeFrom = checkpoint.has_value() ? &*checkpoint : nullptr;
-    const MultigridData mg = BuildMultigridData(mesh, options.Sheet);
+    const MultigridData mg = BuildMultigridData(mesh);
 
     GraphConfig graphCfg{};
 
@@ -170,14 +170,14 @@ int main(int argc, char** argv)
     if (!compiled.has_value())
     {
         std::cerr << "PlanetContinuumSphere: loom::Compile failed\n";
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         return 1;
     }
 
     // Notes and warnings of a compile that worked (LM119 lists explicit binds that BindByName makes redundant)
     if (options.LoomDiagnostics)
     {
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
     }
 
     ResourceContext& resources = boot.Gpu.Resources();
@@ -206,7 +206,7 @@ int main(int argc, char** argv)
     if (!realized.has_value())
     {
         std::cerr << "PlanetContinuumSphere: loom::Graph::Realize failed\n";
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         return 1;
     }
 
@@ -231,7 +231,7 @@ int main(int argc, char** argv)
 
     if (!CreateSimResources(resources, *graph, mesh, scene, mg, graphCfg, options, levelKeys, resumeFrom, uniforms, sim))
     {
-        PrintDiagnostics(sink);
+        std::cerr << loom::FormatText(sink.Diagnostics());
         return 1;
     }
 

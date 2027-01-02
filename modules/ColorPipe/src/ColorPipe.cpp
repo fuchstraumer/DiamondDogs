@@ -172,8 +172,6 @@ namespace color
             return Extent2D{ w, h };
         }
 
-        [[nodiscard]] std::string_view TonemapperTypeName(TonemapperKind kind) noexcept;
-        [[nodiscard]] std::string_view EncodingCaseName(DisplayEncoding encoding) noexcept;
         [[nodiscard]] GraphicsResource WaitForResource(const ResourceContext& resources, const rhi::ResourceFuture<GraphicsResource>& future);
         [[nodiscard]] ImageCreateInfo MakeTargetInfo(ImageFormat format, uint32_t width, uint32_t height, std::string_view name);
         [[nodiscard]] ImageCreateInfo MakeBloomTargetInfo(ImageFormat format, uint32_t width, uint32_t height, std::string_view name);
@@ -672,30 +670,6 @@ namespace color
 
     namespace
     {
-        std::string_view TonemapperTypeName(TonemapperKind kind) noexcept
-        {
-            switch (kind)
-            {
-            case TonemapperKind::Passthrough: return "Passthrough";
-            case TonemapperKind::FalseColorEv: return "FalseColorEv";
-            case TonemapperKind::KhronosNeutral: return "KhronosNeutral";
-            case TonemapperKind::AgX: return "AgX";
-            case TonemapperKind::AgXPunchy: return "AgXPunchy";
-            default: return "";
-            }
-        }
-
-        std::string_view EncodingCaseName(DisplayEncoding encoding) noexcept
-        {
-            switch (encoding)
-            {
-            case DisplayEncoding::SrgbNonlinear: return "SrgbNonlinear";
-            case DisplayEncoding::ScRgbLinear: return "ScRgbLinear";
-            case DisplayEncoding::Hdr10Pq: return "Hdr10Pq";
-            default: return "";
-            }
-        }
-
         GraphicsResource WaitForResource(const ResourceContext& resources, const rhi::ResourceFuture<GraphicsResource>& future)
         {
             if (resources.Wait(future, k_TimeoutNs) != rhi::FutureState::Complete)
@@ -791,12 +765,12 @@ namespace color
             }
 
             impl.Index = *index;
-            const std::string_view encodingName = EncodingCaseName(impl.Target.Encoding);
+            const std::string_view encodingName = ToString(impl.Target.Encoding);
 
             for (const TonemapperKind kind : k_WrittenTonemappers)
             {
                 std::expected<lodestone::VariantKey, lodestone::QueryError> variant = impl.Index->Query()
-                    .Where(k_TonemapperAxisName, lodestone::AxisValueDomain::Type, TonemapperTypeName(kind))
+                    .Where(k_TonemapperAxisName, lodestone::AxisValueDomain::Type, ToString(kind))
                     .Where(k_EncodeAxisName, lodestone::AxisValueDomain::Enum, encodingName)
                     .SingleFor(k_EntryPoints);
 
@@ -826,7 +800,7 @@ namespace color
 
                 impl.Device->SetObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                     composite.Program->PipelineLayout().Get(),
-                    std::format("ColorPipe_CompositePipelineLayout_{}", TonemapperTypeName(kind)).c_str());
+                    std::format("ColorPipe_CompositePipelineLayout_{}", ToString(kind)).c_str());
             }
 
             rhi::ShaderLibraryResult<const lodestone::ManifestIndex*> bloomIndex = impl.Library->ModuleIndex(k_BloomModuleName);
@@ -940,7 +914,7 @@ namespace color
                     return ColorPipeError::DescriptorSetupFailed;
                 }
 
-                const std::string name = std::format("ColorPipe_CompositeSet_{}", TonemapperTypeName(kind));
+                const std::string name = std::format("ColorPipe_CompositeSet_{}", ToString(kind));
                 impl.Device->SetObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(composite.Set), name.c_str());
             }
 

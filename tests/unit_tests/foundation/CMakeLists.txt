@@ -12,6 +12,7 @@ set(FOUNDATION_TEST_SOURCES
     cli/test_command_line.cpp
 
     # Content key tests
+    content/test_binary_io.cpp
     content/test_bytes_sink.cpp
     content/test_encode.cpp
     content/test_encode_erased.cpp
@@ -22,6 +23,7 @@ set(FOUNDATION_TEST_SOURCES
 
     # Reflection tests
     reflect/test_describe.cpp
+    reflect/test_finite_check.cpp
     reflect/test_schema_hash.cpp
     reflect/test_type_info.cpp
     reflect/test_value_access.cpp
@@ -43,6 +45,7 @@ set(FOUNDATION_TEST_SOURCES
     containers/test_small_vector.cpp
     
     # Utility tests
+    utility/test_ascii_text.cpp
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
     utility/test_tagged_bool.cpp

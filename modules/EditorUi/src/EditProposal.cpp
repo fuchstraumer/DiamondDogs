@@ -1,7 +1,6 @@
 #include "EditProposal.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "reflect/ValueAccess.hpp"
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <iterator>
@@ -13,7 +12,6 @@
 
 namespace
 {
-    [[nodiscard]] bool UnwrapActiveContainer(foundation::reflect::ResolvedValue& resolved) noexcept;
     [[nodiscard]] std::expected<foundation::reflect::ResolvedValue, bool> ResolveWritableTarget(
         const foundation::reflect::TypeInfo& root_type,
         void* root_object,
@@ -68,6 +66,8 @@ namespace dd::ui
             return "ResetOptional";
         case ProposalOp::SetVariantIndex:
             return "SetVariantIndex";
+        case ProposalOp::SetValueJson:
+            return "SetValueJson";
         }
 
         return "Invalid";
@@ -114,6 +114,7 @@ namespace dd::ui
             return ApplyResetOptional(root_type, root_object, proposal);
         case ProposalOp::SetVariantIndex:
             return ApplySetVariantIndex(root_type, root_object, proposal);
+        case ProposalOp::SetValueJson:
         case ProposalOp::Invalid:
             return false;
         }
@@ -124,32 +125,6 @@ namespace dd::ui
 
 namespace
 {
-    bool UnwrapActiveContainer(foundation::reflect::ResolvedValue& resolved) noexcept
-    {
-        while (resolved.Type->Kind == foundation::reflect::TypeKind::Optional
-               || resolved.Type->Kind == foundation::reflect::TypeKind::Variant)
-        {
-            const bool isOptional = resolved.Type->Kind == foundation::reflect::TypeKind::Optional;
-            const void* contained = isOptional ? resolved.Type->OptionalValue(resolved.Address)
-                                               : resolved.Type->ActiveValue(resolved.Address);
-
-            if (contained == nullptr)
-            {
-                return false;
-            }
-
-            const foundation::reflect::TypeInfo& containedType =
-                isOptional ? resolved.Type->Element()
-                           : resolved.Type->Alternatives[static_cast<size_t>(
-                                 resolved.Type->ActiveIndex(resolved.Address))]();
-
-            resolved.Type = &containedType;
-            resolved.Address = contained;
-        }
-
-        return true;
-    }
-
     std::expected<foundation::reflect::ResolvedValue, bool> ResolveWritableTarget(
         const foundation::reflect::TypeInfo& root_type,
         void* root_object,
@@ -212,7 +187,7 @@ namespace
             return false;
         }
 
-        if (!UnwrapActiveContainer(*resolved))
+        if (!foundation::reflect::UnwrapActive(*resolved))
         {
             return false;
         }
@@ -285,7 +260,7 @@ namespace
         }
 
         if (resolved->Type->Kind == foundation::reflect::TypeKind::Optional
-            && !UnwrapActiveContainer(*resolved))
+            && !foundation::reflect::UnwrapActive(*resolved))
         {
             return false;
         }

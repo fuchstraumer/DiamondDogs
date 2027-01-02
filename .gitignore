@@ -19,6 +19,7 @@ __pycache__/
 *.vcxproj
 *.vcxproj.filters
 *.png
+!tests/integration_tests/MeshletDrawTest/smoke_baseline.png
 *.sln
 
 modules/ResourceContext/chat.md

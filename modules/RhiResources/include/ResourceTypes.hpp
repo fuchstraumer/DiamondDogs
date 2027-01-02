@@ -290,6 +290,14 @@ struct GraphicsResource
     uint64_t DeviceAddress{ 0u };
 };
 
+/** @brief One byte range of a host-visible buffer, for MapBuffers and UnmapBuffers. */
+struct BufferMapRange
+{
+    GraphicsResource Buffer{ GraphicsResource::Null() };
+    size_t Size{ 0u };
+    size_t Offset{ 0u };
+};
+
 /**
  * @brief Facts about a resource that never change after it is created. `ResourceFuture<GraphicsResource>::Description()`
  * returns it. A field that does not apply to the resource type has its zero value.

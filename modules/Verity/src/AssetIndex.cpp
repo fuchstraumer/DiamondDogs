@@ -1,5 +1,5 @@
 #include "verity/AssetIndex.hpp"
-#include "AssetPath.hpp"
+#include "verity/AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"
@@ -1808,4 +1808,34 @@ namespace
         return IndexResult{ .Status = IndexStatus::Ok, .Message = {} };
     }
 } // namespace
+
+std::vector<std::string> SplitTags(std::string_view text)
+{
+    std::vector<std::string> tags;
+    size_t pos = 0;
+
+    while (pos < text.size())
+    {
+        while (pos < text.size() &&
+               (text[pos] == ',' || text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n'))
+        {
+            ++pos;
+        }
+
+        const size_t start = pos;
+
+        while (pos < text.size() &&
+               text[pos] != ',' && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n')
+        {
+            ++pos;
+        }
+
+        if (pos > start)
+        {
+            tags.emplace_back(text.substr(start, pos - start));
+        }
+    }
+
+    return tags;
+}
 } // namespace vy

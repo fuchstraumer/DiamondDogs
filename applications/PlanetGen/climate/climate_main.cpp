@@ -72,7 +72,6 @@ namespace
         std::string GpuProfile{ "bda" };
     };
 
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
     [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
                                                        planet::PlanetDescriptor& out_descriptor,
                                                        std::string& out_error);
@@ -167,7 +166,7 @@ int main(int argc, char** argv)
 
     if (!claimRes.Succeeded())
     {
-        PrintCliError(claimRes, cmd);
+        std::cerr << foundation::cli::FormatError("PlanetClimate", claimRes) << "\n\n" << cmd.Usage();
         return 1;
     }
 
@@ -181,7 +180,7 @@ int main(int argc, char** argv)
 
     if (!finishRes.Succeeded())
     {
-        PrintCliError(finishRes, cmd);
+        std::cerr << foundation::cli::FormatError("PlanetClimate", finishRes) << "\n\n" << cmd.Usage();
         return 1;
     }
 
@@ -710,25 +709,6 @@ int main(int argc, char** argv)
 
 namespace
 {
-    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd)
-    {
-        if (result.Flag.empty())
-        {
-            std::cerr << std::format("PlanetClimate: {} ({})\n\n",
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-        else
-        {
-            std::cerr << std::format("PlanetClimate: {}: {} ({})\n\n",
-                                     result.Flag,
-                                     result.Detail,
-                                     foundation::cli::ToString(result.Code));
-        }
-
-        std::cerr << cmd.Usage();
-    }
-
     bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
                                          planet::PlanetDescriptor& out_descriptor,
                                          std::string& out_error)

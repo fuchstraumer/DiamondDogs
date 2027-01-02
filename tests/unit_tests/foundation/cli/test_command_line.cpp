@@ -688,3 +688,28 @@ TEST(CommandLineTest, ConvertPacingParsesValidAndRejectsInvalid)
     EXPECT_FALSE(foundation::ConvertPacing("cadence:").has_value());
     EXPECT_FALSE(foundation::ConvertPacing("bogus").has_value());
 }
+
+TEST(CommandLineTest, FormatErrorWithoutFlag)
+{
+    const CliResult result
+    {
+        .Code = CliCode::UnknownFlag,
+        .Flag = {},
+        .Detail = "Something went wrong.",
+    };
+
+    EXPECT_EQ(foundation::cli::FormatError("MyApp", result), "MyApp: Something went wrong. (UnknownFlag)");
+}
+
+TEST(CommandLineTest, FormatErrorWithFlag)
+{
+    const CliResult result
+    {
+        .Code = CliCode::OutOfRange,
+        .Flag = "--count=99",
+        .Detail = "Value \"99\" is outside [0, 10].",
+    };
+
+    EXPECT_EQ(foundation::cli::FormatError("MyApp", result),
+              "MyApp: --count=99: Value \"99\" is outside [0, 10]. (OutOfRange)");
+}

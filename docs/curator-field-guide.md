@@ -15,6 +15,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-GPU-05 | GPU | Mixed CPU+GPU edits trigger redundant `GpuProgram` builds or mis-home recipes | Project GPU-only shape (`ExtractGpuShape`); re-home open programs over closed LRU entries |
 | CFG-GPU-06 | GPU | `imgui_loom::Renderer` `app_image_count` drifts from `DrawPassInfo::AppImages` | Share `constexpr` count and assert imported `TextureKey` boundary in `Renderer::Attach()` |
 | CFG-GPU-07 | GPU | `LiveGraph::refuse()` clears roots on `isNewContent` without unbinding `GraphBinder` | Call `binder->Open(empty, empty)` on `isNewContent` refusal so old `GpuProgramHold` releases |
+| CFG-GPU-08 | GPU | New windowed app uses `ImGuiRenderer::OfficialVulkan` directly onto swapchain | Always present via `ColorPipe` (`ColorComposite`) + `imgui_loom` + `loom::SwapchainFrameTarget` + `color::ResolveDisplayTarget` so HDR/colorspace/`--paper-white` work automatically |
 | CFG-CPP-01 | C++ | `std::shared_ptr` in single-threaded engine, document, or GPU handle code | Flat `std::vector<T>` + invertible delta log, or non-allocating counted RAII handle (`GpuProgramHold`) |
 | CFG-CPP-02 | C++ | Per-frame `std::vector`/`std::string` heap churn in hot UI or retiring lists | `foundation::SmallVector<T, N>` (intrinsics at `-O3` for ≤ 64 B); erase via `ranges::remove_if` |
 | CFG-CPP-03 | C++ | `std::map` / `std::unordered_map` on `NodeId` or handle keys | `foundation::DenseHashMap<K, V>` (dense array + 8-byte Robin Hood buckets); `iter = map.erase(iter)` |
@@ -34,6 +35,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-ARCH-09 | Concurrency | Unpinned `root->Epoch` deref, `mwsrQueue` stop race, or non-POD `SpscRing` items | Pin atomic `globalEpoch` before `currentRoot` (`seq_cst`); drain `activeSubmitters` before `Shutdown`; send PODs over `SpscRing` + copy-on-write `DenseHashMap` snapshots |
 | CFG-ARCH-10 | Persistence | WAL open busy, partial-flush replay drift, watcher resurrection, Win32 LockFileEx read fail | Set busy_timeout before WAL; log ARIES post-images; pre-announce FileWrittenAck + tombstone deletes; lock 1-byte high sentinel (0x7FFFFFFF:0); hide OS #ifdefs in foundation/ pimpls |
 | CFG-ARCH-11 | Verity/CC | Variant JSON drift, fuzzy-flush false quarantine, per-file git watcher races, MSVC `_Find_vectorized` on 16 B IDs | Use `$type` variants; validate replay against full causal state set (`Absent` included); batch outside edits after `.git/index.lock` + quiet window; put `PreviewOverlay` & recursive `NonCook` inside `FlattenAsset`/`PrepareAssetForCook`; avoid `std::find` on 16 B structs; link `basisu_encoder` with `EXCLUDE_FROM_ALL` + `-clang:-msse4.1` |
+| CFG-ARCH-12 | Editor/UI | Idle `Draw()` calls `FlattenAsset`/`Decode`/sort/`ToUuidString()`; $O(N)$ side-table scan inside Outliner loop; CPU 3D `ImDrawList` hacks; `--frames=N` mistaken for behavioral verification | Cache panels on `(id, CommitRevision, overlay.Generation())`; use `PushID(rowIndex)` + stack buffers; index side tables in `DenseHashMap` ($O(1)$); precompute gizmo ring trig tables; use `CurrentTheme()`; draw 3D via Loom + Slang + `ColorPipe`; verify interactions with headless tests |
 | CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
 | CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
 
@@ -184,6 +186,22 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 - **Where seen:** `modules/GraphDocument/src/LiveGraph.cpp` (`LiveGraph::refuse`).
 - **Trap:** Clearing `roots` and `open` on `isNewContent` refusal without notifying `binder` leaves the previous document's `GpuProgramHold` open in `GpuBatch` until the next valid edit.
 - **Rule:** On `isNewContent` refusal, invoke `binder->Open(cc::AuthoredGraph{}, cc::IngestResult{})` so `GpuGraphBinder` releases the previous generation's GPU program immediately.
+
+### [CFG-GPU-08] Mandatory `ColorPipe` + `imgui_loom` Presentation
+- **Where seen:** `applications/Svarog/{SvarogGraph,main}.cpp`, `.github/copilot-instructions.md`.
+- **Trap:** Bootstrapping a windowed app on `ImGuiRenderer::OfficialVulkan` directly onto the swapchain bypasses display colorspace detection, HDR transfer encoding, and `--paper-white`.
+- **Rule:** Always resolve display targets via `color::ResolveDisplayTarget`, render UI into a persistent RGBA8 image with `imgui_loom::AddDrawPass` (`RunPolicy::OnTrigger`) + `imgui_loom::Renderer` (gated on `ReadyForFrame`), and composite onto `loom::SwapchainFrameTarget` via `ColorComposite` pinned from `DisplayTarget::Encoding`.
+
+### [CFG-ARCH-12] Zero-Churn Editor Panels, Generation-Tracked Overlays & Real GPU Viewports
+- **Where seen:** `applications/Svarog/`, `modules/Verity/ui/`, `modules/World/runtime/`.
+- **Traps:**
+  - Drawing 3D geometry via CPU painter-sorted `ImDrawList` triangles produces broken lighting/depth and duplicates math already in `foundation/include/math/`.
+  - Calling `FlattenAsset`, `CreateValue`, `DecodeTypedDataErased`, `RefreshFromHost` sort/rebuild, `ToUuidString()`, or `std::format` inside `Draw()` burns heap allocations and CPU every idle frame at 120 FPS.
+  - Linear-scanning `WorldLoweringSideTable::Entries` from an Outliner icon callback or `RebuildFromTables` makes per-frame draw / rebuild $O(N^2)$.
+  - Manual `MarkOverlayDirty()` scatter-calls miss edits written by `AssetInspectorPanel` into `PreviewOverlay`, leaving the viewport stale during Details scrubs.
+  - Hardcoding `MakeEditorTheme()` in shared panels (`CookHealthPanel`) ignores the active theme (`CurrentTheme()`).
+  - Accepting `--frames=N` exit 0 as proof that picking, gizmos, or color widgets work hides broken interaction logic.
+- **Rules:** Render 3D viewports through Loom + Slang + `ColorPipe` using `foundation/include/math/` SIMD types (`ToVector`, `Quaternion::Conjugate()`). Track `vy::PreviewOverlay::Generation()` monotonically so viewport and inspector caches invalidate automatically on any preview mutation. Cache decoded inspector values and outliner rows on `(id, CommitRevision, overlayGeneration)` and clear cache on commit so rejected edits snap back. Use `ImGui::PushID(rowIndex)` and stack buffers instead of per-frame `std::string` formatting, index side tables in `DenseHashMap` / flat arrays ($O(1)$), precompute gizmo ring `(cos, sin)` tables, use `dd::ui::CurrentTheme()`, and pair UI/viewport features with headless interaction tests.
 
 ---
 

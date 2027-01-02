@@ -48,9 +48,8 @@ enum class GpuMgDebugPoint : uint8_t
     InB = 1,
     AfterZeroX = 2,
     AfterPreX = 3,
-    AfterPreR = 4,
-    AfterResidualR = 5,
-    AfterRestrictCoarseB = 6,
+    AfterResidualR = 4,
+    AfterRestrictCoarseB = 5,
 };
 
 struct GpuSolverConfig

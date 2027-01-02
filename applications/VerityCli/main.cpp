@@ -5,6 +5,7 @@
 #include "verity/AssetFile.hpp"
 #include "verity/AssetIndex.hpp"
 #include "verity/AssetMerge.hpp"
+#include "verity/AssetPath.hpp"
 #include "verity/AssetValidator.hpp"
 #include "verity/BlobStore.hpp"
 #include "verity/TypeRegistry.hpp"
@@ -13,7 +14,6 @@
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
 #include "verity/tools/VerityTools.hpp"
-#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -45,112 +45,6 @@ void OnHostSignal(int signal_value) noexcept
 {
     static_cast<void>(signal_value);
     g_HostStopRequested.store(true, std::memory_order_release);
-}
-
-bool EndsWithVyJson(std::string_view text) noexcept
-{
-    constexpr std::string_view k_Suffix{ ".vy.json" };
-    return text.size() >= k_Suffix.size() && text.substr(text.size() - k_Suffix.size()) == k_Suffix;
-}
-
-bool IsSixHexDigits(std::string_view text) noexcept
-{
-    if (text.size() != 6u)
-    {
-        return false;
-    }
-
-    for (const char ch : text)
-    {
-        const bool isHex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
-
-        if (!isHex)
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-std::string NormalizeSlashes(const std::filesystem::path& path)
-{
-    std::string text = path.generic_string();
-    std::ranges::replace(text, '\\', '/');
-    return text;
-}
-
-std::string ComputeLogicalPath(std::string_view relative_path)
-{
-    std::string_view stem = relative_path;
-
-    if (EndsWithVyJson(stem))
-    {
-        stem.remove_suffix(8u);
-    }
-
-    const size_t lastSlash = stem.rfind('/');
-    const std::string_view dir = lastSlash == std::string_view::npos ? std::string_view{} : stem.substr(0u, lastSlash);
-    const std::string_view fileName =
-        lastSlash == std::string_view::npos ? stem : stem.substr(lastSlash + 1u);
-
-    const size_t lastDot = fileName.rfind('.');
-
-    if (lastDot != std::string_view::npos && lastDot > 0u)
-    {
-        const std::string_view beforeType = fileName.substr(0u, lastDot);
-        const size_t hexDot = beforeType.rfind('.');
-
-        if (hexDot != std::string_view::npos && hexDot > 0u && IsSixHexDigits(beforeType.substr(hexDot + 1u)))
-        {
-            const std::string_view slug = beforeType.substr(0u, hexDot);
-            return dir.empty() ? std::string{ slug } : std::string{ dir } + "/" + std::string{ slug };
-        }
-    }
-
-    return std::string{ stem };
-}
-
-std::vector<std::filesystem::path> CollectAssetFiles(const std::filesystem::path& assets_root)
-{
-    std::vector<std::filesystem::path> files;
-    std::error_code existsEc;
-
-    if (!std::filesystem::is_directory(assets_root, existsEc) || existsEc)
-    {
-        return files;
-    }
-
-    std::error_code iterEc;
-    std::filesystem::recursive_directory_iterator iter{
-        assets_root,
-        std::filesystem::directory_options::skip_permission_denied,
-        iterEc,
-    };
-    const std::filesystem::recursive_directory_iterator end;
-
-    while (!iterEc && iter != end)
-    {
-        std::error_code fileEc;
-
-        if (iter->is_regular_file(fileEc) && !fileEc)
-        {
-            const std::string name = iter->path().filename().string();
-
-            if (EndsWithVyJson(name))
-            {
-                files.push_back(iter->path());
-            }
-        }
-
-        iter.increment(iterEc);
-    }
-
-    std::ranges::sort(files, [](const std::filesystem::path& left, const std::filesystem::path& right)
-    {
-        return NormalizeSlashes(left) < NormalizeSlashes(right);
-    });
-    return files;
 }
 
 std::string SeverityLabel(vy::DiagnosticSeverity severity) noexcept
@@ -272,7 +166,7 @@ int32_t RunInit(std::span<const std::string_view> args)
         }
     }
 
-    std::cout << "Initialized Verity project at " << NormalizeSlashes(root) << "\n";
+    std::cout << "Initialized Verity project at " << vy::detail::NormalizeSlashes(root) << "\n";
     return 0;
 }
 
@@ -295,7 +189,7 @@ int32_t RunCheck(std::span<const std::string_view> args)
         return 1;
     }
 
-    const std::vector<std::filesystem::path> files = CollectAssetFiles(assetsRoot);
+    const std::vector<std::filesystem::path> files = vy::detail::CollectAssetFiles(assetsRoot);
     std::vector<vy::ProjectAssetEntry> entries;
     entries.reserve(files.size());
     int32_t errorCount = 0;
@@ -304,8 +198,9 @@ int32_t RunCheck(std::span<const std::string_view> args)
     {
         std::error_code relEc;
         const std::filesystem::path rel = std::filesystem::relative(file, assetsRoot, relEc);
-        const std::string normalizedRel = relEc ? NormalizeSlashes(file.filename()) : NormalizeSlashes(rel);
-        const std::string diskPath = NormalizeSlashes(file);
+        const std::string normalizedRel =
+            relEc ? vy::detail::NormalizeSlashes(file.filename()) : vy::detail::NormalizeSlashes(rel);
+        const std::string diskPath = vy::detail::NormalizeSlashes(file);
         const std::optional<std::string> text = foundation::io::ReadTextFile(file);
 
         if (!text.has_value())
@@ -375,7 +270,7 @@ int32_t RunCheck(std::span<const std::string_view> args)
 
         entries.push_back(vy::ProjectAssetEntry
         {
-            .LogicalPath = ComputeLogicalPath(normalizedRel),
+            .LogicalPath = vy::detail::ComputeLogicalPathAndSlug(normalizedRel).LogicalPath,
             .DiskPath = diskPath,
             .Document = std::move(read.Document),
             .Refs = std::move(read.Refs),
@@ -551,7 +446,7 @@ int32_t RunAdopt(std::span<const std::string_view> args)
         return 1;
     }
 
-    std::cout << adopted.Id.ToUuidString() << " " << NormalizeSlashes(adopted.OutputPath) << "\n";
+    std::cout << adopted.Id.ToUuidString() << " " << vy::detail::NormalizeSlashes(adopted.OutputPath) << "\n";
     return 0;
 }
 
@@ -753,7 +648,7 @@ int32_t RunHost(std::span<const std::string_view> args)
     if (!opened.Succeeded())
     {
         std::cerr << "ERROR " << vy::ToString(opened.Code) << ": Failed to open host at "
-                  << NormalizeSlashes(root) << "\n";
+                  << vy::detail::NormalizeSlashes(root) << "\n";
 
         for (const vy::VerityDiagnostic& diagnostic : opened.Diagnostics)
         {

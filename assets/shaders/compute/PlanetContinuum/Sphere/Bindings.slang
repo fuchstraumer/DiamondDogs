@@ -121,8 +121,12 @@ struct SphereUniforms
     float PlateDrift;
     // cell >> RainShift is the entry of RainIn.
     uint RainShift;
-    // 1: the sheet is made of elements round the corners of the cells (Corner.slang), 0: of forces on their sides.
-    uint UsesCorners;
+    // Share of the mud at a trench that is scraped off the plate and sticks under the coast (ScrapeGrowthAt); 0 = off.
+    float TrenchScrape;
+    // Height (km) that the friction of a plate could hold up if it sank straight down: friction / (crust density * gravity).
+    float ScrapeStandKm;
+    // How much more push (km/My) a quiet coast needs to start a trench than a trench needs to go on (SlabStepCS); 0 = no more.
+    float QuietCoastKmPerMy;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -278,7 +282,7 @@ RWStructuredBuffer<float> DynamicTopoOut;
 StructuredBuffer<float> DynamicTopoIn;
 
 // x = the sea level of the last capture's solve (km), y = the sphere mean of dynamic topography then (km; the sea
-// solve and the atlas remove it). The CPU writes both after each solve. The sink measures against them.
+// solve and the atlas remove it), z = the largest MudShareIn. The CPU writes them after each solve. The sink measures against them.
 [ls_resource_tags("SameAs:SeaState")]
 StructuredBuffer<float4> SeaStateIn;
 
@@ -299,6 +303,24 @@ StructuredBuffer<float> RainIn;
 // Wear of coasts by waves (km per My). The CPU writes it with the basin targets; 0 without --wave-wear.
 [ls_resource_tags("SameAs:WaveWear")]
 StructuredBuffer<float> WaveWearIn;
+
+// The share of its room that a margin cell fills in one step: mud stays on the piece of crust that sheds it. The CPU writes it
+// with the basin targets.
+[ls_resource_tags("SameAs:MudShare")]
+StructuredBuffer<float> MudShareIn;
+
+// Mud that the rivers bring to this cell of sea floor (km per My), below zero in a closed sea. The CPU writes it with the basin targets.
+[ls_resource_tags("SameAs:SeaMudSource")]
+StructuredBuffer<float> SeaMudSourceIn;
+// Mud that rides on the sea floor (km)
+[ls_resource_tags("SameAs:SeaMud")]
+StructuredBuffer<float> SeaMudIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SeaMud")]
+RWStructuredBuffer<float> SeaMudOut;
+[ls_resource_tags("SameAs:SeaMudNext")]
+StructuredBuffer<float> SeaMudNextIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SeaMudNext")]
+RWStructuredBuffer<float> SeaMudNextOut;
 
 // Lava of the separate volcanoes. x = arc crust (km/My), y = hotspot crust (km/My), z = height of the cone over what its rock can carry,
 // w = hotspot index + 1. The CPU writes it with the basin targets; 0 without --arc-groups and --hotspot-groups.
@@ -354,6 +376,17 @@ StructuredBuffer<float4> PlateTurnIn;
 // Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
 [ls_resource_tags("SameAs:MantleSources")]
 StructuredBuffer<float4> MantleSourcesIn;
+// The sources that do something in this step (MantleAwakeCS). Entry 0: x = their number. Then, in the order of the
+// sources: x = source, y = its first entry in MantleSamples.
+[ls_resource_tags("Access:WriteOnly SameAs:MantleAwake")]
+RWStructuredBuffer<uint2> MantleAwakeOut;
+[ls_resource_tags("SameAs:MantleAwake")]
+StructuredBuffer<uint2> MantleAwakeIn;
+// xyz = place of a sample point of an awake source (unit vector), w = how strong the source is now.
+[ls_resource_tags("Access:WriteOnly SameAs:MantleSamples")]
+RWStructuredBuffer<float4> MantleSamplesOut;
+[ls_resource_tags("SameAs:MantleSamples")]
+StructuredBuffer<float4> MantleSamplesIn;
 
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0)
 [ls_resource_tags("SameAs:Vel")]
@@ -367,6 +400,11 @@ StructuredBuffer<float4> VelIn;
 RWStructuredBuffer<float4> CellCoeffOut;   // x = m, y = a, z = C, w = gpe
 [ls_resource_tags("SameAs:CellCoeff")]
 StructuredBuffer<float4> CellCoeffIn;
+// Which cells are land, one bit each (MgLandBitsCS). Most solver passes need no more of CellCoeff than this.
+[ls_resource_tags("Access:WriteOnly SameAs:LandBits")]
+RWStructuredBuffer<uint> LandBitsOut;
+[ls_resource_tags("SameAs:LandBits")]
+StructuredBuffer<uint> LandBitsIn;
 
 [ls_resource_tags("SameAs:CellForce Access:WriteOnly")]
 RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = 0
@@ -378,11 +416,11 @@ RWStructuredBuffer<float4> CellGradOut;    // 2x2 tangent velocity gradient (g11
 [ls_resource_tags("SameAs:CellGrad")]
 StructuredBuffer<float4> CellGradIn;
 
-[ls_resource_tags("Access:WriteOnly SameAs:EdgeTraction")]
-RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from A to B), w = 0
-[ls_resource_tags("SameAs:EdgeTraction")]
-StructuredBuffer<float4> EdgeTractionIn;
-// With corner elements the traction buffer holds two float4 per corner: the forces on its four cells
+// Two float4 per corner: the forces of its element on its four cells (Corner.slang)
+[ls_resource_tags("Access:WriteOnly SameAs:CornerForce")]
+RWStructuredBuffer<float4> CornerForceOut;
+[ls_resource_tags("SameAs:CornerForce")]
+StructuredBuffer<float4> CornerForceIn;
 [ls_resource_tags("SameAs:CornerCells")]
 StructuredBuffer<uint4> CornerCellsIn;      // the cells round a corner in order, k_NoCell where only three meet
 [ls_resource_tags("SameAs:CellCorners")]
@@ -528,22 +566,26 @@ StructuredBuffer<float> ProlongNormIn;
 [ls_resource_tags("SameAs:RestrictStart")]
 StructuredBuffer<uint> RestrictStartIn;
 [ls_resource_tags("SameAs:RestrictList")]
-StructuredBuffer<uint2> RestrictListIn;
+StructuredBuffer<uint> RestrictListIn;         // fine cell * 4 + slot
 
 // ==== [setup] and [iteration] Cross-level reads ====
 // Cross-level reads, named "Fine<root>In" or "Coarse<root>In". SphereGraph's bindOtherLevel binds each one to
 // "<that level's prefix><root>". BindByName finds no key for these names, so a pass that forgets it fails (LM103).
 StructuredBuffer<float4> FineCellCoeffIn;
-StructuredBuffer<float4> CoarseCellCoeffIn;
+StructuredBuffer<uint> FineLandBitsIn;
+StructuredBuffer<uint> CoarseLandBitsIn;
 StructuredBuffer<float2> FineMgRIn;
 StructuredBuffer<float2> CoarseMgXIn;
 StructuredBuffer<float4> FineProlongWIn;
 StructuredBuffer<float> FineProlongNormIn;
 StructuredBuffer<float4> CoarseCellPosIn;
-StructuredBuffer<float4> FineGalFrameWIn;
+StructuredBuffer<uint4> FineGalFrameWIn;
 StructuredBuffer<uint> FineApRowStartIn;
 StructuredBuffer<uint> FineApColsIn;
 StructuredBuffer<float4> FineApBlocksIn;
+StructuredBuffer<uint> CoarseRestrictStartIn;
+StructuredBuffer<uint> CoarseRestrictListIn;
+StructuredBuffer<float> CoarseGalInverseIn;
 
 // ==== [setup] R A P factors, smoother blocks and the coarsest inverse: rebuilt once per step ====
 // A P on a fine level: block CSR with coarse columns (ascending), and the row of each block
@@ -556,11 +598,11 @@ StructuredBuffer<uint> ApRowOfIn;
 [ls_resource_tags("Access:WriteOnly SameAs:ApBlocks")]
 RWStructuredBuffer<float4> ApBlocksOut;
 [ls_resource_tags("SameAs:GalFrameW")]
-StructuredBuffer<float4> GalFrameWIn;
+StructuredBuffer<uint4> GalFrameWIn;
 
-// R A P factors on a fine level: 4 blocks per cell, the frame change to each prolongation target times its weight
+// R A P factors on a fine level: 4 per cell, the frame change to each prolongation target times its weight (PackTurn)
 [ls_resource_tags("Access:WriteOnly SameAs:GalFrameW")]
-RWStructuredBuffer<float4> GalFrameWOut;
+RWStructuredBuffer<uint4> GalFrameWOut;
 // The row of each block of this level's operator (the inverse of GalRowStart)
 [ls_resource_tags("SameAs:GalRowOf")]
 StructuredBuffer<uint> GalRowOfIn;

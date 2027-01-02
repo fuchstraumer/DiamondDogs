@@ -4,6 +4,7 @@
 #include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
+#include "SphereMud.hpp"
 #include "SpherePlateDrift.hpp"
 #include "SphereRain.hpp"
 #include "SphereRifts.hpp"
@@ -52,6 +53,7 @@ SurfaceUpdate::SurfaceUpdate(const SphereMeshData& mesh_data,
     waves{},
     rain{ MakeRainField(mesh_data.Order, k_RainOrder) },
     rivers{},
+    mud{},
     terraneIds{},
     lowShare{},
     plateGrid{}
@@ -186,6 +188,7 @@ void SurfaceUpdate::RunSlowProcesses(const SurfaceMoment& moment)
     }
 
     updateRivers(moment);
+    updateMud(moment);
     updateRifts(moment);
     updatePlateDrift(moment);
     result.IsThere = true;
@@ -226,6 +229,30 @@ void SurfaceUpdate::updateRivers(const SurfaceMoment& moment)
     const RiverLaw law = MakeRiverLaw(options, std::max(k_SurfaceUpdateMy, moment.StepMy));
     SolveRivers(mesh, Map.ElevationKm, Map.SeaLevelKm, Map.Flood, Map.Basins, lowShare, rain, law, rivers);
     std::swap(host.Pending.RiverWear, rivers.WearKmPerMy);
+}
+
+void SurfaceUpdate::updateMud(const SurfaceMoment& moment)
+{
+    const MudSurface surface
+    {
+        .ThicknessKm = Fields.ThicknessKm,
+        .AboveSeaKm = Map.AboveSeaKm,
+        .OceanState = Fields.OceanState,
+        .BasinTargetKm = Map.Basins.FillTargetKm,
+        .RiverWearKmPerMy = host.Pending.RiverWear,
+        .WaveWearKmPerMy = host.Pending.WaveWear,
+    };
+    // one rain for the slopes of the planet: only the shares of its pieces count
+    SolveMud(mesh, surface, MakeMudLaw(mesh, options, moment.StepMy, rain.At(0u)), mud);
+    host.Pending.MudShare = mud.RoomShare;
+    host.Pending.SeaState[2] = mud.LargestShare;
+
+    if (HasSeaMud(options))
+    {
+        const std::span<const uint32_t> receiver = HasRivers(options) ? rivers.Receiver : Map.Flood.Receiver;
+        SolveSeaMud(mesh, Map.Flood, receiver, mud.CellShedKm, moment.StepMy, seaMud);
+        host.Pending.SeaMudSource = seaMud.SourceKmPerMy;
+    }
 }
 
 void SurfaceUpdate::updateRifts(const SurfaceMoment& moment)

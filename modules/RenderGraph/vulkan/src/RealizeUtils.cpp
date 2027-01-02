@@ -26,6 +26,7 @@
 #include "alias/Packing.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/CompiledData.hpp"
+#include "compile/Uses.hpp"
 #include "containers/SmallVector.hpp"
 #include "freeze/FrozenGraph.hpp"
 #include "size/SizedGraph.hpp"
@@ -90,7 +91,6 @@ namespace
     ImageType ImageTypeOf(lodestone::TextureDimension dimension);
     ImageViewType ViewTypeOf(const SizedResource& sized, int32_t layers);
     int32_t MipCountOf(const MipSource& mips, const ImageExtent& extent);
-    rhi::PipelineStage PipelineStagesOf(lodestone::ShaderStageKind kinds);
     BufferUsageBits UsageOf(const CompiledData& data, int32_t row, CpuAccess cpu);
     int32_t GroupCountOf(const CompiledData& data, int32_t pass);
 
@@ -523,7 +523,7 @@ void CreateLoomFrameBuffer(GraphImpl& graph)
             continue;
         }
 
-        const rhi::PipelineStage stages = PipelineStagesOf(slot.Stages);
+        const rhi::PipelineStage stages = compile::ToPipelineStages(slot.Stages);
 
         for (const StageBufferUsage& stage : k_StageBufferUsages)
         {
@@ -702,34 +702,6 @@ namespace
         }
 
         return count;
-    }
-
-    // A slot's reflected shader stages as pipeline stages
-    rhi::PipelineStage PipelineStagesOf(lodestone::ShaderStageKind kinds)
-    {
-        constexpr std::pair<lodestone::ShaderStageKind, rhi::PipelineStage> k_Table[]
-        {
-            { lodestone::ShaderStageKind::Vertex, rhi::PipelineStage::VertexShader },
-            { lodestone::ShaderStageKind::Fragment, rhi::PipelineStage::FragmentShader },
-            { lodestone::ShaderStageKind::Compute, rhi::PipelineStage::ComputeShader },
-            { lodestone::ShaderStageKind::Task, rhi::PipelineStage::TaskShader },
-            // Slang's name for the task stage
-            { lodestone::ShaderStageKind::Amplification, rhi::PipelineStage::TaskShader },
-            { lodestone::ShaderStageKind::Mesh, rhi::PipelineStage::MeshShader },
-        };
-
-        const uint32_t bits = static_cast<uint32_t>(kinds);
-        rhi::PipelineStage result = rhi::PipelineStage::None;
-
-        for (const auto& [kind, stage] : k_Table)
-        {
-            if ((bits & static_cast<uint32_t>(kind)) != 0u)
-            {
-                result |= stage;
-            }
-        }
-
-        return result;
     }
 
     // Every GPU use of a buffer row, in RhiResources' usage bits, and the CPU copy that its CpuAccess needs.

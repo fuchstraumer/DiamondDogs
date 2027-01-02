@@ -10,6 +10,8 @@ set(EDITOR_UI_TEST_SOURCES
     test_search_menu.cpp
     test_ask_dialog.cpp
     test_inspector_rows.cpp
+    test_rotation.cpp
+    test_inspector_color.cpp
 )
 
 add_unit_test_target(editor_ui_tests

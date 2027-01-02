@@ -141,6 +141,8 @@ private:
     void processMessage(FillResourceMessage&& message);
     void processMessage(MapResourceMessage&& message);
     void processMessage(UnmapResourceMessage&& message);
+    void processMessage(MapBuffersMessage&& message);
+    void processMessage(UnmapBuffersMessage&& message);
     void processMessage(CopyResourceMessage&& message);
     void processMessage(CopyResourceContentsMessage&& message);
     void processMessage(TransferSetMessage&& message);

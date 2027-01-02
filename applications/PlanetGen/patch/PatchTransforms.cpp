@@ -1861,11 +1861,7 @@ namespace
         const math::Double3 east = (eastLen > 1e-12)
             ? math::Double3{ rawEast.x / eastLen, rawEast.y / eastLen, 0.0 }
             : math::Double3{ 0.0, 1.0, 0.0 };
-        const math::Double3 north{
-            center.y * east.z - center.z * east.y,
-            center.z * east.x - center.x * east.z,
-            center.x * east.y - center.y * east.x,
-        };
+        const math::Double3 north = center.Cross(east);
         return TangentBasis{ center, east, north };
     }
 

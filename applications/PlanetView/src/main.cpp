@@ -15,7 +15,6 @@
 #include "InputFrame.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
-#include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "PassBuilders.hpp"
 #include "PlanetCamera.hpp"
@@ -129,19 +128,6 @@ namespace
                              std::sin(latitude));
     }
 
-    [[nodiscard]] color::DisplayEncoding EncodingForSwapchain(const Swapchain& swapchain) noexcept
-    {
-        switch (swapchain.ColorSpace())
-        {
-        case ColorSpace::Extended_sRGB_Linear:
-            return color::DisplayEncoding::ScRgbLinear;
-        case ColorSpace::HDR10_ST2084:
-            return color::DisplayEncoding::Hdr10Pq;
-        default:
-            return color::DisplayEncoding::SrgbNonlinear;
-        }
-    }
-
     [[nodiscard]] std::optional<capture::CaptureEncoding> CaptureEncodingFor(ColorSpace color_space) noexcept
     {
         switch (color_space)
@@ -154,16 +140,6 @@ namespace
             return capture::CaptureEncoding::HDR10_PQ;
         default:
             return std::nullopt;
-        }
-    }
-
-    void PrintDiagnostics(const loom::CollectingSink& sink)
-    {
-        for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
-        {
-            std::cerr << std::format("{} {}: {} (pass '{}', resource '{}')\n", loom::ToString(diagnostic.Code),
-                                     loom::ToString(diagnostic.Severity), loom::SummaryOf(diagnostic.Code),
-                                     diagnostic.Pass.Name, diagnostic.Resource.Name);
         }
     }
 
@@ -406,7 +382,7 @@ namespace
         if (!compiled.has_value())
         {
             std::cerr << "Compile failed\n";
-            PrintDiagnostics(arguments.Sink);
+            std::cerr << loom::FormatText(arguments.Sink.Diagnostics());
             return nullptr;
         }
 
@@ -818,7 +794,7 @@ namespace
         {
             .Format = swapchain.ImageFormat(),
             .Space = swapchain.ColorSpace(),
-            .Encoding = EncodingForSwapchain(swapchain),
+            .Encoding = color::EncodingOf(swapchain.ColorSpace()),
         };
         const color::DisplayTarget display =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities, surfaceChoice, color::DisplayOverrides{});
@@ -892,7 +868,7 @@ namespace
 
         if (sink.ErrorCount() != 0)
         {
-            PrintDiagnostics(sink);
+            std::cerr << loom::FormatText(sink.Diagnostics());
             return 1;
         }
 

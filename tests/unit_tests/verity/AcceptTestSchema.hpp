@@ -81,7 +81,7 @@ inline void ValidateItem(const void* value, std::vector<vy::VerityDiagnostic>& d
 inline bool RegisterAcceptTestTypes(vy::TypeRegistry& registry)
 {
     const vy::RegisterResult itemRes =
-        registry.Register<Item, foundation::reflect::SchemaHash<Item>()>(
+        registry.Register<Item>(
             vy::TypeRegistrationSpec
             {
                 .Name = std::string{ k_ItemTypeName },

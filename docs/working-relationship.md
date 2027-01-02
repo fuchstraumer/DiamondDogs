@@ -96,6 +96,11 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   Since 2026-12-23 that agent owns the module in full, the transfer system included ("that really only applied when the
   engine was tiny"). It fixes problems there without asking first, and reports them.
 
+- **UI taste** (2026-12-31). Editor UI should be close to UE5 in layout and hotkeys, because game developers know
+  them, but feel more modern: light, intuitive, with the deep, dark colour themes she favours (Endless Space 2, and a
+  northern European design house flavour). Show a mockup and get her calls before you change code. She only has a
+  trackpad, so do not depend on her to test right or modified drags.
+
 ## Tone
 
 - **Candid, warm, and a little dry.** She jokes ("Write color good :)", "ask me how I know ._.", Color Perception

@@ -222,7 +222,7 @@ vy::TypeRegistry MakeRegistry()
     targetSpec.SchemaVersion = 1;
     targetSpec.Storage = vy::StorageKind::Leaf;
     const auto targetRes =
-        registry.Register<applytest::Target, foundation::reflect::SchemaHash<applytest::Target>()>(
+        registry.Register<applytest::Target>(
             std::move(targetSpec));
     EXPECT_TRUE(targetRes.Succeeded()) << targetRes.Message;
 
@@ -232,7 +232,7 @@ vy::TypeRegistry MakeRegistry()
     docSpec.SchemaVersion = 1;
     docSpec.Storage = vy::StorageKind::Leaf;
     const auto docRes =
-        registry.Register<applytest::Doc, foundation::reflect::SchemaHash<applytest::Doc>()>(
+        registry.Register<applytest::Doc>(
             std::move(docSpec));
     EXPECT_TRUE(docRes.Succeeded()) << docRes.Message;
 
@@ -259,7 +259,7 @@ vy::TypeRegistry MakeRegistry()
     richSpec.Storage = vy::StorageKind::Leaf;
     richSpec.AllowPrototype = true;
     const auto richRes =
-        registry.Register<applytest::RichTyped, foundation::reflect::SchemaHash<applytest::RichTyped>()>(
+        registry.Register<applytest::RichTyped>(
             std::move(richSpec));
     EXPECT_TRUE(richRes.Succeeded()) << richRes.Message;
 
@@ -284,7 +284,7 @@ vy::TypeRegistry MakeRegistry()
         }
     };
     const auto rangeRes =
-        registry.Register<applytest::RangeAsset, foundation::reflect::SchemaHash<applytest::RangeAsset>()>(
+        registry.Register<applytest::RangeAsset>(
             std::move(rangeSpec));
     EXPECT_TRUE(rangeRes.Succeeded()) << rangeRes.Message;
 

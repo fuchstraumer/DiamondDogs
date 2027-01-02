@@ -44,6 +44,7 @@ set(foundation_cli_source_files
     "src/cli/CommandLine.cpp")
 
 set(foundation_content_source_files
+    "include/content/BinaryIo.hpp"
     "include/content/ByteStreamSink.hpp"
     "include/content/BytesSink.hpp"
     "include/content/CanonicalSink.hpp"
@@ -56,6 +57,7 @@ set(foundation_content_source_files
     "include/content/Key.hpp"
     "include/content/RecipeKey.hpp"
     "include/content/TextSink.hpp"
+    "src/content/BinaryIo.cpp"
     "src/content/ByteStreamSink.cpp"
     "src/content/BytesSink.cpp"
     "src/content/EncodeErased.cpp"
@@ -138,6 +140,8 @@ endif()
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
     "include/reflect/BuildInput.hpp"
+    "include/reflect/FiniteCheck.hpp"
+    "include/reflect/MathReflect.hpp"
     "include/reflect/SchemaHash.hpp"
     "include/reflect/TypeInfo.hpp"
     "include/reflect/ValueAccess.hpp"
@@ -200,11 +204,13 @@ elseif(UNIX)
 endif()
 
 set(utility_source_files
+    "include/utility/AsciiText.hpp"
     "include/utility/Delegate.hpp"
     "include/utility/EnumFlagUtils.hpp"
     "include/utility/MulticastDelegate.hpp"
     "include/utility/NearestNames.hpp"
     "include/utility/TaggedBool.hpp"
+    "src/utility/AsciiText.cpp"
     "src/utility/NearestNames.cpp")
 
 set(reactors_source_files

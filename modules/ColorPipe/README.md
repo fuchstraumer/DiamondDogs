@@ -127,7 +127,7 @@ Its zone colors are in two places: `k_FalseColorZonesSrgb` in `ColorComposite.cp
    relative to paper white, and no channel may exceed `display.Headroom()`.
 2. Add a value to `TonemapperKind` in `DisplayTarget.hpp`, if it is not there yet. `KhronosNeutral` and `AgX` exist
    already.
-3. In `ColorPipe.cpp`, add the kind to `k_WrittenTonemappers`, and make `TonemapperTypeName` return the struct name.
+3. In `ColorPipe.cpp`, add the kind to `k_WrittenTonemappers`, and make `ToString(TonemapperKind)` in `DisplayTarget.cpp` return the struct name.
 4. In `ColorComposite.cpp`, add the double-precision reference to `Tonemap`.
 5. In `ColorPipeTest`, add the kind to the tonemapper list. In `color_pipe_tests`, add the unit tests of the
    reference.

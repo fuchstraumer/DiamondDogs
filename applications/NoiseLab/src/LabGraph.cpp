@@ -1,5 +1,6 @@
 #include "LabGraph.hpp"
 #include "Declarations.hpp"
+#include "DisplayTarget.hpp"
 #include "GraphBuilder.hpp"
 #include "ImGuiLoomRenderer.hpp"
 #include "ImageDataFormats.hpp"
@@ -31,7 +32,6 @@ namespace
     constexpr loom::PassKey k_CompositePass{ "NoiseLab.Composite" };
     constexpr loom::ParamsKey<CompositeParams> k_CompositeParams{ "NoiseLab.CompositeParams" };
 
-    [[nodiscard]] std::string_view EncodingName(color::DisplayEncoding encoding) noexcept;
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateBlackImage(ResourceContext& resources, const char* name);
 }
 
@@ -116,7 +116,7 @@ void DeclareLabGraph(loom::GraphBuilder& graph, color::DisplayEncoding encoding)
     {
         pass.Shaders("ColorComposite", "ColorCompositeVS", "ColorCompositeFS");
         pass.Pin("TONEMAPPER", loom::AxisValue::Interface("Passthrough"));
-        pass.Pin("ENCODE", loom::AxisValue::EnumCase(EncodingName(encoding)));
+        pass.Pin("ENCODE", loom::AxisValue::EnumCase(color::ToString(encoding)));
         pass.Bind(composite::SceneTarget, k_Scene);
         pass.Bind(composite::UiTarget, k_Ui);
         pass.Bind(composite::BloomTarget, k_Bloom);
@@ -181,19 +181,6 @@ void DestroyCompositeInputs(ResourceContext& resources, const CompositeInputs& i
 
 namespace
 {
-    std::string_view EncodingName(color::DisplayEncoding encoding) noexcept
-    {
-        switch (encoding)
-        {
-        case color::DisplayEncoding::ScRgbLinear:
-            return "ScRgbLinear";
-        case color::DisplayEncoding::Hdr10Pq:
-            return "Hdr10Pq";
-        default:
-            return "SrgbNonlinear";
-        }
-    }
-
     rhi::ResourceFuture<GraphicsResource> CreateBlackImage(ResourceContext& resources, const char* name)
     {
         const std::array<uint16_t, 4> black{};

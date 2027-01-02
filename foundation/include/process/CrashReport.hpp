@@ -10,6 +10,9 @@ namespace foundation::process
      *  chains back to debuggers and Windows Error Reporting. Call once at the start of main().
      */
     void InstallCrashReport() noexcept;
+
+    /** @brief Flushes stdout/stderr and writes a symbolized stack trace of the calling thread to stderr. */
+    void WriteCurrentStackTrace() noexcept;
 }
 
 #endif // !DIAMOND_DOGS_FOUNDATION_PROCESS_CRASH_REPORT_HPP

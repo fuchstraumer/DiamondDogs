@@ -176,8 +176,6 @@ namespace foundation::reflect
 
 namespace
 {
-    constexpr uint64_t k_SampleHash = foundation::reflect::SchemaHash<assettest::Sample>();
-    constexpr uint64_t k_EvolvingHash = foundation::reflect::SchemaHash<assettest::Evolving>();
 
     constexpr std::string_view k_AssetUuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
     constexpr std::string_view k_TargetUuid = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
@@ -238,7 +236,7 @@ namespace
             sample.ShortType = "smp";
             sample.SchemaVersion = 1;
             sample.Storage = vy::StorageKind::Leaf;
-            const vy::RegisterResult sample_result = m_Registry.Register<assettest::Sample, k_SampleHash>(sample);
+            const vy::RegisterResult sample_result = m_Registry.Register<assettest::Sample>(sample);
             ASSERT_TRUE(sample_result.Succeeded());
 
             vy::TypeRegistrationSpec evolving;
@@ -249,7 +247,7 @@ namespace
             evolving.Migrations.push_back(vy::JsonMigrationStep{ 1, 2, &RenameSpeed });
             evolving.Migrations.push_back(vy::JsonMigrationStep{ 2, 3, &AddDrag });
             const vy::RegisterResult evolving_result =
-                m_Registry.Register<assettest::Evolving, k_EvolvingHash>(evolving);
+                m_Registry.Register<assettest::Evolving>(evolving);
             ASSERT_TRUE(evolving_result.Succeeded());
 
             vy::TypeRegistrationSpec broken;
@@ -258,7 +256,7 @@ namespace
             broken.SchemaVersion = 2;
             broken.Storage = vy::StorageKind::Leaf;
             broken.Migrations.push_back(vy::JsonMigrationStep{ 1, 2, &BreakJson });
-            const vy::RegisterResult broken_result = m_Registry.Register<assettest::Evolving, k_EvolvingHash>(broken);
+            const vy::RegisterResult broken_result = m_Registry.Register<assettest::Evolving>(broken);
             ASSERT_TRUE(broken_result.Succeeded());
 
             m_Registry.Freeze();

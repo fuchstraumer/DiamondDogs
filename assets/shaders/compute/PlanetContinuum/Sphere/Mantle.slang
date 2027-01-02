@@ -33,8 +33,13 @@ static const float k_OldSeaFloorKm = -5.5f;
 static const float k_CrackHalfWidthKm = 75.0f;
 static const float k_CrackMy = 1.0f;
 static const int k_PlateTurnOrder = 6;
+// As k_MaxMantleSources in SphereConstants.hpp
+static const uint k_MaxMantleSources = 8192u;
+static const uint k_AsleepSource = 0xFFFFFFFFu;
 // Thinner crust is sea floor (Ocean.slang)
 static const float k_PlateCrustKm = 20.0f;
+
+groupshared uint gs_MantleFirstSample[k_MaxMantleSources];
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -152,6 +157,75 @@ internal uint PlateTurnCell(uint cell)
     return (levels >= 0) ? (cell >> uint(2 * levels)) : (cell << uint(-2 * levels));
 }
 
+internal bool IsCutting(float crackAsSet, float4 timing, float timeMy)
+{
+    return crackAsSet > 0.0f && timeMy >= timing.x && timeMy < timing.x + k_CrackMy;
+}
+
+// Most sources sleep at any time, and the sample points are the same for all cells. So one group lists the awake ones
+// and their points, and the cells read the list. The order stays, so that the sums of the cells keep their bits.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MantleAwakeCS(uint3 laneId : SV_GroupThreadID, uniform float timeMy)
+{
+    const uint lane = laneId.x;
+    const uint sourceCount = min(Uniforms.MantleSourceCount, k_MaxMantleSources);
+
+    for (uint s = lane; s < sourceCount; s += 256u)
+    {
+        const uint base = s * k_MantleSourceStride;
+        const float4 timing = MantleSourcesIn[base + 4u];
+        const bool isAwake = MantleEnvelope(timing, timeMy) > 0.0f || IsCutting(MantleSourcesIn[base + 7u].x, timing, timeMy);
+        gs_MantleFirstSample[s] = isAwake ? uint(MantleSourcesIn[base].w) : 0u;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (lane == 0u)
+    {
+        uint awakeCount = 0u;
+        uint sampleCount = 0u;
+
+        for (uint s = 0u; s < sourceCount; ++s)
+        {
+            const uint samples = gs_MantleFirstSample[s];
+            gs_MantleFirstSample[s] = (samples > 0u) ? sampleCount : k_AsleepSource;
+
+            if (samples > 0u)
+            {
+                ++awakeCount;
+                MantleAwakeOut[awakeCount] = uint2(s, sampleCount);
+                sampleCount += samples;
+            }
+        }
+
+        MantleAwakeOut[0] = uint2(awakeCount, 0u);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint s = lane; s < sourceCount; s += 256u)
+    {
+        const uint firstSample = gs_MantleFirstSample[s];
+
+        if (firstSample == k_AsleepSource)
+        {
+            continue;
+        }
+
+        const uint base = s * k_MantleSourceStride;
+        const float4 first = MantleSourcesIn[base + 0u];
+        const float4 axis = MantleSourcesIn[base + 1u];
+        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMy);
+        const uint sampleCount = uint(first.w);
+
+        for (uint k = 0u; k < sampleCount; ++k)
+        {
+            MantleSamplesOut[firstSample + k] = float4(MantlePointPos(first, axis, k, sampleCount, timeMy), envelope);
+        }
+    }
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, uniform float driveAlpha)
@@ -172,21 +246,24 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float3 riftMiddle = float3(0.0f, 0.0f, 0.0f);
     float3 riftPush = float3(0.0f, 0.0f, 0.0f);
     float crackStrain = 0.0f;
+    const uint awakeCount = MantleAwakeIn[0].x;
 
-    for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
+    for (uint i = 1u; i <= awakeCount; ++i)
     {
+        const uint s = MantleAwakeIn[i].x;
+        const uint firstSample = MantleAwakeIn[i].y;
         const uint base = s * k_MantleSourceStride;
         const float4 timing = MantleSourcesIn[base + 4u];
         const float4 first = MantleSourcesIn[base + 0u];
         const float4 axis = MantleSourcesIn[base + 1u];
         const float crackAsSet = MantleSourcesIn[base + 7u].x;
 
-        if (crackAsSet > 0.0f && timeMy >= timing.x && timeMy < timing.x + k_CrackMy)
+        if (IsCutting(crackAsSet, timing, timeMy))
         {
             crackStrain = max(crackStrain, crackAsSet * CrackAt(r, first, axis));
         }
 
-        const float envelope = MantleEnvelope(timing, timeMy);
+        const float envelope = MantleSamplesIn[firstSample].w;
 
         if (envelope <= 0.0f)
         {
@@ -203,29 +280,24 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
 
-        float3 toward = float3(0.0f, 0.0f, 0.0f);
-        float3 around = float3(0.0f, 0.0f, 0.0f);
-        float nearest = 0.0f;
-        float swellNearest = 0.0f;
+        float3 pull = float3(0.0f, 0.0f, 0.0f);
+        float leastOneMinusCos = 2.0f;
 
-        // Gradient of the regularized Green's function of the sphere Laplacian, -ln(1 - cos(gamma) + eps)
+        // Gradient of the regularized Green's function of the sphere Laplacian, -ln(1 - cos(gamma) + eps). Its part along r
+        // stays in the sum, because ProjectTangent takes it out of the drive at the end.
         for (uint k = 0u; k < sampleCount; ++k)
         {
-            const float3 p = MantlePointPos(first, axis, k, sampleCount, timeMy);
-            const float cosGamma = dot(r, p);
-            const float oneMinusCos = max(1.0f - cosGamma, 0.0f);
-            const float invDenom = 1.0f / (oneMinusCos + shape.x);
-            toward += (p - cosGamma * r) * invDenom;
-            around += cross(p, r) * invDenom;
-            nearest = max(nearest, exp(-oneMinusCos * shape.w));
-
-            if (swellKm != 0.0f)
-            {
-                swellNearest = max(swellNearest, exp(-oneMinusCos * invSwellEps));
-            }
+            const float3 p = MantleSamplesIn[firstSample + k].xyz;
+            const float oneMinusCos = max(1.0f - dot(r, p), 0.0f);
+            pull += p / (oneMinusCos + shape.x);
+            leastOneMinusCos = min(leastOneMinusCos, oneMinusCos);
         }
 
-        drive += envelope * (-shape.y * toward + shape.z * around);
+        const float nearest = exp(-leastOneMinusCos * shape.w);
+        const float swellNearest = (swellKm != 0.0f) ? exp(-leastOneMinusCos * invSwellEps) : 0.0f;
+
+        const float3 push = envelope * (-shape.y * pull + shape.z * cross(pull, r));
+        drive += push;
 
         if (shape.y > 0.0f && sampleCount > 1u)
         {
@@ -234,7 +306,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
 
         if (pushesPlates)
         {
-            riftPush += envelope * (-shape.y * toward + shape.z * around);
+            riftPush += push;
             riftAngles += AnglesOfLine(r, first, axis, shape.x);
             riftMiddle += first.xyz;
 
@@ -333,8 +405,10 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
     float hotspotAddT = 0.0f;
     float bestHotspotAdd = 0.0f;
     uint bestHotspotTag = 0u;
+    const bool hasWidePiles = Uniforms.HotspotScale > 0.0f && Uniforms.HotspotGroups < 1.0f;
+    const uint pileSourceCount = hasWidePiles ? Uniforms.MantleSourceCount : 0u;
 
-    for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
+    for (uint s = 0u; s < pileSourceCount; ++s)
     {
         const uint base = s * k_MantleSourceStride;
         const float4 deposit = MantleSourcesIn[base + 3u];
@@ -348,11 +422,6 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
 
         // Lobate flood-basalt LIPs (extra.x > 0) are routed on the host via geo::ClassifyDrainage into LipDepositIn
         if (extra.x > 0.0f)
-        {
-            continue;
-        }
-
-        if (Uniforms.HotspotScale <= 0.0f || Uniforms.HotspotGroups >= 1.0f)
         {
             continue;
         }

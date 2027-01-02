@@ -6,6 +6,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace color
 {
@@ -65,6 +66,19 @@ namespace color
         return encoding == DisplayEncoding::Hdr10Pq ? Rec2020 : Rec709;
     }
 
+    DisplayEncoding EncodingOf(ColorSpace color_space) noexcept
+    {
+        switch (color_space)
+        {
+        case ColorSpace::Extended_sRGB_Linear:
+            return DisplayEncoding::ScRgbLinear;
+        case ColorSpace::HDR10_ST2084:
+            return DisplayEncoding::Hdr10Pq;
+        default:
+            return DisplayEncoding::SrgbNonlinear;
+        }
+    }
+
     DisplayTarget ResolveDisplayTarget(const DisplayColorCapabilities& capabilities, const SurfaceChoice& surface, const DisplayOverrides& overrides) noexcept
     {
         const float paperWhiteNits = ResolvePaperWhiteNits(capabilities, overrides);
@@ -77,6 +91,40 @@ namespace color
         target.Encoding = surface.Encoding;
 
         return target;
+    }
+
+    std::string_view ToString(DisplayEncoding encoding) noexcept
+    {
+        switch (encoding)
+        {
+        case DisplayEncoding::SrgbNonlinear:
+            return "SrgbNonlinear";
+        case DisplayEncoding::ScRgbLinear:
+            return "ScRgbLinear";
+        case DisplayEncoding::Hdr10Pq:
+            return "Hdr10Pq";
+        default:
+            return "";
+        }
+    }
+
+    std::string_view ToString(TonemapperKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case TonemapperKind::Passthrough:
+            return "Passthrough";
+        case TonemapperKind::FalseColorEv:
+            return "FalseColorEv";
+        case TonemapperKind::KhronosNeutral:
+            return "KhronosNeutral";
+        case TonemapperKind::AgX:
+            return "AgX";
+        case TonemapperKind::AgXPunchy:
+            return "AgXPunchy";
+        default:
+            return "";
+        }
     }
 
     double HeadroomOf(const DisplayTarget& target) noexcept

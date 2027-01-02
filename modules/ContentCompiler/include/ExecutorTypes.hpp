@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace foundation
@@ -247,6 +248,21 @@ namespace cc
         bool sawChildCrash{ false };
         bool wasRefused{ false };
     };
+
+    /** @brief Reports an error diagnostic on context and returns KindStatus::Failed. */
+    [[nodiscard]] KindResult FailRun(Context& context, std::string message);
+
+    /** @brief Reports a coded error diagnostic with field path on context and returns KindStatus::Failed. */
+    [[nodiscard]] KindResult FailRun(Context& context,
+                                     DiagnosticCode code,
+                                     std::string field_path,
+                                     std::string message);
+
+    /** @brief Returns KindStatus::Succeeded. */
+    [[nodiscard]] constexpr KindResult SucceedRun() noexcept
+    {
+        return KindResult{ .Status = KindStatus::Succeeded };
+    }
 }
 
 #endif // !DIAMOND_DOGS_CC_EXECUTOR_TYPES_HPP

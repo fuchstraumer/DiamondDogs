@@ -1,8 +1,8 @@
 #include "SphereFlood.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
+#include "math/Batch.hpp"
 #include "math/BatchDouble.hpp"
-#include "math/MathWide.hpp"
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -60,7 +60,9 @@ void FloodLand(const SphereMeshData& mesh,
 
     io_flood.Waiting.assign((io_flood.LandByHeight.size() / 64u) + 1u, 0u);
     size_t next = 0u;
-    const math::IntVector8 notReached = math::IntVector8::Replicate(static_cast<int32_t>(k_NotReached));
+    using RingBatch = math::Batch<int32_t, 8>;
+
+    const RingBatch notReached = RingBatch::Replicate(static_cast<int32_t>(k_NotReached));
     // signed and unsigned forms of one type may alias
     const int32_t* const receivers = reinterpret_cast<const int32_t*>(io_flood.Receiver.data());
 
@@ -73,7 +75,7 @@ void FloodLand(const SphereMeshData& mesh,
             ++next;
 
             const int32_t* const ring = &mesh.CellRing[size_t{ cell } * 8u];
-            const math::IntVector8 around = math::IntVector8::Gather(receivers, math::IntVector8::Load(ring));
+            const RingBatch around = RingBatch::Gather(receivers, RingBatch::Load(ring));
 
             // most cells have no new neighbour, above all in the open sea
             for (uint32_t slots = around.CompareEqual(notReached).LaneBits() & slotBits; slots != 0u; slots &= slots - 1u)

@@ -1,11 +1,12 @@
 #include "SphereVolcanoes.hpp"
+#include "SphereArcPauses.hpp"
 #include "SphereConstants.hpp"
 #include "SphereNoise.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
 #include "math/BatchDouble.hpp"
 #include "math/MathDouble.hpp"
-#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -39,6 +40,12 @@ namespace
         std::vector<double> BehindKm; // behind the volcanic front, negative on the trench side
         std::vector<int32_t> IndexOfCell;
         size_t Count;
+    };
+
+    struct CollectedLava
+    {
+        std::vector<double> OfVolcano;   // sum over the cells (km/My)
+        std::vector<double> SupplyOfArc; // for each arc cell, the supply of the volcanoes around it
     };
 
     struct NearCell
@@ -89,6 +96,10 @@ namespace
                        double elapsed_my,
                        std::vector<Volcano>& io_volcanoes) noexcept;
     [[nodiscard]] ArcCells FindArcCells(const VolcanoLaw& law, const VolcanoFields& fields);
+    // Lava that each volcano gets against an even arc, padded to whole batches
+    [[nodiscard]] std::vector<double> SupplyOfVolcanoes(const ArcPauses& pauses, std::span<const Volcano> volcanoes);
+    // A new volcano goes on with the pattern of its nearest older neighbour, or else the coast would drift through the pattern.
+    [[nodiscard]] Double3 PatternAt(const SphereMeshData& mesh, const Double3& place, std::span<const Volcano> older) noexcept;
     void KeepVolcanoesOnArcs(const SphereMeshData& mesh,
                              const ArcCells& arcs,
                              double time_my,
@@ -106,15 +117,16 @@ namespace
                                double time_my,
                                uint64_t& random,
                                std::vector<Volcano>& io_volcanoes);
-    // Gives each volcano the lava of the arc around it. Returns the sum over the cells for each volcano (km/My).
-    [[nodiscard]] std::vector<double> CollectArcLava(const ArcCells& arcs,
-                                                     std::span<const Volcano> volcanoes,
-                                                     NearCells& near);
+    // Gives each volcano the lava of the arc around it, times its supply.
+    [[nodiscard]] CollectedLava CollectArcLava(const ArcCells& arcs,
+                                               std::span<const Volcano> volcanoes,
+                                               std::span<const double> supply,
+                                               NearCells& near);
     void LayArcLava(const SphereMeshData& mesh,
                     const VolcanoFields& fields,
                     const ArcCells& arcs,
                     std::span<const Volcano> volcanoes,
-                    std::span<const double> collected,
+                    const CollectedLava& collected,
                     NearCells& near,
                     VolcanoLava& io_lava);
     void LayHotspotLava(const SphereMeshData& mesh,
@@ -147,6 +159,7 @@ VolcanoLaw MakeVolcanoLaw(const RunOptions& options) noexcept
         .HasHotspots = options.HotspotGroups > 0.0,
         .ArcDepositRate = options.ArcDepositRate,
         .ArcBandWidthKm = options.ArcBandWidthKm,
+        .ArcPauses = options.ArcPauses,
         .HotspotScale = options.HotspotScale,
         .HotspotFrequency = options.DriveShape.HotspotFrequency,
         .EruptionOceanShare = options.EruptionOceanShare,
@@ -188,7 +201,8 @@ void UpdateVolcanoes(const SphereMeshData& mesh,
         const ArcCells arcs = FindArcCells(law, fields);
         KeepVolcanoesOnArcs(mesh, arcs, time_my, volcanoes);
         StartArcVolcanoes(mesh, arcs, time_my, random, near, volcanoes);
-        const std::vector<double> collected = CollectArcLava(arcs, volcanoes, near);
+        const std::vector<double> supply = SupplyOfVolcanoes(MakeArcPauses(mesh.RadiusKm, law.ArcPauses, law.Seed), volcanoes);
+        const CollectedLava collected = CollectArcLava(arcs, volcanoes, supply, near);
         LayArcLava(mesh, fields, arcs, volcanoes, collected, near, out_lava);
     }
 
@@ -315,24 +329,30 @@ namespace
 
     ArcCells FindArcCells(const VolcanoLaw& law, const VolcanoFields& fields)
     {
+        using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+        using FloatMask = math::BatchMask<math::k_FloatLanes>;
+        using Interleaved2 = math::Interleaved2<math::k_FloatLanes>;
+        using Interleaved4 = math::Interleaved4<math::k_FloatLanes>;
+
+        constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
+        constexpr uint32_t k_AllLanes = (uint32_t{ 1 } << math::k_FloatLanes) - 1u;
         const size_t nCells = fields.ThicknessKm.size();
         ArcCells arcs{};
         arcs.IndexOfCell.assign(nCells, -1);
-        const math::FloatVector8 zero = math::FloatVector8::Zero();
-        const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
-        const math::FloatVector8 noArc = math::FloatVector8::Replicate(0.5f * k_NoArcDistKm);
-        const math::FloatVector8 margin = math::FloatVector8::Replicate(static_cast<float>(k_SeaBasinThickKm));
+        const FloatBatch zero = FloatBatch::Zero();
+        const FloatBatch noArc = FloatBatch::Replicate(0.5f * k_NoArcDistKm);
+        const FloatBatch margin = FloatBatch::Replicate(static_cast<float>(k_SeaBasinThickKm));
 
-        for (size_t base = 0u; base < nCells; base += 8u)
+        for (size_t base = 0u; base < nCells; base += k_Lanes)
         {
-            // when the count is not a multiple of 8, the last group overlaps
-            const size_t first = std::min(base, nCells - 8u);
-            const math::FloatVector8x4 arc = math::LoadInterleaved4(&fields.ArcState[first * 4u]);
-            const math::FloatVector8x2 ocean = math::LoadInterleaved2(&fields.OceanState[first * 2u]);
-            const math::VectorMask8 erupts = arc.First.CompareGreater(zero) & arc.Second.CompareLess(noArc) & arc.Third.CompareGreater(zero)
-                & math::FloatVector8::Load(&fields.ThicknessKm[first]).CompareGreater(margin) & ocean.Second.CompareLessOrEqual(half);
+            // when the count is not a multiple of k_Lanes, the last group overlaps
+            const size_t first = std::min(base, nCells - k_Lanes);
+            const Interleaved4 arc = math::LoadInterleaved4<math::k_FloatLanes>(&fields.ArcState[first * 4u]);
+            const Interleaved2 ocean = math::LoadInterleaved2<math::k_FloatLanes>(&fields.OceanState[first * 2u]);
+            const FloatMask erupts = arc.First.CompareGreater(zero) & arc.Second.CompareLess(noArc) & arc.Third.CompareGreater(zero)
+                & FloatBatch::Load(&fields.ThicknessKm[first]).CompareGreater(margin) & ocean.Second.CompareGreaterOrEqual(zero);
 
-            for (uint32_t bits = erupts.LaneBits() & (0xFFu << (base - first)); bits != 0u; bits &= bits - 1u)
+            for (uint32_t bits = erupts.LaneBits() & (k_AllLanes << (base - first)); bits != 0u; bits &= bits - 1u)
             {
                 const size_t cell = first + static_cast<size_t>(std::countr_zero(bits));
                 arcs.IndexOfCell[cell] = static_cast<int32_t>(arcs.Cell.size());
@@ -385,6 +405,52 @@ namespace
         }
 
         return arcs;
+    }
+
+    std::vector<double> SupplyOfVolcanoes(const ArcPauses& pauses, std::span<const Volcano> volcanoes)
+    {
+        constexpr size_t k_Lanes = static_cast<size_t>(math::k_DoubleLanes);
+        std::vector<double> supply(((volcanoes.size() + k_Lanes - 1u) / k_Lanes) * k_Lanes, 1.0);
+
+        for (size_t base = 0u; base < volcanoes.size() && pauses.Strength > 0.0; base += k_Lanes)
+        {
+            std::array<double, k_Lanes> x{};
+            std::array<double, k_Lanes> y{};
+            std::array<double, k_Lanes> z{};
+
+            for (size_t lane = 0u; lane < std::min(k_Lanes, volcanoes.size() - base); ++lane)
+            {
+                const Double3& place = volcanoes[base + lane].Pattern;
+                x[lane] = place.x;
+                y[lane] = place.y;
+                z[lane] = place.z;
+            }
+
+            ArcSupplyAt(pauses, DoubleBatch::Load(x.data()), DoubleBatch::Load(y.data()), DoubleBatch::Load(z.data())).Store(&supply[base]);
+        }
+
+        return supply;
+    }
+
+    Double3 PatternAt(const SphereMeshData& mesh, const Double3& place, std::span<const Volcano> older) noexcept
+    {
+        double nearestKm = k_ArcVolcanoReachKm;
+        Double3 pattern = place;
+
+        // scalar, SIMD exception (b): only for the few volcanoes that start
+        for (const Volcano& volcano : older)
+        {
+            const double awayKm = (volcano.Hotspot == k_ArcVolcano) ? DistanceKm(mesh, place, volcano.Direction) : nearestKm;
+
+            if (awayKm < nearestKm)
+            {
+                nearestKm = awayKm;
+                const math::DoubleVector moved = math::ToDoubleVector(volcano.Pattern) + math::ToDoubleVector(place) - math::ToDoubleVector(volcano.Direction);
+                pattern = math::FromDoubleVector<Double3>(moved.Normalize<3>());
+            }
+        }
+
+        return pattern;
     }
 
     void KeepVolcanoesOnArcs(const SphereMeshData& mesh,
@@ -477,6 +543,7 @@ namespace
             return (a.Order != b.Order) ? (a.Order < b.Order) : (a.Cell < b.Cell);
         };
         std::ranges::sort(candidates, comesFirst);
+        const size_t olderCount = io_volcanoes.size();
 
         for (const Candidate& candidate : candidates)
         {
@@ -489,9 +556,11 @@ namespace
             const double offsetKm = 0.4 * mesh.DxKm * SeedUniform(random);
             const Double3 place = MovedBy(mesh.CellDirs[candidate.Cell], axes.Long, offsetKm / mesh.RadiusKm);
             const double size = RandomSize(random);
+            const Double3 pattern = PatternAt(mesh, place, std::span<const Volcano>{ io_volcanoes }.first(olderCount));
             io_volcanoes.push_back(Volcano
             {
                 .Direction = place,
+                .Pattern = pattern,
                 .BornMy = time_my,
                 .LifeMy = k_ArcVolcanoRestMy,
                 .Size = size,
@@ -502,7 +571,7 @@ namespace
         }
     }
 
-    std::vector<double> CollectArcLava(const ArcCells& arcs, std::span<const Volcano> volcanoes, NearCells& near)
+    CollectedLava CollectArcLava(const ArcCells& arcs, std::span<const Volcano> volcanoes, std::span<const double> supply, NearCells& near)
     {
         struct Claim
         {
@@ -513,7 +582,11 @@ namespace
 
         std::vector<Claim> claims;
         std::vector<double> weightOfArc(arcs.Count, 0.0);
-        std::vector<double> collected(volcanoes.size(), 0.0);
+        CollectedLava collected
+        {
+            .OfVolcano = std::vector<double>(volcanoes.size(), 0.0),
+            .SupplyOfArc = std::vector<double>(arcs.Count, 0.0),
+        };
 
         // scalar, SIMD exception (b): sums into cells that many volcanoes share
         for (size_t v = 0u; v < volcanoes.size(); ++v)
@@ -534,13 +607,19 @@ namespace
 
                 const double weight = volcanoes[v].Size * std::exp(-cell.DistKm / k_ArcVolcanoApartKm);
                 weightOfArc[static_cast<size_t>(arc)] += weight;
+                collected.SupplyOfArc[static_cast<size_t>(arc)] += weight * supply[v];
                 claims.push_back(Claim{ .Arc = static_cast<uint32_t>(arc), .Volcano = static_cast<uint32_t>(v), .Weight = weight });
             }
         }
 
         for (const Claim& claim : claims)
         {
-            collected[claim.Volcano] += arcs.GrowthKmPerMy[claim.Arc] * claim.Weight / weightOfArc[claim.Arc];
+            collected.OfVolcano[claim.Volcano] += arcs.GrowthKmPerMy[claim.Arc] * claim.Weight / weightOfArc[claim.Arc] * supply[claim.Volcano];
+        }
+
+        for (size_t i = 0u; i < arcs.Count; ++i)
+        {
+            collected.SupplyOfArc[i] = (weightOfArc[i] > 0.0) ? collected.SupplyOfArc[i] / weightOfArc[i] : 1.0;
         }
 
         return collected;
@@ -550,7 +629,7 @@ namespace
                     const VolcanoFields& fields,
                     const ArcCells& arcs,
                     std::span<const Volcano> volcanoes,
-                    std::span<const double> collected,
+                    const CollectedLava& collected,
                     NearCells& near,
                     VolcanoLava& io_lava)
     {
@@ -564,15 +643,15 @@ namespace
 
         for (size_t i = 0u; i < arcs.Count; ++i)
         {
-            wanted += arcs.GrowthKmPerMy[i];
-            lay(arcs.Cell[i], (1.0 - k_ArcVolcanoShare) * arcs.ApronKmPerMy[i]);
+            wanted += arcs.GrowthKmPerMy[i] * collected.SupplyOfArc[i];
+            lay(arcs.Cell[i], (1.0 - k_ArcVolcanoShare) * arcs.ApronKmPerMy[i] * collected.SupplyOfArc[i]);
         }
 
         std::vector<double> heights;
 
         for (size_t v = 0u; v < volcanoes.size(); ++v)
         {
-            if (collected[v] <= 0.0)
+            if (collected.OfVolcano[v] <= 0.0)
             {
                 continue;
             }
@@ -593,23 +672,26 @@ namespace
             {
                 const size_t cell = cells[i].Cell;
                 const double thickKm = static_cast<double>(fields.ThicknessKm[cell]);
-                const bool isOpen = thickKm > k_SeaBasinThickKm && fields.OceanState[(cell * 2u) + 1u] <= 0.5f;
+                const bool isOpen = thickKm > k_SeaBasinThickKm && fields.OceanState[(cell * 2u) + 1u] >= 0.0f;
                 heights[i] = isOpen ? heights[i] * ArcTaper(thickKm) : 0.0;
                 sum += heights[i];
             }
 
             for (size_t i = 0u; i < cells.size() && sum > 0.0; ++i)
             {
-                lay(cells[i].Cell, k_ArcVolcanoShare * collected[v] * heights[i] / sum);
+                lay(cells[i].Cell, k_ArcVolcanoShare * collected.OfVolcano[v] * heights[i] / sum);
             }
         }
 
-        // What found no place goes to the others, so the arcs keep the lava of the even band.
-        const math::FloatVector8 scale = math::FloatVector8::Replicate((laid > 0.0) ? static_cast<float>(wanted / laid) : 0.0f);
+        using FloatBatch = math::Batch<float, math::k_FloatLanes>;
 
-        for (size_t i = 0u; i < io_lava.PerCell.size(); i += 8u)
+        constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
+        // What found no place goes to the others, so the arcs keep the lava of the even band.
+        const FloatBatch scale = FloatBatch::Replicate((laid > 0.0) ? static_cast<float>(wanted / laid) : 0.0f);
+
+        for (size_t i = 0u; i < io_lava.PerCell.size(); i += k_Lanes)
         {
-            (math::FloatVector8::Load(&io_lava.PerCell[i]) * scale).Store(&io_lava.PerCell[i]);
+            (FloatBatch::Load(&io_lava.PerCell[i]) * scale).Store(&io_lava.PerCell[i]);
         }
 
         io_lava.ArcKmPerMy = (laid > 0.0) ? wanted : 0.0;
@@ -682,6 +764,7 @@ namespace
             io_volcanoes.push_back(Volcano
             {
                 .Direction = MovedBy(plume, side, sideKm / mesh.RadiusKm),
+                .Pattern = plume,
                 .BornMy = time_my,
                 .LifeMy = k_NoEndMy,
                 .Size = size,

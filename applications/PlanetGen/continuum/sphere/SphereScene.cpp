@@ -4,6 +4,7 @@
 #include "PlanetConstants.hpp"
 #include "PlanetDescriptor.hpp"
 #include "SphereConstants.hpp"
+#include "SphereMud.hpp"
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
 #include "SpherePlateDrift.hpp"
@@ -153,7 +154,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double edotDecayW = std::exp(-scene.Time.StepMy() / k_TauEMy);
     const double damageHealDecayW = std::exp(-scene.Time.StepMy() / k_DamageHealTauMy);
     const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
-    const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
+    const double smoothK = (k_StrainBlurKm * k_StrainBlurKm) / (2.0 * static_cast<double>(smooth_sweeps));
 
     const double hMeters = k_ChannelHMaxKm * 1000.0;
     const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
@@ -246,9 +247,11 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     // both faces of the plate drag
     const double fallKmPerMy = 0.5 * slabSpeedKmPerMy * std::sqrt(k_InitialSeaFloorAgeMy);
     u.SlabPull = static_cast<float>(options.SlabPull);
+    u.QuietCoastKmPerMy = static_cast<float>(options.QuietCoast);
+    u.TrenchScrape = static_cast<float>(options.TrenchScrape);
+    u.ScrapeStandKm = static_cast<float>(k_TrenchFrictionPa / (world.CrustDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
     u.PlateDrift = static_cast<float>(HasPlateDrift(options) ? options.PlateDrift : 0.0);
     u.RainShift = RainShift(mesh.Order, k_RainOrder);
-    u.UsesCorners = (options.Sheet == SheetKind::Corners) ? 1u : 0u;
     u.SlabSpeedKmPerMy = static_cast<float>(slabSpeedKmPerMy);
     u.SlabLandKm = static_cast<float>(k_UpperMantleBottomPa / (world.MantleDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
     u.SlabLossKm = static_cast<float>(fallKmPerMy * scene.Time.StepMy());
@@ -274,9 +277,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 
     u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);
 
-    // Rivers cut in proportion to gravity, as in the erosion program.
-    u.WearFrac = static_cast<float>(options.Wear * k_WearPerMy * std::pow(mesh.DxKm / k_WearCellKm, k_WearCellPower)
-        * planet::GravityInEarths(world) * scene.Time.StepMy());
+    u.WearFrac = static_cast<float>(SlopeWearPerMy(mesh, options) * scene.Time.StepMy());
     u.DenudeMarginShare = static_cast<float>(k_DenudeMarginShare);
     u.DenudeShelfKm = static_cast<float>(k_DenudeShelfKm);
     u.DenudeFloorKm = static_cast<float>(k_DenudeFloorKm);

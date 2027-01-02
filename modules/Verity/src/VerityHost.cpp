@@ -1,5 +1,5 @@
 #include "verity/VerityHost.hpp"
-#include "AssetPath.hpp"
+#include "verity/AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"

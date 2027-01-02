@@ -17,6 +17,8 @@ struct foundation::reflect::Describe<ocean::CdlodSettings>
 
     static constexpr std::string_view Name{ "ocean.CdlodSettings" };
     static constexpr std::string_view Doc{ "The quadtree that selects the surface patches" };
+    // FrustumPlanes, CameraPosition, RootCenter, PlanetRadius, and Pad are runtime/alignment fields
+    static constexpr size_t UndescribedMembers{ 5 };
 
     static constexpr std::tuple Fields
     {
@@ -47,6 +49,8 @@ struct foundation::reflect::Describe<ocean::FoamSettingsLoom>
 
     static constexpr std::string_view Name{ "ocean.FoamSettings" };
     static constexpr std::string_view Doc{ "The persistent foam, stepped with the simulation" };
+    // TexelSizes (math::Float2) is set by the graph and not exposed here
+    static constexpr size_t UndescribedMembers{ 1 };
 
     static constexpr std::tuple Fields
     {
@@ -135,6 +139,8 @@ struct foundation::reflect::Describe<ocean::SeaSettings>
 
     static constexpr std::string_view Name{ "ocean.SeaSettings" };
     static constexpr std::string_view Doc{ "The sea state and how the cascades show it" };
+    // SpectrumBase holds the spectrum fields not owned by SeaState
+    static constexpr size_t UndescribedMembers{ 1 };
 
     static constexpr std::tuple Fields
     {
@@ -182,7 +188,7 @@ struct foundation::reflect::Describe<ocean::SurfaceSettings>
         },
         Field<T, float>{ "LeadrSlopeVarianceScale", &T::LeadrSlopeVarianceScale, { .Range = FieldRange{ 0.0, 4.0 } } },
         Field<T, bool>{ "UseCrestModulation", &T::UseCrestModulation },
-        Field<T, float>{ "CrestModulationStrength", &T::CrestModulationStrength, { .Range = FieldRange{ 0.0, 2.0 } } },
+        Field<T, float>{ "CrestModulationStrength", &T::CrestModulationStrength, { .Range = FieldRange{ 0.0, 3.0 } } },
         Field<T, bool>{ "UseSpecularAa", &T::UseSpecularAa },
         Field<T, float>{ "SpecularAaStrength", &T::SpecularAaStrength, { .Range = FieldRange{ 0.0, 4.0 } } },
         Field<T, float>{ "FoamRoughnessScale", &T::FoamRoughnessScale, { .Range = FieldRange{ 0.0, 4.0 } } },
@@ -277,6 +283,7 @@ struct foundation::reflect::Describe<ocean::DebugSettings>
         Field<T, int32_t>{ "AtmosphereDebugMode", &T::AtmosphereDebugMode, { .Range = FieldRange{ 0.0, 15.0 } } },
         Field<T, int32_t>{ "SsrDebugMode", &T::SsrDebugMode, { .Range = FieldRange{ 0.0, 15.0 } } },
         Field<T, bool>{ "Wireframe", &T::Wireframe },
+        Field<T, bool>{ "FreezeLodAndCulling", &T::FreezeLodAndCulling },
     };
 };
 
@@ -299,5 +306,16 @@ struct foundation::reflect::Describe<ocean::OceanSettings>
         Field<T, ocean::DebugSettings>{ "Debug", &T::Debug },
     };
 };
+
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::CdlodSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::FoamSettingsLoom>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SeaStateMaskSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SeaSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::SurfaceSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::AtmosphereSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::LightingSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::TemporalSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::DebugSettings>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<ocean::OceanSettings>().empty());
 
 #endif // !OCEAN_FFT_LOOM_OCEAN_SETTINGS_REFLECT_HPP

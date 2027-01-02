@@ -102,6 +102,7 @@ target_include_directories(OceanFft PRIVATE
 target_compile_definitions(OceanFft PRIVATE
     "OCEAN_FFT_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\"")
 target_link_libraries(OceanFft PRIVATE
+    agent_engine_tools
     agent_tools
     atmosphere_loom
     audio

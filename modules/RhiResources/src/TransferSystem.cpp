@@ -1160,8 +1160,8 @@ void ResourceTransferSystem::processMessage(TransferSystemCopyImageToBufferMessa
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, message.ImageInfo.AfterLayout,
         VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_NONE,
         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE);
-    // no barrier for the buffer: the host sees the write once the timeline passes the ticket (GPUToCPU memory is
-    // host-coherent or invalidated on map)
+    // no barrier for the buffer: the host sees the write once the timeline passes the ticket, because every mappable
+    // buffer is host-coherent
 
     endTransfer(message.Future, StagingGrant{}, message.Ticket, message.Waits);
 }

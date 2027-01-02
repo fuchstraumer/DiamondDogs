@@ -10,6 +10,7 @@
 #include "Timeline.hpp"
 #include "math/MathDouble.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -61,16 +62,6 @@ namespace continuum::sphere
         double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
         double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
         double ProvinceSpread;      // how much the rock of the cratons differs: 0 all alike, 1 from granite to two thirds basaltic
-    };
-
-    // What the sheet of crust is made of (continuum README, "Velocity Solver").
-    enum class SheetKind : uint8_t
-    {
-        Invalid = 0,
-        // forces on the sides of the cells; not symmetric, and at some coasts it makes energy
-        Sides = 1,
-        // elements round the corners of the cells
-        Corners = 2,
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
@@ -175,6 +166,7 @@ namespace continuum::sphere
         double SlabDipDeg;
         double ArcBandWidthKm;
         double ArcGroups;                       // arcs of separate volcanoes behind a sharp front: 0 = an even band, 1 = as in nature
+        double ArcPauses;                       // stretches of arcs rest while others flare up: 0 = lava everywhere, 1 = in full
         int32_t TerraneCount;
         double FlexureGain;
         double LipScale;
@@ -194,6 +186,8 @@ namespace continuum::sphere
         double WaveWear;                        // wear of coasts by waves, 0 = off
         double PlateDrift;                      // share of the mantle's push that a continent takes as one plate, 0 = off
         double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
+        double QuietCoast;                      // extra push (km/My) that starts a trench at a quiet coast, 0 = none
+        double TrenchScrape;                    // share of the mud at a trench that lifts the coast, 0 = off
         int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
         double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
@@ -201,7 +195,6 @@ namespace continuum::sphere
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
-        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         double RiftOnsetStrain;
         uint32_t Seed;
@@ -277,7 +270,7 @@ namespace continuum::sphere
         std::vector<std::vector<uint32_t>> ProlongIdx;         // per level as the fine side: 4 coarse cells per cell
         std::vector<std::vector<float>> ProlongW;              // per level as the fine side: 4 base weights per cell
         std::vector<std::vector<uint32_t>> RestrictStart;      // per level as the coarse side: cells + 1 offsets
-        std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
+        std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: fine cell * 4 + slot
         std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
         std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
         std::vector<std::vector<uint32_t>> ApRowStart;         // per level as the fine side: A P row offsets (cells + 1)
@@ -295,7 +288,8 @@ namespace continuum::sphere
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
         bool Denude;
-        bool SlabPull;
+        bool Slab;
+        bool SeaMud;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -305,13 +299,11 @@ namespace continuum::sphere
         uint32_t SheetHeight;
         int64_t MantleSourceBytes;
         std::vector<int32_t> LevelCells;
-        std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
         int32_t CornerCount;
-        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
@@ -326,13 +318,8 @@ namespace continuum::sphere
         std::string Prefix;
         loom::ResourceKey<loom::Buffer> Params;
         loom::ResourceKey<loom::Buffer> CellPos;
-        loom::ResourceKey<loom::Buffer> CellEdges;
-        loom::ResourceKey<loom::Buffer> EdgeCells;
-        loom::ResourceKey<loom::Buffer> EdgeNormalLen;
-        loom::ResourceKey<loom::Buffer> EdgeMidDist;
         loom::ResourceKey<loom::Buffer> CellCoeff;
-        loom::ResourceKey<loom::Buffer> CellGrad;
-        loom::ResourceKey<loom::Buffer> EdgeTraction;
+        loom::ResourceKey<loom::Buffer> LandBits;
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
@@ -357,6 +344,14 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> RestrictList;
     };
 
+    // A buffer that stays mapped until it is destroyed. Read from the pointer of a readback buffer, and only write to that
+    // of an upload buffer: its memory is slow to read.
+    struct MappedBuffer
+    {
+        GraphicsResource Handle;
+        std::byte* Bytes;
+    };
+
     struct SimBuffers
     {
         GraphicsResource Params;
@@ -376,33 +371,36 @@ namespace continuum::sphere
         GraphicsResource CrustHeat;
         GraphicsResource Mafic;
         GraphicsResource Lip;
-        GraphicsResource LipDeposit;
+        MappedBuffer LipDeposit;
         GraphicsResource BasinFill;
-        GraphicsResource SeaState;
-        GraphicsResource BasinTarget;
-        GraphicsResource RiverWear;
-        GraphicsResource VolcanoLava;
-        GraphicsResource PlateTurn;
-        GraphicsResource WaveWear;
-        GraphicsResource Rain;
+        MappedBuffer SeaState;
+        MappedBuffer BasinTarget;
+        MappedBuffer RiverWear;
+        MappedBuffer VolcanoLava;
+        MappedBuffer PlateTurn;
+        MappedBuffer WaveWear;
+        MappedBuffer MudShare;
+        MappedBuffer SeaMudSource;
+        GraphicsResource SeaMud;
+        MappedBuffer Rain;
         GraphicsResource Arc;
         GraphicsResource TerraneSeed;
-        GraphicsResource ConnectedOcean;
+        MappedBuffer ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource Slab;
         GraphicsResource OceanElev;
         GraphicsResource ArcBudget;
-        GraphicsResource ArcBudgetReadback;
+        MappedBuffer ArcBudgetReadback;
         GraphicsResource FlexureOffset;
         GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
         GraphicsResource FloorFlow;
-        GraphicsResource MantleSources;
+        MappedBuffer MantleSources;
         GraphicsResource Vel;
-        GraphicsResource CellReadback;
+        MappedBuffer CellReadback;
         GraphicsResource MarkerPool;
         GraphicsResource MarkerPageTable;
         GraphicsResource MarkerTileCount;
@@ -411,14 +409,14 @@ namespace continuum::sphere
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
-        GraphicsResource VolcHistoryReadback;
+        MappedBuffer VolcHistoryReadback;
         GraphicsResource TectHistory;
-        GraphicsResource TectHistoryReadback;
+        MappedBuffer TectHistoryReadback;
         GraphicsResource RockTimes;
-        GraphicsResource RockTimesReadback;
-        GraphicsResource MarkerAllocReadback;
-        GraphicsResource RockFamilyReadback;
-        GraphicsResource FoldFieldReadback;
+        MappedBuffer RockTimesReadback;
+        MappedBuffer MarkerAllocReadback;
+        MappedBuffer RockFamilyReadback;
+        MappedBuffer FoldFieldReadback;
     };
 
     // Shelf measure of one capture: crust below sea level and above the ocean floor
@@ -469,9 +467,9 @@ namespace continuum::sphere
         std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
         GraphicsResource GmresScalars;
-        GraphicsResource GmresScalarsReadback;
+        MappedBuffer GmresScalarsReadback;
         std::vector<DumpBuffer> DumpBuffers;
-        GraphicsResource DumpReadback;
+        MappedBuffer DumpReadback;
     };
 
     struct RunResult

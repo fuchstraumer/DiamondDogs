@@ -5,6 +5,7 @@
 #include "UiLayout.hpp"
 #include "UiText.hpp"
 #include "Remap.hpp"
+#include "Rotation.hpp"
 #include "containers/SmallVector.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -193,6 +195,23 @@ namespace
     void DrawColorRgbaTag(const dd::ui::DrawContext& context,
                           const foundation::reflect::TypeInfo& type,
                           const void* value);
+    // a color that is a struct of three floats, linear in the data and shown in sRGB
+    void DrawColorStruct(const dd::ui::DrawContext& context,
+                         const foundation::reflect::TypeInfo& type,
+                         const void* value);
+    // four floats (x, y, z, w) shown as degrees
+    void DrawQuaternionTag(const dd::ui::DrawContext& context,
+                           const foundation::reflect::TypeInfo& type,
+                           const void* value);
+    // the IEC 61966-2-1 curve
+    [[nodiscard]] float SrgbFromLinear(float linear) noexcept;
+    [[nodiscard]] float LinearFromSrgb(float encoded) noexcept;
+    // the thin bar that marks the axis of an x, y or z field. 0 for other names
+    [[nodiscard]] uint32_t AxisColor(std::string_view name) noexcept;
+    void DrawAxisMark(uint32_t color) noexcept;
+    // the text of a type's name without its namespace, for example "Static mesh payload"
+    [[nodiscard]] std::string TypeLabel(std::string_view type_name);
+    void EmitJson(const dd::ui::DrawContext& context, std::string json, dd::ui::CommitKind commit);
 
     // how a float row shows its value: percent rows scale by 100, angle rows fall back to -180 to 180
     struct FloatRowStyle
@@ -316,6 +335,7 @@ namespace dd::ui
         RegisterTag("ColorRgba", &DrawColorRgbaTag);
         RegisterTag("Percent", &DrawPercentTag);
         RegisterTag("PowerOfTwo", &DrawPowerOfTwoTag);
+        RegisterTag("Quaternion", &DrawQuaternionTag);
         RegisterTag("Seed", &DrawSeedTag);
     }
 
@@ -1390,6 +1410,12 @@ namespace
             return;
         }
 
+        if (IsFloatTuple(type))
+        {
+            DrawFloatTuple(context, type, value);
+            return;
+        }
+
         // a nested struct is a heading, not a fold: only groups fold, so a fold is at most one level deep
         foundation::SmallVector<char, 128> headerBuf;
         CopyUpperCase(label, headerBuf);
@@ -1770,8 +1796,9 @@ namespace
     {
         const auto isPlainFloat = [](const foundation::reflect::FieldInfo& field)
         {
-            return field.Type().Kind == foundation::reflect::TypeKind::Float32 && !SkippedByInspector(field)
-                   && field.Metadata.Ui.Widget.empty();
+            const foundation::reflect::TypeKind kind = field.Type().Kind;
+            return (kind == foundation::reflect::TypeKind::Float32 || kind == foundation::reflect::TypeKind::Float64)
+                   && !SkippedByInspector(field) && field.Metadata.Ui.Widget.empty();
         };
 
         return type.Kind == foundation::reflect::TypeKind::Struct && type.Fields.size() >= 2 && type.Fields.size() <= 4
@@ -1803,7 +1830,10 @@ namespace
                     const NumericBounds bounds = ResolveNumericBounds(&field.Metadata);
                     const std::string label = field.Metadata.Ui.Label.empty() ? dd::ui::LabelFromName(field.Name)
                                                                               : std::string{ field.Metadata.Ui.Label };
-                    double edited = *static_cast<const float*>(foundation::reflect::FieldAddress(field, value));
+                    const bool isDouble = field.Type().Kind == foundation::reflect::TypeKind::Float64;
+                    const void* address = foundation::reflect::FieldAddress(field, value);
+                    double edited = isDouble ? *static_cast<const double*>(address)
+                                             : static_cast<double>(*static_cast<const float*>(address));
                     PushPathId(field.Name);
                     const bool changed = dd::ui::DrawLitDrag(dd::ui::LitDragParams
                     {
@@ -1822,6 +1852,7 @@ namespace
                         .Speed = field.Metadata.Ui.Step,
                     }, &edited);
                     const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+                    DrawAxisMark(AxisColor(field.Name));
                     ImGui::PopID();
 
                     if (changed || deactivated)
@@ -1842,10 +1873,13 @@ namespace
         {
             for (const foundation::reflect::FieldInfo& field : type.Fields)
             {
-                const float defaultVal =
-                    *static_cast<const float*>(foundation::reflect::FieldAddress(field, context.Default));
-                EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name),
-                                       static_cast<double>(defaultVal), dd::ui::CommitKind::Commit);
+                const void* address = foundation::reflect::FieldAddress(field, context.Default);
+                const double defaultValue =
+                    field.Type().Kind == foundation::reflect::TypeKind::Float64
+                        ? *static_cast<const double*>(address)
+                        : static_cast<double>(*static_cast<const float*>(address));
+                EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name), defaultValue,
+                                       dd::ui::CommitKind::Commit);
             }
         }
     }
@@ -2056,8 +2090,9 @@ namespace
                 ? type.Alternatives[static_cast<size_t>(activeIndex)]().Name
                 : std::string_view{ "<empty>" };
 
+        const std::string previewLabel = TypeLabel(preview);
         foundation::SmallVector<char, 128> previewBuf;
-        CopyNullTerminated(preview, previewBuf);
+        CopyNullTerminated(previewLabel, previewBuf);
         int32_t chosenIndex = -1;
 
         PushPathId(context.FieldPath);
@@ -2074,7 +2109,7 @@ namespace
                 {
                     const foundation::reflect::TypeInfo& altType =
                         type.Alternatives[static_cast<size_t>(index)]();
-                    CopyNullTerminated(altType.Name, altBuf);
+                    CopyNullTerminated(TypeLabel(altType.Name), altBuf);
                     const bool isSelected = index == activeIndex;
 
                     if (ImGui::Selectable(altBuf.data(), isSelected) && index != activeIndex)
@@ -2254,6 +2289,210 @@ namespace
         }
     }
 
+    float SrgbFromLinear(float linear) noexcept
+    {
+        return linear <= 0.0031308f ? linear * 12.92f : (1.055f * std::pow(linear, 1.0f / 2.4f)) - 0.055f;
+    }
+
+    float LinearFromSrgb(float encoded) noexcept
+    {
+        return encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+    }
+
+    uint32_t AxisColor(std::string_view name) noexcept
+    {
+        if (name == "x" || name == "X")
+        {
+            return IM_COL32(240, 82, 90, 255);
+        }
+
+        if (name == "y" || name == "Y")
+        {
+            return IM_COL32(84, 214, 107, 255);
+        }
+
+        if (name == "z" || name == "Z")
+        {
+            return IM_COL32(77, 148, 245, 255);
+        }
+
+        return 0u;
+    }
+
+    void DrawAxisMark(uint32_t color) noexcept
+    {
+        if (color == 0u)
+        {
+            return;
+        }
+
+        const ImVec2 low = ImGui::GetItemRectMin();
+        const ImVec2 high = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(low, ImVec2{ low.x + dd::ui::Px(2.0f), high.y }, color);
+    }
+
+    std::string TypeLabel(std::string_view type_name)
+    {
+        const size_t dot = type_name.rfind('.');
+        return dd::ui::LabelFromName(dot == std::string_view::npos ? type_name : type_name.substr(dot + 1));
+    }
+
+    void EmitJson(const dd::ui::DrawContext& context, std::string json, dd::ui::CommitKind commit)
+    {
+        context.Proposals.Push(dd::ui::EditProposal
+        {
+            .TargetId = context.TargetId,
+            .Path = std::string{ context.FieldPath },
+            .Op = dd::ui::ProposalOp::SetValueJson,
+            .Commit = commit,
+            .Value = std::move(json),
+            .IntArgument = 0,
+        });
+    }
+
+    void DrawColorStruct(const dd::ui::DrawContext& context,
+                         const foundation::reflect::TypeInfo& type,
+                         const void* value)
+    {
+        const bool readOnly = IsContextReadOnly(context);
+        std::array<float, 3> shown{};
+
+        for (size_t channel = 0; channel < shown.size(); ++channel)
+        {
+            const float linear =
+                *static_cast<const float*>(foundation::reflect::FieldAddress(type.Fields[channel], value));
+            shown[channel] = SrgbFromLinear(linear);
+        }
+
+        bool changed = false;
+        bool deactivated = false;
+        PushPathId(context.FieldPath);
+
+        {
+            const dd::ui::PropertyRow row(LeafLabel(context), 0.0f);
+            ImGui::BeginDisabled(readOnly);
+            changed = ImGui::ColorEdit3("##color", shown.data(), ImGuiColorEditFlags_DisplayHex);
+            deactivated = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::EndDisabled();
+        }
+
+        ImGui::PopID();
+
+        if ((changed || deactivated) && !readOnly)
+        {
+            std::string json{ "{" };
+
+            for (size_t channel = 0; channel < shown.size(); ++channel)
+            {
+                std::format_to(std::back_inserter(json), "{}\"{}\":{}", channel == 0 ? "" : ",",
+                               type.Fields[channel].Name, LinearFromSrgb(shown[channel]));
+            }
+
+            json += "}";
+            EmitJson(context, std::move(json),
+                     deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview);
+        }
+    }
+
+    void DrawQuaternionTag(const dd::ui::DrawContext& context,
+                           const foundation::reflect::TypeInfo& type,
+                           const void* value)
+    {
+        const bool isQuaternion = value != nullptr && type.Kind == foundation::reflect::TypeKind::Sequence
+            && type.Element != nullptr && type.Element().Kind == foundation::reflect::TypeKind::Float32
+            && type.ElementCount != nullptr && type.ElementAt != nullptr && type.ElementCount(value) == 4;
+
+        if (!isQuaternion)
+        {
+            const dd::ui::ErasedDrawerFn fallback = context.Owner.Registry().ResolveKindFallback(type.Kind);
+
+            if (fallback != nullptr)
+            {
+                fallback(context, type, value);
+            }
+
+            return;
+        }
+
+        std::array<double, 4> quaternion{};
+
+        for (int64_t index = 0; index < 4; ++index)
+        {
+            quaternion[static_cast<size_t>(index)] = *static_cast<const float*>(type.ElementAt(value, index));
+        }
+
+        std::array<double, 3> degrees = dd::ui::EulerDegreesFromQuaternion(quaternion);
+        const bool readOnly = IsContextReadOnly(context);
+        PushPathId(context.FieldPath);
+
+        // while a field is held the angles come from here, so that they do not jump between equal rotations
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        const std::array<ImGuiID, 3> keys{ ImGui::GetID("x"), ImGui::GetID("y"), ImGui::GetID("z") };
+        const ImGuiID heldKey = ImGui::GetID("held");
+
+        if (storage->GetBool(heldKey, false))
+        {
+            for (size_t axis = 0; axis < degrees.size(); ++axis)
+            {
+                degrees[axis] = storage->GetFloat(keys[axis], static_cast<float>(degrees[axis]));
+            }
+        }
+
+        bool changed = false;
+        bool deactivated = false;
+        bool active = false;
+
+        {
+            const dd::ui::PropertyRow row(LeafLabel(context), 0.0f);
+            ImGui::BeginDisabled(readOnly);
+
+            {
+                foundation::SmallVector<dd::ui::SizeSpec, 4> columns;
+                columns.resize(degrees.size(), dd::ui::SizeSpec::FillEqual());
+                dd::ui::BoxStyle boxStyle{};
+                boxStyle.Gap = dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
+                dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
+                constexpr std::array<const char*, 3> k_Axes{ "x", "y", "z" };
+
+                for (size_t axis = 0; axis < degrees.size(); ++axis)
+                {
+                    [[maybe_unused]] const dd::ui::Rect cell = hbox.Next();
+                    ImGui::PushID(k_Axes[axis]);
+                    changed |= dd::ui::DrawLitDrag(dd::ui::LitDragParams
+                    {
+                        .Id = "##angle",
+                        .Format = "%.1f",
+                        .Speed = 0.5,
+                    }, &degrees[axis]);
+                    deactivated |= ImGui::IsItemDeactivatedAfterEdit();
+                    active |= ImGui::IsItemActive();
+                    DrawAxisMark(AxisColor(k_Axes[axis]));
+                    ImGui::PopID();
+                }
+            }
+
+            ImGui::EndDisabled();
+        }
+
+        storage->SetBool(heldKey, active);
+
+        for (size_t axis = 0; axis < degrees.size(); ++axis)
+        {
+            storage->SetFloat(keys[axis], static_cast<float>(degrees[axis]));
+        }
+
+        ImGui::PopID();
+
+        if ((changed || deactivated) && !readOnly)
+        {
+            const std::array<double, 4> result = dd::ui::QuaternionFromEulerDegrees(degrees);
+            EmitJson(context,
+                     std::format("[{},{},{},{}]", static_cast<float>(result[0]), static_cast<float>(result[1]),
+                                 static_cast<float>(result[2]), static_cast<float>(result[3])),
+                     deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview);
+        }
+    }
+
     void DrawColorTag(const dd::ui::DrawContext& context,
                       const foundation::reflect::TypeInfo& type,
                       const void* value,
@@ -2261,6 +2500,12 @@ namespace
     {
         if (value == nullptr)
         {
+            return;
+        }
+
+        if (!has_alpha && IsFloatTuple(type) && type.Fields.size() == 3)
+        {
+            DrawColorStruct(context, type, value);
             return;
         }
 

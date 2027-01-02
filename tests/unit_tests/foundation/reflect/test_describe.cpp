@@ -6,11 +6,13 @@
 #include "reflect/Describe.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 namespace desctest
 {
@@ -78,6 +80,55 @@ namespace desctest
         float Value{ 0.0f };
     };
 
+    namespace
+    {
+        struct BadDef
+        {
+            int32_t N{ 300 };
+        };
+
+        struct NaNDef
+        {
+            float Value{ std::numeric_limits<float>::quiet_NaN() };
+        };
+
+        struct NarrowAssetRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct WideAssetRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct KindParamRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct UnrangedField
+        {
+            int32_t Size{ 64 };
+        };
+    }
+
+    struct Forgot
+    {
+        float A;
+        std::vector<int> B;
+        std::string C;
+        std::array<float, 3> D;
+    };
+
+    struct ForgotMarked
+    {
+        float A;
+        std::vector<int> B;
+        std::string C;
+        std::array<float, 3> D;
+    };
+
     enum class UniqueCases : uint8_t
     {
         Invalid = 0,
@@ -97,6 +148,13 @@ namespace desctest
         Invalid = 0,
         Slow,
         Fast,
+    };
+
+    enum class MissingCaseEnum : uint8_t
+    {
+        Invalid = 0,
+        X,
+        Y,
     };
 
     template<typename T>
@@ -341,6 +399,107 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<desctest::BadDef>
+    {
+        using T = desctest::BadDef;
+
+        static constexpr std::string_view Name = "desctest.BadDef";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "N", &T::N, { .Range = FieldRange{ 16.0, 256.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::NaNDef>
+    {
+        using T = desctest::NaNDef;
+
+        static constexpr std::string_view Name = "desctest.NaNDef";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "Value", &T::Value, { .Range = FieldRange{ 0.0, 10.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::NarrowAssetRange>
+    {
+        using T = desctest::NarrowAssetRange;
+
+        static constexpr std::string_view Name = "desctest.NarrowAssetRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 32.0, 128.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::WideAssetRange>
+    {
+        using T = desctest::WideAssetRange;
+
+        static constexpr std::string_view Name = "desctest.WideAssetRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 8.0, 512.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::KindParamRange>
+    {
+        using T = desctest::KindParamRange;
+
+        static constexpr std::string_view Name = "desctest.KindParamRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 16.0, 256.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::UnrangedField>
+    {
+        using T = desctest::UnrangedField;
+
+        static constexpr std::string_view Name = "desctest.UnrangedField";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::Forgot>
+    {
+        using T = desctest::Forgot;
+
+        static constexpr std::string_view Name = "desctest.Forgot";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "A", &T::A },
+            Field<T, std::string>{ "C", &T::C },
+            Field<T, std::array<float, 3>>{ "D", &T::D },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::ForgotMarked>
+    {
+        using T = desctest::ForgotMarked;
+
+        static constexpr std::string_view Name = "desctest.ForgotMarked";
+        static constexpr size_t UndescribedMembers = 1;
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "A", &T::A },
+            Field<T, std::string>{ "C", &T::C },
+            Field<T, std::array<float, 3>>{ "D", &T::D },
+        };
+    };
+
+    template<>
     struct Describe<desctest::UniqueCases>
     {
         static constexpr std::string_view Name = "desctest.UniqueCases";
@@ -362,6 +521,17 @@ namespace foundation::reflect
             EnumCase<desctest::AnnotatedCases>{ "Invalid", desctest::AnnotatedCases::Invalid },
             EnumCase<desctest::AnnotatedCases>{ "Slow", desctest::AnnotatedCases::Slow, "Takes the long path." },
             EnumCase<desctest::AnnotatedCases>{ "Fast", desctest::AnnotatedCases::Fast },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::MissingCaseEnum>
+    {
+        static constexpr std::string_view Name = "desctest.MissingCaseEnum";
+        static constexpr std::array<EnumCase<desctest::MissingCaseEnum>, 2> Cases
+        {
+            EnumCase<desctest::MissingCaseEnum>{ "Invalid", desctest::MissingCaseEnum::Invalid },
+            EnumCase<desctest::MissingCaseEnum>{ "X", desctest::MissingCaseEnum::X },
         };
     };
 
@@ -397,9 +567,45 @@ namespace
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::NaNSliderLimit>());
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::SliderBelowRange>());
     static_assert(!foundation::reflect::FieldSliderRangesAreValid<desctest::SliderAboveRange>());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::AllMetadata>().empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::NoMetadata>().empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::BadDef>() == "N");
+    static_assert(foundation::reflect::FirstDefaultOutsideRange(desctest::BadDef{ .N = 64 }).empty());
+    static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::NaNDef>() == "Value");
+
+    static_assert(foundation::reflect::RangeFits<&desctest::NarrowAssetRange::Size,
+                                                 &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::WideAssetRange::Size,
+                                                  &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::UnrangedField::Size,
+                                                  &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::NarrowAssetRange::Size,
+                                                  &desctest::UnrangedField::Size>);
+
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Height,
+                                                      &desctest::NoMetadata::Count>()
+                      .empty());
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Height>() == "Count");
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata,
+                                                      &desctest::NoMetadata::Count>() == "Height");
+    static_assert(foundation::reflect::FirstUnhandled<desctest::NoMetadata>() == "Height");
 
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());
+
+    static_assert(foundation::reflect::NamedCount<desctest::UniqueCases>() == 3);
+    static_assert(foundation::reflect::EnumCasesCoverEnumerators<desctest::UniqueCases>());
+    static_assert(foundation::reflect::NamedCount<desctest::MissingCaseEnum>() == 3);
+    static_assert(std::size(Describe<desctest::MissingCaseEnum>::Cases) == 2);
+    static_assert(!foundation::reflect::EnumCasesCoverEnumerators<desctest::MissingCaseEnum>());
+
+    static_assert(foundation::reflect::MemberCount<desctest::NoMetadata>() == 2);
+    static_assert(foundation::reflect::DescribesEveryMember<desctest::NoMetadata>);
+    static_assert(foundation::reflect::MemberCount<desctest::Forgot>() == 4);
+    static_assert(!foundation::reflect::DescribesEveryMember<desctest::Forgot>);
+    static_assert(foundation::reflect::DescribesEveryMember<desctest::ForgotMarked>);
 }
 
 TEST(ReflectDescribeTest, FieldWithoutMetadataHasEmptyMetadata)

@@ -3,6 +3,7 @@
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "geo/Strata.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,6 @@ namespace
         std::vector<uint32_t> Slots; // places in the pool
     };
 
-    [[nodiscard]] uint32_t HashUint(uint32_t value) noexcept;
     [[nodiscard]] Double3 OctDecode(const float (&oct_pos)[2]) noexcept;
     void OctEncode(const Double3& dir, float (&out_oct_pos)[2]) noexcept;
     [[nodiscard]] TangentFrame CubeTangentFrame(const Double3& dir) noexcept;
@@ -138,16 +138,6 @@ MarkerSplitStats SplitMarkers(const SplitMeshes& meshes,
 
 namespace
 {
-    uint32_t HashUint(uint32_t value) noexcept
-    {
-        value ^= value >> 16u;
-        value *= 0x7FEB352Du;
-        value ^= value >> 15u;
-        value *= 0x846CA68Bu;
-        value ^= value >> 16u;
-        return value;
-    }
-
     Double3 OctDecode(const float (&oct_pos)[2]) noexcept
     {
         const double octX = static_cast<double>(oct_pos[0]);
@@ -197,8 +187,8 @@ namespace
         // JitterCellPosition spreads the markers over this part of a cell
         constexpr double k_Spread = 0.55;
         constexpr double k_ToUnit = 1.0 / 65535.0;
-        const uint32_t hashA = HashUint((cell * 747796405u) + (seed * 2891336453u) + 1u);
-        const uint32_t hashB = HashUint(hashA ^ 0x9E3779B9u);
+        const uint32_t hashA = geo::StrataHash((cell * 747796405u) + (seed * 2891336453u) + 1u);
+        const uint32_t hashB = geo::StrataHash(hashA ^ 0x9E3779B9u);
         const double alongA = ((static_cast<double>(hashA & 0xFFFFu) * k_ToUnit) - 0.5) * k_Spread;
         const double alongB = ((static_cast<double>(hashB & 0xFFFFu) * k_ToUnit) - 0.5) * k_Spread;
         // On the face of the cell, so that the place is in the cell also where cells are skewed

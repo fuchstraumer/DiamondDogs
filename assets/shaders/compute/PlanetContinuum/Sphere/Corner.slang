@@ -196,6 +196,13 @@ void CornerForceCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint4 cells = CornerCellsIn[corner];
+
+    // Only land cells read the forces of their corners.
+    if (!IsLand(cells.x) && !IsLand(cells.y) && !IsLand(cells.z) && !IsLand(cells.w))
+    {
+        return;
+    }
+
     const CornerShape shape = MakeCornerShape(cells);
     float2 force[4] = { float2(0.0f, 0.0f), float2(0.0f, 0.0f), float2(0.0f, 0.0f), float2(0.0f, 0.0f) };
 
@@ -233,8 +240,8 @@ void CornerForceCS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    EdgeTractionOut[corner * 2u] = float4(force[0], force[1]);
-    EdgeTractionOut[(corner * 2u) + 1u] = float4(force[2], force[3]);
+    CornerForceOut[corner * 2u] = float4(force[0], force[1]);
+    CornerForceOut[(corner * 2u) + 1u] = float4(force[2], force[3]);
 }
 
 // What the flow of an element turns into heat, over the area of a cell and per crust cell of the corner. A sum of squares,
@@ -292,7 +299,7 @@ internal float2 CornerForceOn(uint idx)
     for (uint k = 0u; k < 4u; ++k)
     {
         const uint slot = corners[k] >> k_CornerSlotShift;
-        const float4 pair = EdgeTractionIn[((corners[k] & k_CornerIndexMask) * 2u) + (slot / 2u)];
+        const float4 pair = CornerForceIn[((corners[k] & k_CornerIndexMask) * 2u) + (slot / 2u)];
         force += ((slot & 1u) == 0u) ? pair.xy : pair.zw;
     }
 

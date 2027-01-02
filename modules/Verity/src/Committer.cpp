@@ -79,6 +79,23 @@ struct SubmitterGuard
 };
 } // namespace
 
+bool IsWatchSetChanged(const Snapshot& snapshot,
+                       std::span<const ReadSetEntry> watch_set) noexcept
+{
+    for (const ReadSetEntry& entry : watch_set)
+    {
+        const std::optional<ObjectRevisionInfo> info = snapshot.RevisionOf(entry.Asset, entry.Object);
+        const uint64_t actual = info.has_value() ? info->Rev.Value : 0u;
+
+        if (actual != entry.ReadRevision.Value)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 Committer::Committer(const TypeRegistry& _registry, const BlobStore* blob_store) :
     registry{ _registry },
     blobStore{ blob_store }
@@ -483,7 +500,7 @@ void Committer::handleSyncWait(CommitterMessage& message)
     const Snapshot* current = snapshots.CurrentForCommitter();
     assert(current != nullptr);
 
-    if (isWatchSetAlreadyChanged(*current, message.WatchSet))
+    if (IsWatchSetChanged(*current, message.WatchSet))
     {
         message.TriggeredRevision = Revision{ currentRevision.load(std::memory_order_relaxed) };
         signalMessageDone(message);
@@ -498,7 +515,7 @@ void Committer::handleAsyncWait(CommitterMessage* message)
     const Snapshot* current = snapshots.CurrentForCommitter();
     assert(current != nullptr);
 
-    if (isWatchSetAlreadyChanged(*current, message->WatchSet))
+    if (IsWatchSetChanged(*current, message->WatchSet))
     {
         const Revision rev{ currentRevision.load(std::memory_order_relaxed) };
         WatchWakeFn callback = message->WakeCallback;
@@ -617,23 +634,6 @@ void Committer::wakeAllWaitersWithZero()
     }
 
     asyncWaiters.clear();
-}
-
-bool Committer::isWatchSetAlreadyChanged(const Snapshot& current,
-                                         std::span<const ReadSetEntry> watch_set) const noexcept
-{
-    for (const ReadSetEntry& entry : watch_set)
-    {
-        const std::optional<ObjectRevisionInfo> info = current.RevisionOf(entry.Asset, entry.Object);
-        const uint64_t actual = info.has_value() ? info->Rev.Value : 0u;
-
-        if (actual != entry.ReadRevision.Value)
-        {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 bool Committer::doesCommitMatchWatchSet(std::span<const ReadSetEntry> watch_set,

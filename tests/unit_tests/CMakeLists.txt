@@ -2,10 +2,18 @@ cmake_minimum_required(VERSION 3.10)
 
 # Include Google Test
 include(GoogleTest)
+include("${PROJECT_SOURCE_DIR}/cmake/SchemaLock.cmake")
+
+# Shared gtest/gmock main that silences Windows CRT/WER crash and assert dialogs.
+add_library(dd_gtest_main STATIC dd_gtest_main.cpp)
+target_include_directories(dd_gtest_main PRIVATE "${PROJECT_SOURCE_DIR}/foundation/include")
+target_link_libraries(dd_gtest_main PUBLIC gtest gmock PRIVATE foundation)
+set_target_properties(dd_gtest_main PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(dd_gtest_main PROPERTIES FOLDER "Tests/UnitTests")
 
 # Common test settings
 set(UNIT_TEST_COMPILE_OPTIONS)
-set(UNIT_TEST_LINK_LIBRARIES gtest_main gmock_main)
+set(UNIT_TEST_LINK_LIBRARIES dd_gtest_main gtest gmock)
 
 if(MSVC)
     list(APPEND UNIT_TEST_COMPILE_OPTIONS
@@ -72,6 +80,8 @@ add_subdirectory(planet_climate)
 add_subdirectory(planet_erosion)
 add_subdirectory(imgui_module)
 add_subdirectory(planet_descriptor)
+add_subdirectory(asset_types)
+add_subdirectory(world_types)
 
 if(NOT EMSCRIPTEN)
     add_subdirectory(rhi_system)
@@ -89,4 +99,5 @@ if(NOT EMSCRIPTEN)
     add_subdirectory(video_encode)
     add_subdirectory(verity)
     add_subdirectory(verity_ui)
+    add_subdirectory(svarog)
 endif()

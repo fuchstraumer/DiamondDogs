@@ -323,6 +323,25 @@ per-frame or per-instruction loops.
 
 ## DiamondDogs conventions
 
+### Check `foundation/` before writing a helper
+
+Before adding a container, math helper, OS wrapper, or validation loop, check `foundation/` (or run `python scripts/dev/engine_lookup.py <topic>`):
+
+| Need | Use this DiamondDogs primitive | Header |
+|---|---|---|
+| Bounded stack-allocated vector | `foundation::SmallVector<T, N>` | `containers/SmallVector.hpp` |
+| Dense hash map (no node allocs) | `foundation::DenseHashMap<K, V>` | `containers/DenseHashMap.hpp` |
+| Callback / event (not `std::function`) | `foundation::Delegate` / `MulticastDelegate` | `utility/Delegate.hpp` |
+| 3D/4D float SIMD & storage math | `math::Float3`/`Float4x4`, `math::Vector`/`Matrix`/`Quaternion` | `math/MathStorage.hpp`, `math/Math.hpp` |
+| Planet/world double SIMD math | `math::Double3`, `math::DoubleVector`/`DoubleMatrix`/`DoubleVector3x4` | `math/MathDouble.hpp` |
+| Array / SoA batch SIMD loops | `math::Batch<float, N>`, `math::Batch<int32_t, N>`, `math::Batch<double, 4>`, `StoredBatch` | `math/Batch.hpp`, `math/BatchDouble.hpp` |
+| Reflected struct finiteness check | `constexpr foundation::reflect::AllFinite(value)` | `reflect/FiniteCheck.hpp` |
+| Compile-time schema hash (BLAKE3) | `foundation::reflect::SchemaHash<T>()` / `SchemaDigest<T>()` | `reflect/SchemaHash.hpp` |
+| Atomic text file write | `foundation::io::ReplaceTextFile` | `io/TextFile.hpp` |
+| OS primitives (no `#ifdef` in modules) | `OsRandom`, `FileLock`, `AppendFile`, `WakeEvent`, `DirectoryWatcher`, `ChildProcess` | `foundation/include/{io,os,process,threading}/` |
+| Windowed app presentation | `ColorPipe` (`ColorComposite`) + `imgui_loom` + `loom::SwapchainFrameTarget` | `ColorPipe`, `ImGuiModule/loom` |
+| Single-ingress window input | `PlatformWindowSystem::SetInputAssembler` + `ImGuiModule::FeedInput` | `InputSystem`, `ImGuiModule` |
+
 ### Modules
 
 - `foundation` is the engine's standard library: containers, threading, delegates, hashes, math, image formats.
@@ -332,6 +351,7 @@ per-frame or per-instruction loops.
   carry the result.
 - Typed handles (`rhi::RhiHandle<Tag>`) keep graphics API types out of public headers.
 - Platform code goes through PlatformSystem, not GLFW directly. ImGuiModule is the one exception.
+- **Windowed presentation goes through `ColorPipe` + `imgui_loom` + `loom::Graph`.** Every windowed application resolves its display target via `color::ResolveDisplayTarget`, renders UI into a persistent RGBA8 image with `imgui_loom::AddDrawPass` / `imgui_loom::Renderer`, and composites onto `loom::SwapchainFrameTarget` with `ColorComposite` (`TONEMAPPER` + `ENCODE` pins from `DisplayTarget::Encoding`). Never ship a new windowed app using `ImGuiRenderer::OfficialVulkan` directly onto the swapchain: HDR, swapchain colorspace selection, and `--paper-white` must work automatically without individual passes thinking about them.
 
 ### CMake
 
@@ -350,10 +370,16 @@ per-frame or per-instruction loops.
 
 #### SIMD Policy (Non-Negotiable)
 
-Do not debate whether SIMD is worth the effort, and do not defer to the auto-vectorizer. Use `foundation`'s portable
-SIMD types (`math::FloatVector8` / `math::IntVector8` in `math/MathWide.hpp`, `math::Vector` / `math::Matrix` in
-`math/Math.hpp`, `math::DoubleVector` / `math::DoubleMatrix` / `math::DoubleVector3x4` in `math/MathDouble.hpp`).
-Never write raw `_mm*` or `wasm_*` intrinsics outside `foundation/include/math/`.
+Read `foundation/include/math/README.md` before writing math code. Do not debate whether SIMD is worth the effort,
+do not defer to the auto-vectorizer, and **never write local scalar 3D vector/matrix/quaternion helpers** (`Dot3`,
+`Cross3`, `Normalize3`, `QuatMul`, `Mat4Mul`) outside `foundation/include/math/`.
+
+Use `foundation`'s portable types:
+- **Storage (persist in structs/containers):** `math::Float2/3/4`, `Float3x3`, `Float4x3`, `Float4x4` (`math/MathStorage.hpp`); `math::Double2/3/4`, `Double3x3`, `Double4x4` (`math/MathDouble.hpp`).
+- **Single-value 3D/4D SIMD:** `math::Vector`, `math::Matrix`, `math::Quaternion` (`math/Math.hpp`); `math::DoubleVector`, `math::DoubleMatrix`, `math::DoubleVector3x4` (`math/MathDouble.hpp`).
+- **Batch array/SoA SIMD loops:** `math::Batch<float, N>`, `math::Batch<int32_t, N>`, `math::BatchMask<N>`, `math::StoredBatch<T, N>` (`math/Batch.hpp`, lane count `math::k_FloatLanes`) and `math::Batch<double, 4>` (`math/BatchDouble.hpp`, lane count `math::k_DoubleLanes`).
+- Never write raw `_mm*` or `wasm_*` intrinsics outside `foundation/include/math/`.
+- **Explicit operator precedence:** Parenthesize mixed arithmetic expressions (`(x * b) + a`, not `x * b + a`; enforced by `readability-math-missing-parentheses`).
 
 1. **Zero-floor types:** Keep all matrix math (`Float4x4` -> `Matrix` / `DoubleMatrix`) and any `Float3` / `Float4`
    expression with `>= 2` chained ops in SIMD registers from load to final store.
@@ -385,9 +411,14 @@ Never write raw `_mm*` or `wasm_*` intrinsics outside `foundation/include/math/`
   `ReflectionSamplerPairUnresolved`.
 - Buffer device address and bindless are not designed yet. The author owns that design.
 
-### Validation
+### Validation & Pre-Review Audit
 
-A test passes only with exit code 0 and no validation message in its output. `CLAUDE.md` has the details.
+A test passes only with exit code 0 and no validation message in its output. `CLAUDE.md` has the details. Never treat
+a windowed `--frames=N` exit 0 alone as proof of UI, camera, or picking correctness: add headless behavioral tests.
+
+Before reporting any C++ change ready for review, run `python scripts/dev/audit_diff.py` on the modified files and
+include a 3-line verification receipt (oracle/planted-fault proof, `audit_diff.py` result with 0 include-cleaner
+warnings, and where to look first).
 
 ## Legacy code
 
