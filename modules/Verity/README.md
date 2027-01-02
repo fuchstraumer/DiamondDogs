@@ -101,11 +101,13 @@ dependencies:
     refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light sRGB downsampling and optional normal-Y flip, and encodes
     `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
   - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` headers, dimensions against
-    `MaxResolution`, mip counts, and normal-Y policy, forwarding the `CpuBytes` artifact zero-copy.
+    `MaxResolution`, mip counts, and normal-Y policy (refusing `OpenGlPositiveY` normal maps and accepting
+    `DirectXNegativeY`), forwarding the `CpuBytes` artifact zero-copy.
   - `vy.FbxMeshExtract` (`FbxMeshExtractKind`, child process `VerityMeshImporter`): extracts FBX level-0 meshes into
-    canonical `DDMC` (`Mesh/Canonical`).
+    canonical `DDMC` (`Mesh/Canonical`), flipping `Uv0.y` to `1 - v` and negating imported `Tangent.w`.
   - `vy.MegapackMeshImport` (`MegapackMeshImportKind`, worker-offloaded): reads `megapack` `.mesh` v3 archival masters
-    (world-space baked vertices, verbatim FBX UVs, 128-tri leaf clusters) into `DDMC`.
+    (world-space baked vertices, 128-tri leaf clusters) into `DDMC`, flipping `Uv0.y` to `1 - v` and negating imported
+    `Tangent.w`.
   - `vy.MeshOptimize`, `vy.MeshBuildLods`, `vy.MeshBuildMeshlets` (`MeshCookKinds`, worker-offloaded): prune degenerate
     and position-remapped debris triangles, run `meshoptimizer` cache/overdraw/fetch optimization, whole-mesh LOD
     simplification with cumulative metre error, and meshlet clustering (`<= 64` verts, `<= 124` tris) into `DDMK`
@@ -115,6 +117,8 @@ dependencies:
 - **Binary payload formats (built on `foundation::content::BinaryWriter` / `BinaryReader`):**
   - `DDTX` (`Image/Rgba8`): 16-byte header (`magic`, `width`, `height`, `reserved`) + tightly packed RGBA8 pixels.
   - `DDMC` (`Mesh/Canonical`): 64-byte header + per-part records + bulk `CanonicalVertex` (48 B) + `uint32_t` indices.
+    Cooked UVs use `V = 0` at the top of the image. Cooked normal maps are green-down (DirectX). The bitangent is
+    `cross(Normal, Tangent.xyz) * Tangent.w` and points down the image (`+V`).
   - `DDMK` (`Mesh/Cooked`): 76-byte header + per-part LOD records + bulk `CanonicalVertex`, indices, `CookedMeshlet`
     (60 B), `MeshletVertices`, and `MeshletTriangles`.
   - `DDMT` (`Material/Cooked`): 88-byte fixed record (`magic`, `version`, packed enum/bool flags, `BoundTexturesMask`,

@@ -317,7 +317,7 @@ TEST(MeshCookHardeningTest, A5_NonUniformScaleTransformsFbxTangentsAndBitangents
             EXPECT_NEAR(v.Tangent.x, expectedTx, 1.0e-3f);
             EXPECT_NEAR(v.Tangent.y, 0.0f, 1.0e-3f);
             EXPECT_NEAR(v.Tangent.z, expectedTz, 1.0e-3f);
-            EXPECT_NEAR(v.Tangent.w, expectedSign, 1.0e-4f);
+            EXPECT_NEAR(v.Tangent.w, -expectedSign, 1.0e-4f);
         }
     }
 }

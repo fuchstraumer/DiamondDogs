@@ -110,13 +110,14 @@ ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
         };
     }
 
-    if (params.NormalY == asset::NormalYConvention::DirectXNegativeY)
+    if (params.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
+        params.NormalY == asset::NormalYConvention::OpenGlPositiveY)
     {
         return ValidationOutcome
         {
             .Valid = false,
             .FieldPath = "NormalY",
-            .Message = "Pre-encoded KTX2 cannot use DirectXNegativeY; re-encode from PNG/JPEG or provide OpenGlPositiveY KTX2",
+            .Message = "Pre-encoded KTX2 normal map cannot use OpenGlPositiveY; re-encode from PNG/JPEG or provide DirectXNegativeY KTX2",
         };
     }
 

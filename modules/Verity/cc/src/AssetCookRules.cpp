@@ -910,7 +910,7 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
     encodeParams.MaxResolution = texture.MaxResolution;
     encodeParams.WrapMips = (texture.AddressMode == asset::TextureAddressMode::Wrap);
     encodeParams.FlipNormalY = (texture.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
-                                texture.NormalY == asset::NormalYConvention::DirectXNegativeY);
+                                texture.NormalY == asset::NormalYConvention::OpenGlPositiveY);
 
     const uint32_t toolNode = builder.AddToolKey(tools->BasisEncoderTool);
     const uint32_t encodeNode = builder.AddNode(cc::AuthoredNode

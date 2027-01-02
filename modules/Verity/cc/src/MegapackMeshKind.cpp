@@ -27,7 +27,8 @@ namespace
 // Megapack MeshPacker.cpp conventions:
 // - Vertex Position/Normal/Tangent are already baked into mesh world space; PackedMeshNode::NodeToWorld is
 //   recorded for reference only and must not be re-applied on import.
-// - Vertex TexCoord is copied verbatim from FBX (no V-flip in the packer).
+// - Vertex TexCoord is copied verbatim from FBX (V = 0 at bottom); we flip V to 1 - V and negate Tangent.w
+//   on import so cooked UVs have V = 0 at top and bitangent points down the image.
 // - Clusters are built loosely via 128-triangle clodBuild archival masters so source topology is untouched;
 //   leaf clusters with RefinedGroup == k_PackedMeshNoRefinedGroup reconstruct the full LOD0 triangle list.
 constexpr uint32_t k_PackedMeshMagic = 0x4B50534Du;
@@ -524,8 +525,9 @@ vy::cook::MegapackMeshError DecodeMegapackPart(const UnpackedMegapackFile& file,
             src.Position[2] * unit_scale_meters,
         };
         dst.Normal = math::Float3{ src.Normal[0], src.Normal[1], src.Normal[2] };
-        dst.Tangent = math::Float4{ src.Tangent[0], src.Tangent[1], src.Tangent[2], src.Tangent[3] };
-        dst.Uv0 = math::Float2{ src.TexCoord[0], src.TexCoord[1] };
+        const float tangentW = (src.Tangent[3] == 0.0f) ? 0.0f : -src.Tangent[3];
+        dst.Tangent = math::Float4{ src.Tangent[0], src.Tangent[1], src.Tangent[2], tangentW };
+        dst.Uv0 = math::Float2{ src.TexCoord[0], 1.0f - src.TexCoord[1] };
         out_mesh.Vertices.push_back(dst);
     }
 

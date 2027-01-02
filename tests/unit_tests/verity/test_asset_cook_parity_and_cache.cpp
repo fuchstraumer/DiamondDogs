@@ -390,7 +390,7 @@ TEST(AssetCookParityAndCacheTest, B1_SchemaToCookParityCoversEveryReflectedField
     host.Close();
 }
 
-TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngDirectXNormalAndOversizeHeader)
+TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngOpenGlNormalAndOversizeHeader)
 {
     TempDirGuard temp{ "b2_ktx2" };
     const std::filesystem::path projectDir = temp.Path / "project";
@@ -416,6 +416,7 @@ TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngDirectXNormalAndOvers
     ASSERT_TRUE(ktx2Blob.Succeeded());
 
     const vy::AssetId pngAsKtx2Id = vy::GenerateAssetId();
+    const vy::AssetId glNormalKtx2Id = vy::GenerateAssetId();
     const vy::AssetId dxNormalKtx2Id = vy::GenerateAssetId();
     const vy::AssetId oversizeKtx2Id = vy::GenerateAssetId();
     const vy::AssetId validR16Id = vy::GenerateAssetId();
@@ -423,6 +424,12 @@ TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngDirectXNormalAndOvers
     asset::Texture2D pngAsKtx2{};
     pngAsKtx2.SourceBlob = pngBlob.Ref;
     pngAsKtx2.SourceFormat = asset::TextureSourceFormat::Ktx2Uastc;
+
+    asset::Texture2D glNormalKtx2{};
+    glNormalKtx2.SourceBlob = ktx2Blob.Ref;
+    glNormalKtx2.SourceFormat = asset::TextureSourceFormat::Ktx2R16;
+    glNormalKtx2.ChannelLayout = asset::TextureChannelLayout::NormalXxxY;
+    glNormalKtx2.NormalY = asset::NormalYConvention::OpenGlPositiveY;
 
     asset::Texture2D dxNormalKtx2{};
     dxNormalKtx2.SourceBlob = ktx2Blob.Ref;
@@ -453,6 +460,14 @@ TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngDirectXNormalAndOvers
                            .LogicalPath = "tex/png_as_ktx2",
                            .Name = "PngAsKtx2",
                            .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, pngAsKtx2Id, pngAsKtx2, types),
+                       });
+    seed.Ops.push_back(vy::OpCreateAsset
+                       {
+                           .Asset = glNormalKtx2Id,
+                           .Type = std::string{ vy::k_AssetTexture2DTypeName },
+                           .LogicalPath = "tex/gl_ktx2",
+                           .Name = "GlKtx2",
+                           .InitialDataJson = ExtractCanonicalDataJson(vy::k_AssetTexture2DTypeName, glNormalKtx2Id, glNormalKtx2, types),
                        });
     seed.Ops.push_back(vy::OpCreateAsset
                        {
@@ -540,8 +555,12 @@ TEST(AssetCookParityAndCacheTest, B2_Ktx2ValidateRejectsPngDirectXNormalAndOvers
 
     std::vector<std::byte> ignored;
     EXPECT_EQ(cookTexture(pngAsKtx2Id, ignored), cc::TargetState::Failed);
-    EXPECT_EQ(cookTexture(dxNormalKtx2Id, ignored), cc::TargetState::Failed);
+    EXPECT_EQ(cookTexture(glNormalKtx2Id, ignored), cc::TargetState::Failed);
     EXPECT_EQ(cookTexture(oversizeKtx2Id, ignored), cc::TargetState::Failed);
+
+    std::vector<std::byte> dxNormalOut;
+    EXPECT_EQ(cookTexture(dxNormalKtx2Id, dxNormalOut), cc::TargetState::Succeeded);
+    EXPECT_EQ(dxNormalOut, r16Ktx2Bytes);
 
     std::vector<std::byte> validOut;
     EXPECT_EQ(cookTexture(validR16Id, validOut), cc::TargetState::Succeeded);

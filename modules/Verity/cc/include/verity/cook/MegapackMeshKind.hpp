@@ -72,7 +72,7 @@ namespace vy::cook
 struct MegapackMeshImportKind
 {
     static constexpr std::string_view Name{ "vy.MegapackMeshImport" };
-    static constexpr uint32_t Version{ 1 };
+    static constexpr uint32_t Version{ 2 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MegapackMeshImportParams>() };
     using Params = MegapackMeshImportParams;

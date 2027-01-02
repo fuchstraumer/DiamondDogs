@@ -51,7 +51,7 @@ namespace vy::cook
 struct FbxMeshExtractKind
 {
     static constexpr std::string_view Name{ "vy.FbxMeshExtract" };
-    static constexpr uint32_t Version{ (k_UfbxVersionPin * 100u) + 3u };
+    static constexpr uint32_t Version{ (k_UfbxVersionPin * 100u) + 4u };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<FbxMeshExtractParams>() };
     static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };

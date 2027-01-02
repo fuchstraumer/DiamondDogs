@@ -35,7 +35,10 @@ enum class CanonicalMeshError : uint8_t
 /** @brief Returns a stable text name for a CanonicalMeshError value. */
 [[nodiscard]] std::string_view ToString(CanonicalMeshError error) noexcept;
 
-/** @brief Single canonical vertex in right-handed +Y-up metres. Tangent.w is +/-1 when valid, or 0 when missing. */
+/** @brief Single canonical vertex in right-handed +Y-up metres.
+ * Uv0 uses V = 0 at the top of the image. Cooked normal maps are green-down (DirectX).
+ * Bitangent is cross(Normal, Tangent.xyz) * Tangent.w and points down the image (+V).
+ * Tangent.w is +/-1 when valid, or 0 when missing. */
 struct CanonicalVertex
 {
     math::Float3 Position{ 0.0f, 0.0f, 0.0f };

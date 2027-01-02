@@ -101,6 +101,17 @@ struct IndependentFbxOracle
 [[nodiscard]] std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
                                                     int32_t height,
                                                     std::span<const uint16_t> pixels);
+[[nodiscard]] std::string MakeUprightQuadFbx();
+[[nodiscard]] std::vector<std::byte> MakeUprightMegapackV3Quad();
+[[nodiscard]] std::vector<std::byte> RunBasisEncode(cc::Executor& executor,
+                                                    foundation::Scheduler& scheduler,
+                                                    cc::KindRegistry& kinds,
+                                                    cc::SourceTable& sources,
+                                                    const std::filesystem::path& temp_dir,
+                                                    cc::RecipeTable& recipes,
+                                                    const foundation::content::BlobKey& tool_key,
+                                                    std::span<const std::byte> png_bytes,
+                                                    const vy::cook::BasisEncodeParams& params);
 [[nodiscard]] cc::ToolDescription MakeToolDesc(const std::filesystem::path& exe_path);
 void PumpRootUntilSettled(cc::Root& root, foundation::Scheduler& scheduler);
 void DrainExecutor(cc::Executor& executor, foundation::Scheduler& scheduler);
@@ -467,6 +478,306 @@ TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTan
     }
 }
 
+TEST(MeshAndTextureExtractTest, QuadUvAndNormalConventionAgreeAcrossFbxMegapackOpenGlAndDirectX)
+{
+    TempDirGuard temp{ "uv_normal_convention" };
+
+    const std::filesystem::path fbxPath = temp.Path / "upright_quad.fbx";
+    const std::string fbxText = MakeUprightQuadFbx();
+    {
+        std::ofstream fbxFile{ fbxPath, std::ios::binary | std::ios::trunc };
+        ASSERT_TRUE(fbxFile.is_open());
+        fbxFile.write(fbxText.data(), static_cast<std::streamsize>(fbxText.size()));
+    }
+
+    const std::vector<std::byte> megapackBytes = MakeUprightMegapackV3Quad();
+    const auto megapackMesh = vy::cook::DecodeMegapackMeshV3(megapackBytes, "", 1.0f);
+    ASSERT_TRUE(megapackMesh.has_value());
+    ASSERT_EQ(megapackMesh->Vertices.size(), 4u);
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::BasisEncodeKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::FbxMeshExtractKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    const auto fbxKey = sources.Add(fbxPath);
+    ASSERT_TRUE(fbxKey.has_value());
+
+    cc::ToolTable tools;
+    const auto importerTool = tools.Add(MakeToolDesc(std::filesystem::path{ VERITY_MESH_IMPORTER_PATH }));
+    const auto encoderTool = tools.Add(MakeToolDesc(std::filesystem::path{ VERITY_BASIS_ENCODER_PATH }));
+    ASSERT_TRUE(importerTool.has_value());
+    ASSERT_TRUE(encoderTool.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    vy::cook::CanonicalMesh fbxMesh{};
+    {
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::MakeToolNode(*importerTool));
+        graph.Nodes.push_back(cc::MakeSourceNode(*fbxKey));
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::FbxMeshExtractKind::Name },
+                                  .Params = cc::ParamsBox::Make(vy::cook::FbxMeshExtractParams{ .KeepTangents = true }),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Importer" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[2], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+        const auto taken = root.Take();
+        ASSERT_TRUE(taken.has_value());
+        ASSERT_EQ(taken->Outputs.size(), 1u);
+        const auto decoded = vy::cook::ReadCanonicalMesh(taken->Outputs[0].ReadBytes());
+        ASSERT_TRUE(decoded.has_value());
+        fbxMesh = *decoded;
+    }
+
+    ASSERT_EQ(fbxMesh.Vertices.size(), 4u);
+
+    const auto checkImportedQuad = [](const vy::cook::CanonicalMesh& mesh)
+    {
+        for (const vy::cook::CanonicalVertex& v : mesh.Vertices)
+        {
+            const float expectedV = (v.Position.z < 0.5f) ? 0.0f : 1.0f;
+            EXPECT_NEAR(v.Uv0.y, expectedV, 1.0e-5f);
+            EXPECT_NEAR(v.Normal.x, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Normal.y, 1.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Normal.z, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Tangent.x, 1.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Tangent.y, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Tangent.z, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(v.Tangent.w, -1.0f, 1.0e-5f);
+
+            const math::Vector n = math::ToVector(v.Normal);
+            const math::Vector t = math::ToVector(math::Float3{ v.Tangent.x, v.Tangent.y, v.Tangent.z });
+            const math::Float3 b = math::FromVector(n.Cross(t) * v.Tangent.w);
+            EXPECT_NEAR(b.x, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(b.y, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(b.z, 1.0f, 1.0e-5f);
+        }
+    };
+
+    checkImportedQuad(fbxMesh);
+    checkImportedQuad(*megapackMesh);
+
+    constexpr int32_t k_Size = 16;
+    std::vector<uint8_t> colorRgba(static_cast<size_t>(k_Size * k_Size * 4), 255u);
+
+    for (int32_t row = 0; row < k_Size; ++row)
+    {
+        const bool isTop = (row < (k_Size / 2));
+
+        for (int32_t col = 0; col < k_Size; ++col)
+        {
+            const size_t idx = static_cast<size_t>(((row * k_Size) + col) * 4);
+            colorRgba[idx] = isTop ? 255u : 0u;
+            colorRgba[idx + 1u] = 0u;
+            colorRgba[idx + 2u] = isTop ? 0u : 255u;
+            colorRgba[idx + 3u] = 255u;
+        }
+    }
+
+    const std::vector<std::byte> colorPng = EncodePngRgba(k_Size, k_Size, colorRgba);
+    ASSERT_FALSE(colorPng.empty());
+    const vy::cook::BasisEncodeParams colorParams
+    {
+        .Mode = vy::cook::BasisLayerMode::ColorSrgb,
+        .InputFormat = vy::cook::BasisInputFormat::Png,
+        .PackLevel = 2,
+        .MaxResolution = 64,
+        .WrapMips = false,
+        .FlipNormalY = false,
+    };
+    const std::vector<std::byte> colorKtx2 =
+        RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encoderTool, colorPng, colorParams);
+    ASSERT_FALSE(colorKtx2.empty());
+    const auto colorDecoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(colorKtx2, vy::cook::TranscodeTargetFormat::Rgba8Srgb);
+    ASSERT_TRUE(colorDecoded.has_value());
+
+    const auto samplePixel = [](const vy::cook::TranscodedTexture& tex,
+                                const math::Float2& uv) -> std::array<uint8_t, 4>
+    {
+        const int32_t px = std::clamp(static_cast<int32_t>(uv.x * static_cast<float>(tex.Width - 1)), 0, tex.Width - 1);
+        const int32_t py = std::clamp(static_cast<int32_t>(uv.y * static_cast<float>(tex.Height - 1)), 0, tex.Height - 1);
+        const size_t off = static_cast<size_t>(((py * tex.Width) + px) * 4);
+        return std::array<uint8_t, 4>
+        {
+            static_cast<uint8_t>(tex.Mips[0].Bytes[off]),
+            static_cast<uint8_t>(tex.Mips[0].Bytes[off + 1u]),
+            static_cast<uint8_t>(tex.Mips[0].Bytes[off + 2u]),
+            static_cast<uint8_t>(tex.Mips[0].Bytes[off + 3u]),
+        };
+    };
+
+    for (const vy::cook::CanonicalMesh* meshPtr : std::array<const vy::cook::CanonicalMesh*, 2>{ &fbxMesh, &(*megapackMesh) })
+    {
+        for (const vy::cook::CanonicalVertex& v : meshPtr->Vertices)
+        {
+            const std::array<uint8_t, 4> px = samplePixel(*colorDecoded, v.Uv0);
+
+            if (v.Position.z < 0.5f)
+            {
+                EXPECT_GT(px[0], 220u);
+                EXPECT_LT(px[2], 35u);
+            }
+            else
+            {
+                EXPECT_LT(px[0], 35u);
+                EXPECT_GT(px[2], 220u);
+            }
+        }
+    }
+
+    std::vector<uint8_t> dxNormalRgba(static_cast<size_t>(k_Size * k_Size * 4), 255u);
+    std::vector<uint8_t> glNormalRgba(static_cast<size_t>(k_Size * k_Size * 4), 255u);
+    std::vector<math::Float3> analyticWorldNormals(static_cast<size_t>(k_Size * k_Size));
+    const float center = 0.5f * static_cast<float>(k_Size - 1);
+
+    for (int32_t row = 0; row < k_Size; ++row)
+    {
+        for (int32_t col = 0; col < k_Size; ++col)
+        {
+            const float dx = (static_cast<float>(col) - center) / center;
+            const float dy = (static_cast<float>(row) - center) / center;
+            const float falloff = std::exp(-((dx * dx) + (dy * dy)) * 3.0f);
+            const math::Vector unnormN{ dx * falloff * 0.7f, 1.0f, dy * falloff * 0.7f, 0.0f };
+            const math::Vector rawN = unnormN * (1.0f / unnormN.Length<3>());
+            const math::Float3 n3 = math::FromVector(rawN);
+            const size_t pixelIdx = static_cast<size_t>((row * k_Size) + col);
+            analyticWorldNormals[pixelIdx] = n3;
+
+            const auto toUnorm8 = [](float v) noexcept -> uint8_t
+            {
+                return static_cast<uint8_t>(std::clamp(std::lround(((v * 0.5f) + 0.5f) * 255.0f), 0l, 255l));
+            };
+
+            const uint8_t rx = toUnorm8(n3.x);
+            const uint8_t gyDx = toUnorm8(n3.z);
+            const uint8_t gyGl = static_cast<uint8_t>(255u - gyDx);
+            const uint8_t bz = toUnorm8(n3.y);
+            const size_t off = pixelIdx * 4u;
+
+            dxNormalRgba[off] = rx;
+            dxNormalRgba[off + 1u] = gyDx;
+            dxNormalRgba[off + 2u] = bz;
+            dxNormalRgba[off + 3u] = 255u;
+
+            glNormalRgba[off] = rx;
+            glNormalRgba[off + 1u] = gyGl;
+            glNormalRgba[off + 2u] = bz;
+            glNormalRgba[off + 3u] = 255u;
+        }
+    }
+
+    const std::vector<std::byte> dxNormalPng = EncodePngRgba(k_Size, k_Size, dxNormalRgba);
+    const std::vector<std::byte> glNormalPng = EncodePngRgba(k_Size, k_Size, glNormalRgba);
+    ASSERT_FALSE(dxNormalPng.empty());
+    ASSERT_FALSE(glNormalPng.empty());
+
+    const vy::cook::BasisEncodeParams dxParams
+    {
+        .Mode = vy::cook::BasisLayerMode::NormalBc5,
+        .InputFormat = vy::cook::BasisInputFormat::Png,
+        .PackLevel = 2,
+        .MaxResolution = 64,
+        .WrapMips = false,
+        .FlipNormalY = false,
+    };
+    const vy::cook::BasisEncodeParams glParams
+    {
+        .Mode = vy::cook::BasisLayerMode::NormalBc5,
+        .InputFormat = vy::cook::BasisInputFormat::Png,
+        .PackLevel = 2,
+        .MaxResolution = 64,
+        .WrapMips = false,
+        .FlipNormalY = true,
+    };
+
+    const std::vector<std::byte> dxKtx2 =
+        RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encoderTool, dxNormalPng, dxParams);
+    const std::vector<std::byte> glKtx2 =
+        RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encoderTool, glNormalPng, glParams);
+    ASSERT_FALSE(dxKtx2.empty());
+    ASSERT_FALSE(glKtx2.empty());
+
+    const auto dxDecoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(dxKtx2, vy::cook::TranscodeTargetFormat::Rgba8Unorm);
+    const auto glDecoded =
+        vy::cook::TranscodeKtx2ToGpuBlocks(glKtx2, vy::cook::TranscodeTargetFormat::Rgba8Unorm);
+    ASSERT_TRUE(dxDecoded.has_value());
+    ASSERT_TRUE(glDecoded.has_value());
+
+    const auto computeWorldNormal = [](const vy::cook::CanonicalVertex& v,
+                                       const vy::cook::TranscodedTexture& tex,
+                                       int32_t col,
+                                       int32_t row) -> math::Float3
+    {
+        const size_t off = static_cast<size_t>(((row * tex.Width) + col) * 4);
+        const float nx = ((static_cast<float>(static_cast<uint8_t>(tex.Mips[0].Bytes[off])) / 255.0f) * 2.0f) - 1.0f;
+        const float ny = ((static_cast<float>(static_cast<uint8_t>(tex.Mips[0].Bytes[off + 3u])) / 255.0f) * 2.0f) - 1.0f;
+        const float nz = std::sqrt(std::max(0.0f, 1.0f - (nx * nx) - (ny * ny)));
+
+        const math::Vector n = math::ToVector(v.Normal);
+        const math::Vector t = math::ToVector(math::Float3{ v.Tangent.x, v.Tangent.y, v.Tangent.z });
+        const math::Vector b = n.Cross(t) * v.Tangent.w;
+        const math::Vector unnormWorld = (t * nx) + (b * ny) + (n * nz);
+        return math::FromVector(unnormWorld * (1.0f / unnormWorld.Length<3>()));
+    };
+
+    constexpr float k_QuantizationTolerance = 0.03f;
+
+    for (const vy::cook::CanonicalMesh* meshPtr : std::array<const vy::cook::CanonicalMesh*, 2>{ &fbxMesh, &(*megapackMesh) })
+    {
+        const vy::cook::CanonicalVertex& basisVert = meshPtr->Vertices[0];
+
+        for (const vy::cook::TranscodedTexture* texPtr : std::array<const vy::cook::TranscodedTexture*, 2>{ &(*dxDecoded), &(*glDecoded) })
+        {
+            for (int32_t row = 0; row < k_Size; ++row)
+            {
+                for (int32_t col = 0; col < k_Size; ++col)
+                {
+                    const math::Float3 actual = computeWorldNormal(basisVert, *texPtr, col, row);
+                    const math::Float3 expected = analyticWorldNormals[static_cast<size_t>((row * k_Size) + col)];
+                    EXPECT_NEAR(actual.x, expected.x, k_QuantizationTolerance);
+                    EXPECT_NEAR(actual.y, expected.y, k_QuantizationTolerance);
+                    EXPECT_NEAR(actual.z, expected.z, k_QuantizationTolerance);
+                }
+            }
+
+            const math::Float3 topSlope = computeWorldNormal(basisVert, *texPtr, 8, 4);
+            const math::Float3 bottomSlope = computeWorldNormal(basisVert, *texPtr, 8, 11);
+            const math::Float3 leftSlope = computeWorldNormal(basisVert, *texPtr, 4, 8);
+            const math::Float3 rightSlope = computeWorldNormal(basisVert, *texPtr, 11, 8);
+            EXPECT_LT(topSlope.z, -0.1f);
+            EXPECT_GT(bottomSlope.z, 0.1f);
+            EXPECT_LT(leftSlope.x, -0.1f);
+            EXPECT_GT(rightSlope.x, 0.1f);
+        }
+    }
+
+    DrainExecutor(executor, scheduler);
+}
+
 namespace
 {
 IndependentFbxOracle CountFbxWithDirectUfbx(const std::filesystem::path& path)
@@ -795,5 +1106,272 @@ void DrainExecutor(cc::Executor& executor, foundation::Scheduler& scheduler)
         scheduler.Tick();
         std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
     }
+}
+
+std::string MakeUprightQuadFbx()
+{
+    return
+        "; FBX 7.4.0 project file\n"
+        "FBXHeaderExtension:  {\n"
+        "    FBXHeaderVersion: 1003\n"
+        "    FBXVersion: 7400\n"
+        "}\n"
+        "GlobalSettings:  {\n"
+        "    Version: 1000\n"
+        "    Properties70:  {\n"
+        "        P: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n"
+        "    }\n"
+        "}\n"
+        "Objects:  {\n"
+        "    Geometry: 100, \"Geometry::UprightQuad\", \"Mesh\" {\n"
+        "        Vertices: *12 {\n"
+        "            a: 0,0,1, 1,0,1, 1,0,0, 0,0,0\n"
+        "        }\n"
+        "        PolygonVertexIndex: *4 {\n"
+        "            a: 0,1,2,-4\n"
+        "        }\n"
+        "        GeometryVersion: 124\n"
+        "        LayerElementNormal: 0 {\n"
+        "            Version: 101\n"
+        "            MappingInformationType: \"ByPolygonVertex\"\n"
+        "            ReferenceInformationType: \"Direct\"\n"
+        "            Normals: *12 {\n"
+        "                a: 0,1,0, 0,1,0, 0,1,0, 0,1,0\n"
+        "            }\n"
+        "        }\n"
+        "        LayerElementUV: 0 {\n"
+        "            Version: 101\n"
+        "            Name: \"map1\"\n"
+        "            MappingInformationType: \"ByPolygonVertex\"\n"
+        "            ReferenceInformationType: \"Direct\"\n"
+        "            UV: *8 {\n"
+        "                a: 0,0, 1,0, 1,1, 0,1\n"
+        "            }\n"
+        "        }\n"
+        "        LayerElementTangent: 0 {\n"
+        "            Version: 102\n"
+        "            Name: \"map1\"\n"
+        "            MappingInformationType: \"ByPolygonVertex\"\n"
+        "            ReferenceInformationType: \"Direct\"\n"
+        "            Tangents: *12 {\n"
+        "                a: 1,0,0, 1,0,0, 1,0,0, 1,0,0\n"
+        "            }\n"
+        "        }\n"
+        "        LayerElementBinormal: 0 {\n"
+        "            Version: 102\n"
+        "            Name: \"map1\"\n"
+        "            MappingInformationType: \"ByPolygonVertex\"\n"
+        "            ReferenceInformationType: \"Direct\"\n"
+        "            Binormals: *12 {\n"
+        "                a: 0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1\n"
+        "            }\n"
+        "        }\n"
+        "        Layer: 0 {\n"
+        "            Version: 100\n"
+        "            LayerElement:  {\n"
+        "                Type: \"LayerElementNormal\"\n"
+        "                TypedIndex: 0\n"
+        "            }\n"
+        "            LayerElement:  {\n"
+        "                Type: \"LayerElementUV\"\n"
+        "                TypedIndex: 0\n"
+        "            }\n"
+        "            LayerElement:  {\n"
+        "                Type: \"LayerElementTangent\"\n"
+        "                TypedIndex: 0\n"
+        "            }\n"
+        "            LayerElement:  {\n"
+        "                Type: \"LayerElementBinormal\"\n"
+        "                TypedIndex: 0\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    Model: 200, \"Model::UprightQuad\", \"Mesh\" {\n"
+        "        Version: 232\n"
+        "        Properties70:  {\n"
+        "            P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",1,1,1\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "Connections:  {\n"
+        "    C: \"OO\",100,200\n"
+        "    C: \"OO\",200,0\n"
+        "}\n";
+}
+
+std::vector<std::byte> MakeUprightMegapackV3Quad()
+{
+    const std::string strings = std::string{ "UprightQuad" } + '\0' + "M_Quad" + '\0';
+    const size_t strPad = (4u - (strings.size() & 3u)) & 3u;
+
+    const std::array<SyntheticPackedVertex, 4> verts
+    {
+        SyntheticPackedVertex{ { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 1.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+    };
+    const std::array<uint32_t, 4> vrefs{ 0u, 1u, 2u, 3u };
+    const std::array<uint8_t, 6> tris{ 0u, 1u, 2u, 0u, 2u, 3u };
+    const size_t triPad = (4u - (tris.size() & 3u)) & 3u;
+
+    const SyntheticPackedNode node
+    {
+        .NameOffset = 0u,
+        .FirstPart = 0u,
+        .PartCount = 1u,
+        .NodeToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+    };
+    const SyntheticPackedPart part
+    {
+        .NodeIndex = 0u,
+        .MaterialIndex = 0u,
+        .FirstVertex = 0u,
+        .VertexCount = 4u,
+        .FirstGroup = 0u,
+        .GroupCount = 1u,
+        .FirstCluster = 0u,
+        .ClusterCount = 1u,
+        .FirstVertexReference = 0u,
+        .VertexReferenceCount = 4u,
+        .TriangleByteOffset = 0u,
+        .TriangleByteCount = 6u,
+        .LevelCount = 1u,
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+    };
+    const SyntheticPackedMaterial mat{ .NameOffset = 12u };
+    const SyntheticPackedGroup group
+    {
+        .Depth = 0u,
+        .Center = { 0.5f, 0.0f, 0.5f },
+        .Radius = 0.7071f,
+        .Error = 0.0f,
+        .FirstCluster = 0u,
+        .ClusterCount = 1u,
+    };
+    const SyntheticPackedCluster cluster
+    {
+        .Center = { 0.5f, 0.0f, 0.5f },
+        .Radius = 0.7071f,
+        .ConeAxis = { 0, 127, 0 },
+        .ConeCutoff = 127,
+        .RefinedGroup = 0xFFFFFFFFu,
+        .VertexOffset = 0u,
+        .TriangleOffset = 0u,
+        .VertexCount = 4u,
+        .TriangleCount = 2u,
+    };
+    const SyntheticPackedHeader header
+    {
+        .Magic = 0x4B50534Du,
+        .Version = 3u,
+        .VertexCount = 4u,
+        .VertexStride = sizeof(SyntheticPackedVertex),
+        .GroupCount = 1u,
+        .ClusterCount = 1u,
+        .VertexReferenceCount = 4u,
+        .TriangleByteCount = 6u,
+        .LevelCount = 1u,
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 1.0f, 0.0f, 1.0f },
+        .NodeCount = 1u,
+        .PartCount = 1u,
+        .MaterialCount = 1u,
+        .StringTableByteCount = static_cast<uint32_t>(strings.size()),
+    };
+
+    std::vector<std::byte> out;
+    const auto appendRaw = [&](const void* ptr, size_t count)
+    {
+        const auto* raw = static_cast<const std::byte*>(ptr);
+        out.insert(out.end(), raw, raw + count);
+    };
+
+    appendRaw(&header, sizeof(header));
+    appendRaw(&node, sizeof(node));
+    appendRaw(&part, sizeof(part));
+    appendRaw(&mat, sizeof(mat));
+    appendRaw(strings.data(), strings.size());
+    out.resize(out.size() + strPad, std::byte{ 0 });
+    appendRaw(verts.data(), sizeof(verts));
+    appendRaw(&group, sizeof(group));
+    appendRaw(&cluster, sizeof(cluster));
+    appendRaw(vrefs.data(), sizeof(vrefs));
+    appendRaw(tris.data(), sizeof(tris));
+    out.resize(out.size() + triPad, std::byte{ 0 });
+    return out;
+}
+
+std::vector<std::byte> RunBasisEncode(cc::Executor& executor,
+                                      foundation::Scheduler& scheduler,
+                                      cc::KindRegistry& kinds,
+                                      cc::SourceTable& sources,
+                                      const std::filesystem::path& temp_dir,
+                                      cc::RecipeTable& recipes,
+                                      const foundation::content::BlobKey& tool_key,
+                                      std::span<const std::byte> png_bytes,
+                                      const vy::cook::BasisEncodeParams& params)
+{
+    static int32_t s_counter = 0;
+    const std::string sourceName = "png_" + std::to_string(++s_counter);
+    const std::filesystem::path pngPath = temp_dir / (sourceName + ".png");
+    {
+        std::ofstream pngFile{ pngPath, std::ios::binary | std::ios::trunc };
+
+        if (!pngFile.is_open())
+        {
+            return {};
+        }
+
+        pngFile.write(reinterpret_cast<const char*>(png_bytes.data()),
+                      static_cast<std::streamsize>(png_bytes.size()));
+    }
+
+    const auto srcKey = sources.Add(pngPath);
+
+    if (!srcKey.has_value())
+    {
+        return {};
+    }
+
+    cc::AuthoredGraph graph;
+    graph.Nodes.push_back(cc::MakeToolNode(tool_key));
+    graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+    graph.Nodes.push_back(cc::AuthoredNode
+                          {
+                              .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
+                              .Params = cc::ParamsBox::Make(params),
+                          });
+    graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Encoder" });
+    graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+    const auto ingested = cc::Ingest(graph, kinds, recipes);
+
+    if (!ingested.has_value())
+    {
+        return {};
+    }
+
+    cc::Root root{ executor };
+    root.Retarget(ingested->NodeRecipes[2], cc::Transience::Committed);
+    PumpRootUntilSettled(root, scheduler);
+
+    if (root.View().State != cc::TargetState::Succeeded)
+    {
+        return {};
+    }
+
+    const auto taken = root.Take();
+
+    if (!taken.has_value() || taken->Outputs.empty())
+    {
+        return {};
+    }
+
+    const std::span<const std::byte> bytes = taken->Outputs[0].ReadBytes();
+    return std::vector<std::byte>{ bytes.begin(), bytes.end() };
 }
 } // namespace

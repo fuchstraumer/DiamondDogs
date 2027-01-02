@@ -527,7 +527,8 @@ math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
     }
 
     const math::Float3 t3 = math::FromVector(tUnit);
-    return math::Float4{ t3.x, t3.y, t3.z, handedness };
+    // negate handedness to match the flipped cooked V axis (bitangent points down the image)
+    return math::Float4{ t3.x, t3.y, t3.z, -handedness };
 }
 
 vy::cook::CanonicalVertex BuildCornerVertex(const ufbx_mesh& mesh,
@@ -550,7 +551,8 @@ vy::cook::CanonicalVertex BuildCornerVertex(const ufbx_mesh& mesh,
     if (mesh.vertex_uv.exists)
     {
         const ufbx_vec2 rawUv = ufbx_get_vertex_vec2(&mesh.vertex_uv, corner);
-        uv0 = math::Float2{ static_cast<float>(rawUv.x), static_cast<float>(rawUv.y) };
+        // flip FBX V (bottom-up) to cooked V (top-down, V = 0 at top)
+        uv0 = math::Float2{ static_cast<float>(rawUv.x), 1.0f - static_cast<float>(rawUv.y) };
     }
 
     vy::cook::CanonicalVertex vertex{};
