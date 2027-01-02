@@ -7,8 +7,8 @@
 #include "PlanetDescriptor.reflect.hpp"
 #include "SeaState.reflect.hpp"
 #include "SeaStateData.hpp"
+#include "assets/AssetTypes.hpp"
 #include "io/TextFile.hpp"
-#include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "reflect/TypeInfo.hpp"
@@ -61,6 +61,230 @@ namespace
                value.x > 0.0f &&
                value.y > 0.0f &&
                value.z > 0.0f;
+    }
+
+    bool IsInRangeFloat(float value, float min_value, float max_value) noexcept
+    {
+        return foundation::reflect::AllFinite(value) && value >= min_value && value <= max_value;
+    }
+
+    bool IsUnitRangeFloat(float value) noexcept
+    {
+        return IsInRangeFloat(value, 0.0f, 1.0f);
+    }
+
+    bool IsUnitRangeFloat3(const math::Float3& value) noexcept
+    {
+        return foundation::reflect::AllFinite(value) &&
+               value.x >= 0.0f && value.x <= 1.0f &&
+               value.y >= 0.0f && value.y <= 1.0f &&
+               value.z >= 0.0f && value.z <= 1.0f;
+    }
+
+    void ValidateAssetTexture2DHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const asset::Texture2D& texture = *static_cast<const asset::Texture2D*>(value);
+
+        if (!foundation::reflect::AllFinite(texture))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "data",
+                     "Texture2D fields must be finite.");
+        }
+
+        if (texture.SourceFormat == asset::TextureSourceFormat::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "SourceFormat",
+                     "Texture2D SourceFormat must not be Invalid.");
+        }
+
+        if (texture.ColorSpace == asset::TextureColorSpace::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "ColorSpace",
+                     "Texture2D ColorSpace must not be Invalid.");
+        }
+
+        if (texture.ChannelLayout == asset::TextureChannelLayout::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "ChannelLayout",
+                     "Texture2D ChannelLayout must not be Invalid.");
+        }
+
+        if (texture.AddressMode == asset::TextureAddressMode::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "AddressMode",
+                     "Texture2D AddressMode must not be Invalid.");
+        }
+
+        if (texture.NormalY == asset::NormalYConvention::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "NormalY",
+                     "Texture2D NormalY must not be Invalid.");
+        }
+
+        if (texture.MaxResolution < 16 || texture.MaxResolution > 16384)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "MaxResolution",
+                     "Texture2D MaxResolution must be in [16, 16384].");
+        }
+
+        if (texture.HeightMin > texture.HeightMax)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "HeightMin",
+                     "Texture2D HeightMin must be less than or equal to HeightMax.");
+        }
+    }
+
+    void ValidateAssetMaterialHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const asset::Material& material = *static_cast<const asset::Material*>(value);
+
+        if (!foundation::reflect::AllFinite(material))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "data",
+                     "Material fields must be finite.");
+        }
+
+        if (material.ShadingModel == asset::MaterialShadingModel::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "ShadingModel",
+                     "Material ShadingModel must not be Invalid.");
+        }
+
+        if (material.AlphaMode == asset::MaterialAlphaMode::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "AlphaMode",
+                     "Material AlphaMode must not be Invalid.");
+        }
+
+        if (material.SurfacePacking == asset::MaterialSurfacePacking::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "SurfacePacking",
+                     "Material SurfacePacking must not be Invalid.");
+        }
+
+        if (!IsUnitRangeFloat(material.AlphaCutoff))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "AlphaCutoff",
+                     "Material AlphaCutoff must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat3(material.BaseColorFactor))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "BaseColorFactor",
+                     "Material BaseColorFactor components must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat(material.Opacity))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "Opacity",
+                     "Material Opacity must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat(material.RoughnessFactor))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "RoughnessFactor",
+                     "Material RoughnessFactor must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat(material.MetalnessFactor))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "MetalnessFactor",
+                     "Material MetalnessFactor must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat(material.AoStrength))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "AoStrength",
+                     "Material AoStrength must be in [0, 1].");
+        }
+
+        if (!IsInRangeFloat(material.NormalStrength, 0.0f, 4.0f))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "NormalStrength",
+                     "Material NormalStrength must be in [0, 4].");
+        }
+
+        if (!IsUnitRangeFloat(material.CavityStrength))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "CavityStrength",
+                     "Material CavityStrength must be in [0, 1].");
+        }
+
+        if (!IsUnitRangeFloat3(material.EmissiveColor))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "EmissiveColor",
+                     "Material EmissiveColor components must be in [0, 1].");
+        }
+
+        if (!IsInRangeFloat(material.EmissiveIntensity, 0.0f, 10000.0f))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "EmissiveIntensity",
+                     "Material EmissiveIntensity must be in [0, 10000].");
+        }
+
+        if (!foundation::reflect::AllFinite(material.UvScale) ||
+            material.UvScale.x <= 0.0f ||
+            material.UvScale.y <= 0.0f)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "UvScale",
+                     "Material UvScale components must be positive.");
+        }
+    }
+
+    void ValidateAssetStaticMeshHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const asset::StaticMesh& mesh = *static_cast<const asset::StaticMesh*>(value);
+
+        if (!foundation::reflect::AllFinite(mesh))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "data",
+                     "StaticMesh fields must be finite.");
+        }
+
+        if (mesh.SourceFormat == asset::MeshSourceFormat::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "SourceFormat",
+                     "StaticMesh SourceFormat must not be Invalid.");
+        }
+
+        if (mesh.SubObjectLayout == asset::MeshSubObjectLayout::Invalid)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "SubObjectLayout",
+                     "StaticMesh SubObjectLayout must not be Invalid.");
+        }
+
+        if (!IsInRangeFloat(mesh.UnitScaleMeters, 1.0e-4f, 1.0e4f))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "UnitScaleMeters",
+                     "StaticMesh UnitScaleMeters must be in [1e-4, 1e4].");
+        }
+
+        if (mesh.MaxClusterTriangles < 16 || mesh.MaxClusterTriangles > 256)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "MaxClusterTriangles",
+                     "StaticMesh MaxClusterTriangles must be in [16, 256].");
+        }
+
+        if (!IsInRangeFloat(mesh.DebrisRelativeSize, 0.0f, 0.25f))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "DebrisRelativeSize",
+                     "StaticMesh DebrisRelativeSize must be in [0, 0.25].");
+        }
     }
 
     void ValidateWorldFrameHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
@@ -419,6 +643,51 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     if (!planetResult.Succeeded())
     {
         return planetResult;
+    }
+
+    TypeRegistrationSpec textureSpec;
+    textureSpec.Name = std::string{ k_AssetTexture2DTypeName };
+    textureSpec.ShortType = std::string{ k_AssetTexture2DShortType };
+    textureSpec.SchemaVersion = 1;
+    textureSpec.Storage = StorageKind::Leaf;
+    textureSpec.AllowPrototype = false;
+    textureSpec.Validator = &ValidateAssetTexture2DHook;
+    RegisterResult textureResult =
+        registry.Register<asset::Texture2D>(std::move(textureSpec));
+
+    if (!textureResult.Succeeded())
+    {
+        return textureResult;
+    }
+
+    TypeRegistrationSpec materialSpec;
+    materialSpec.Name = std::string{ k_AssetMaterialTypeName };
+    materialSpec.ShortType = std::string{ k_AssetMaterialShortType };
+    materialSpec.SchemaVersion = 1;
+    materialSpec.Storage = StorageKind::Leaf;
+    materialSpec.AllowPrototype = true;
+    materialSpec.Validator = &ValidateAssetMaterialHook;
+    RegisterResult materialResult =
+        registry.Register<asset::Material>(std::move(materialSpec));
+
+    if (!materialResult.Succeeded())
+    {
+        return materialResult;
+    }
+
+    TypeRegistrationSpec meshSpec;
+    meshSpec.Name = std::string{ k_AssetStaticMeshTypeName };
+    meshSpec.ShortType = std::string{ k_AssetStaticMeshShortType };
+    meshSpec.SchemaVersion = 1;
+    meshSpec.Storage = StorageKind::Leaf;
+    meshSpec.AllowPrototype = false;
+    meshSpec.Validator = &ValidateAssetStaticMeshHook;
+    RegisterResult meshResult =
+        registry.Register<asset::StaticMesh>(std::move(meshSpec));
+
+    if (!meshResult.Succeeded())
+    {
+        return meshResult;
     }
 
     TypeRegistrationSpec frameSpec;

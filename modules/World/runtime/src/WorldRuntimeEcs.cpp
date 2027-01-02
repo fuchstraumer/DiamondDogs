@@ -12,7 +12,6 @@
 #include <entt/entt.hpp>
 #include <memory>
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace world::runtime
@@ -36,7 +35,8 @@ struct RuntimeBoxComponent
 
 struct RuntimeStaticMeshComponent
 {
-    std::string MeshPath;
+    vy::AssetId MeshAsset{};
+    std::vector<vy::AssetId> MaterialOverrides;
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 };
 
@@ -68,14 +68,10 @@ void HashFloat4(blake3_hasher& hasher, const std::array<float, 4>& value) noexce
     }
 }
 
-void HashString(blake3_hasher& hasher, const std::string& text) noexcept
+void HashAssetId(blake3_hasher& hasher, const vy::AssetId& id) noexcept
 {
-    const uint64_t length = static_cast<uint64_t>(text.size());
-    HashValue(hasher, length);
-    if (length > 0u)
-    {
-        blake3_hasher_update(&hasher, text.data(), text.size());
-    }
+    HashValue(hasher, id.High);
+    HashValue(hasher, id.Low);
 }
 } // namespace
 
@@ -146,7 +142,8 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
         });
         impl->Registry.emplace<RuntimeStaticMeshComponent>(entity, RuntimeStaticMeshComponent
         {
-            .MeshPath = row.MeshPath,
+            .MeshAsset = row.MeshAsset,
+            .MaterialOverrides = row.MaterialOverrides,
             .Scale = row.Scale,
         });
         impl->MeshEntities.push_back(entity);
@@ -290,7 +287,15 @@ uint64_t WorldRuntimeEcs::ComputeRuntimeHash() const
         HashFloat4(hasher, transform.Rotation);
         const uint8_t visibleByte = transform.Visible ? 1u : 0u;
         HashValue(hasher, visibleByte);
-        HashString(hasher, mesh.MeshPath);
+        HashAssetId(hasher, mesh.MeshAsset);
+        const uint64_t overrideCount = static_cast<uint64_t>(mesh.MaterialOverrides.size());
+        HashValue(hasher, overrideCount);
+
+        for (const vy::AssetId& overrideId : mesh.MaterialOverrides)
+        {
+            HashAssetId(hasher, overrideId);
+        }
+
         HashFloat3(hasher, mesh.Scale);
     }
 

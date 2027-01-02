@@ -49,6 +49,8 @@ add_subdirectory(Camera)
 add_subdirectory(ContentCompiler)
 # authored content store: verity_types on all platforms, full verity native only
 add_subdirectory(Verity)
+# zero-RHI core authored asset schemas (Texture2D, Material, StaticMesh)
+add_subdirectory(Assets)
 # zero-RHI authored world schema and save state
 add_subdirectory(World)
 # the authored graph of an editor, and its one-way handover to the content compiler; no UI

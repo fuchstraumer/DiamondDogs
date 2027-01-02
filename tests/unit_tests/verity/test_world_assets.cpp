@@ -1,3 +1,4 @@
+#include "assets/AssetTypes.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
@@ -165,12 +166,19 @@ TEST_F(WorldAssetsTest, ValidatorRejectsInvalidFieldsAndDanglingReferences)
 
 TEST_F(WorldAssetsTest, PrototypeOverrideOnPlacedItemInheritsPayloadAndRotation)
 {
+    const vy::AssetId meshAssetId = vy::GenerateAssetId();
+    const vy::AssetId matOverrideId = vy::GenerateAssetId();
+
     world::PlacedItem proto{};
     proto.Position = { 0.0, 0.0, 0.0 };
     proto.Rotation = world::CanonicalizeQuaternion({ 0.0f, 0.3f, 0.0f, 0.9539392f });
     proto.Payload = world::StaticMeshPayload
     {
-        .MeshPath = "meshes/rock.glb",
+        .Mesh = vy::Ref<asset::StaticMesh>{ .Id = meshAssetId, .PathHint = "meshes/rock", .Object = {} },
+        .MaterialOverrides =
+        {
+            vy::Ref<asset::Material>{ .Id = matOverrideId, .PathHint = "materials/wet_rock", .Object = {} },
+        },
         .Scale = { 2.0f, 2.0f, 2.0f },
     };
     const vy::AssetHeader protoHeader = makeHeader(vy::k_WorldPlacedItemTypeName, "Rock Proto");
@@ -217,7 +225,10 @@ TEST_F(WorldAssetsTest, PrototypeOverrideOnPlacedItemInheritsPayloadAndRotation)
     EXPECT_DOUBLE_EQ(resolved.Position[0], 5.0);
     EXPECT_FLOAT_EQ(resolved.Rotation[1], proto.Rotation[1]);
     ASSERT_TRUE(std::holds_alternative<world::StaticMeshPayload>(resolved.Payload));
-    EXPECT_EQ(std::get<world::StaticMeshPayload>(resolved.Payload).MeshPath, "meshes/rock.glb");
+    const world::StaticMeshPayload& resolvedPayload = std::get<world::StaticMeshPayload>(resolved.Payload);
+    EXPECT_EQ(resolvedPayload.Mesh.Id, meshAssetId);
+    ASSERT_EQ(resolvedPayload.MaterialOverrides.size(), 1u);
+    EXPECT_EQ(resolvedPayload.MaterialOverrides[0].Id, matOverrideId);
 }
 
 TEST_F(WorldAssetsTest, RotationMergeConflictIsAtomic)

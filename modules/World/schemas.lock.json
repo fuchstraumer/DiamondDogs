@@ -13,7 +13,7 @@
     },
     {
       "name": "world.ItemPayload",
-      "schema_hash": "0x91da03a97680b52d",
+      "schema_hash": "0x23d7220ace8aa533",
       "schema_version": 1
     },
     {
@@ -23,7 +23,7 @@
     },
     {
       "name": "world.PlacedItem",
-      "schema_hash": "0x8459090f4e374f5e",
+      "schema_hash": "0x44108c354da04395",
       "schema_version": 1
     },
     {
@@ -34,6 +34,11 @@
     {
       "name": "world.PrimitiveShape",
       "schema_hash": "0xc1bd8183e2d17b48",
+      "schema_version": 1
+    },
+    {
+      "name": "world.StaticMeshPayload",
+      "schema_hash": "0x766c915a5195700a",
       "schema_version": 1
     },
     {

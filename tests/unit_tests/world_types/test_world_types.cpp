@@ -143,7 +143,7 @@ TEST(SchemaLock, DumpSchemas)
         int32_t Version{ 1 };
     };
 
-    const std::array<SchemaEntry, 8> entries
+    const std::array<SchemaEntry, 9> entries
     {
         SchemaEntry{ "world.CameraPose", foundation::reflect::SchemaHash<world::CameraPose>(), 1 },
         SchemaEntry{ "world.Frame", foundation::reflect::SchemaHash<world::Frame>(), 1 },
@@ -152,6 +152,7 @@ TEST(SchemaLock, DumpSchemas)
         SchemaEntry{ "world.PlacedItem", foundation::reflect::SchemaHash<world::PlacedItem>(), 1 },
         SchemaEntry{ "world.PlaceholderBoxPayload", foundation::reflect::SchemaHash<world::PlaceholderBoxPayload>(), 1 },
         SchemaEntry{ "world.PrimitiveShape", foundation::reflect::SchemaHash<world::PrimitiveShape>(), 1 },
+        SchemaEntry{ "world.StaticMeshPayload", foundation::reflect::SchemaHash<world::StaticMeshPayload>(), 1 },
         SchemaEntry{ "world.WorldSaveState", foundation::reflect::SchemaHash<world::WorldSaveState>(), 1 },
     };
 

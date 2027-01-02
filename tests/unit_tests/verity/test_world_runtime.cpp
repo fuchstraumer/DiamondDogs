@@ -1,7 +1,9 @@
+#include "assets/AssetTypes.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/BlobStore.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/PrototypeFlatten.hpp"
 #include "verity/Snapshot.hpp"
@@ -10,6 +12,7 @@
 #include "verity/VerityHost.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
+#include "verity/VerityResult.hpp"
 #include "world/WorldTypes.hpp"
 #include "world/runtime/WorldLowering.hpp"
 #include "world/runtime/WorldRuntimeEcs.hpp"
@@ -21,6 +24,7 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -85,11 +89,27 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
     const vy::AssetId levelId = vy::GenerateAssetId();
     const vy::AssetId boxId = vy::GenerateAssetId();
     const vy::AssetId meshId = vy::GenerateAssetId();
+    const vy::AssetId meshAssetId = vy::GenerateAssetId();
+    const vy::AssetId matOverrideId = vy::GenerateAssetId();
 
     world::Frame frame{};
     frame.OriginFromRoot = { 100.0, 20.0, -50.0 };
     world::Level level{};
     level.Frame = vy::Ref<world::Frame>{ .Id = frameId, .PathHint = {}, .Object = {} };
+
+    const std::array<std::byte, 4> meshBytes
+    {
+        std::byte{ 0x4Du },
+        std::byte{ 0x45u },
+        std::byte{ 0x53u },
+        std::byte{ 0x48u },
+    };
+    const vy::BlobWriteResult meshBlob = host.Blobs().Write(std::span<const std::byte>{ meshBytes });
+    ASSERT_TRUE(meshBlob.Succeeded());
+
+    asset::Material overrideMat{};
+    asset::StaticMesh staticMeshAsset{};
+    staticMeshAsset.SourceBlob = meshBlob.Ref;
 
     world::PlacedItem box{};
     box.Position = { 1.0, 2.0, 3.0 };
@@ -102,7 +122,8 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
     world::PlacedItem mesh{};
     mesh.Position = { 4.0, 5.0, 6.0 };
     mesh.Payload = world::StaticMeshPayload{
-        .MeshPath = "meshes/rock.mesh",
+        .Mesh = vy::Ref<asset::StaticMesh>{ .Id = meshAssetId, .PathHint = "meshes/rock", .Object = {} },
+        .MaterialOverrides = { vy::Ref<asset::Material>{ .Id = matOverrideId, .PathHint = "materials/moss", .Object = {} } },
         .Scale = { 2.0f, 2.0f, 2.0f },
     };
 
@@ -146,6 +167,30 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
         .Links = {},
     });
     seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = matOverrideId,
+        .Type = std::string{ vy::k_AssetMaterialTypeName },
+        .LogicalPath = "materials/moss",
+        .Name = "Moss",
+        .InitialDataJson = EncodeData(overrideMat),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = {},
+        .SortKey = {},
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
+        .Asset = meshAssetId,
+        .Type = std::string{ vy::k_AssetStaticMeshTypeName },
+        .LogicalPath = "meshes/rock",
+        .Name = "Rock",
+        .InitialDataJson = EncodeData(staticMeshAsset),
+        .Tags = {},
+        .Prototype = std::nullopt,
+        .ContainerId = {},
+        .SortKey = {},
+        .Links = {},
+    });
+    seed.Ops.push_back(vy::OpCreateAsset{
         .Asset = meshId,
         .Type = std::string{ vy::k_WorldPlacedItemTypeName },
         .LogicalPath = "levels/mesh",
@@ -177,6 +222,9 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
     ASSERT_TRUE(previewLowered.Succeeded());
     ASSERT_EQ(previewLowered.Tables.PlaceholderBoxes.size(), 1u);
     ASSERT_EQ(previewLowered.Tables.StaticMeshes.size(), 1u);
+    EXPECT_EQ(previewLowered.Tables.StaticMeshes[0].MeshAsset, meshAssetId);
+    ASSERT_EQ(previewLowered.Tables.StaticMeshes[0].MaterialOverrides.size(), 1u);
+    EXPECT_EQ(previewLowered.Tables.StaticMeshes[0].MaterialOverrides[0], matOverrideId);
 
     vy::Proposal commit{};
     commit.Proposer = editor;
@@ -220,10 +268,13 @@ TEST_F(WorldRuntimeTest, DisposableEcsRebuildMatchesHashAndDetectsMutation)
         .Scale = { 1.0f, 1.0f, 1.0f },
         .Visible = true,
     });
+    const vy::AssetId crateMeshId = vy::GenerateAssetId();
+    const vy::AssetId crateMatOverrideId = vy::GenerateAssetId();
     tables.StaticMeshes.push_back(world::runtime::LoweredStaticMeshRow{
         .FrameLocalPosition = { -2.0, 4.0, 6.0 },
         .Rotation = { 0.0f, 0.0f, 0.0f, 1.0f },
-        .MeshPath = "meshes/crate.mesh",
+        .MeshAsset = crateMeshId,
+        .MaterialOverrides = { crateMatOverrideId },
         .Scale = { 1.5f, 1.5f, 1.5f },
         .Visible = true,
     });

@@ -2,6 +2,27 @@
   "module": "verity_assets",
   "schemas": [
     {
+      "allow_prototype": true,
+      "name": "asset.Material",
+      "schema_hash": "0x36d5fa82b5a00867",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": false,
+      "name": "asset.StaticMesh",
+      "schema_hash": "0x10afbe792eef0e5f",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
+      "allow_prototype": false,
+      "name": "asset.Texture2D",
+      "schema_hash": "0x6bee6508963ebfe9",
+      "schema_version": 1,
+      "storage": "leaf"
+    },
+    {
       "allow_prototype": false,
       "name": "noise.Graph",
       "schema_hash": "0x0000000000000000",
@@ -39,7 +60,7 @@
     {
       "allow_prototype": true,
       "name": "world.PlacedItem",
-      "schema_hash": "0x8459090f4e374f5e",
+      "schema_hash": "0x44108c354da04395",
       "schema_version": 1,
       "storage": "leaf"
     }

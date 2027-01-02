@@ -1,4 +1,5 @@
 #include "world/runtime/WorldLowering.hpp"
+#include "assets/AssetTypes.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/TypeInfo.hpp"
@@ -256,14 +257,23 @@ LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
         else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&placed.Payload))
         {
             const int32_t rowIndex = static_cast<int32_t>(result.Tables.StaticMeshes.size());
-            result.Tables.StaticMeshes.push_back(LoweredStaticMeshRow
+            LoweredStaticMeshRow row
             {
                 .FrameLocalPosition = placed.Position,
                 .Rotation = canonicalRotation,
-                .MeshPath = mesh->MeshPath,
+                .MeshAsset = mesh->Mesh.Id,
+                .MaterialOverrides = {},
                 .Scale = mesh->Scale,
                 .Visible = placed.Visible,
-            });
+            };
+            row.MaterialOverrides.reserve(mesh->MaterialOverrides.size());
+
+            for (const vy::Ref<asset::Material>& overrideRef : mesh->MaterialOverrides)
+            {
+                row.MaterialOverrides.push_back(overrideRef.Id);
+            }
+
+            result.Tables.StaticMeshes.push_back(std::move(row));
             result.SideTable.Entries.push_back(SideTableEntry
             {
                 .Table = LoweredTableKind::StaticMesh,

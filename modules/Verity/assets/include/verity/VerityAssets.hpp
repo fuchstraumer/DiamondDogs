@@ -24,6 +24,9 @@ namespace vy
 inline constexpr std::string_view k_NoiseGraphTypeName{ "noise.Graph" };
 inline constexpr std::string_view k_SeaStateTypeName{ "ocean.SeaState" };
 inline constexpr std::string_view k_PlanetDescriptorTypeName{ "planet.PlanetDescriptor" };
+inline constexpr std::string_view k_AssetTexture2DTypeName{ "asset.Texture2D" };
+inline constexpr std::string_view k_AssetMaterialTypeName{ "asset.Material" };
+inline constexpr std::string_view k_AssetStaticMeshTypeName{ "asset.StaticMesh" };
 inline constexpr std::string_view k_WorldFrameTypeName{ "world.Frame" };
 inline constexpr std::string_view k_WorldLevelTypeName{ "world.Level" };
 inline constexpr std::string_view k_WorldPlacedItemTypeName{ "world.PlacedItem" };
@@ -31,12 +34,15 @@ inline constexpr std::string_view k_WorldPlacedItemTypeName{ "world.PlacedItem" 
 inline constexpr std::string_view k_NoiseGraphShortType{ "noise" };
 inline constexpr std::string_view k_SeaStateShortType{ "seastate" };
 inline constexpr std::string_view k_PlanetDescriptorShortType{ "planetstart" };
+inline constexpr std::string_view k_AssetTexture2DShortType{ "tex" };
+inline constexpr std::string_view k_AssetMaterialShortType{ "mat" };
+inline constexpr std::string_view k_AssetStaticMeshShortType{ "mesh" };
 inline constexpr std::string_view k_WorldFrameShortType{ "frame" };
 inline constexpr std::string_view k_WorldLevelShortType{ "level" };
 inline constexpr std::string_view k_WorldPlacedItemShortType{ "item" };
 
-/** @brief Registers the built-in asset types: noise.Graph, ocean.SeaState, planet.PlanetDescriptor, world.Frame,
- *  world.Level, and world.PlacedItem. */
+/** @brief Registers the built-in asset types: noise.Graph, ocean.SeaState, planet.PlanetDescriptor,
+ *  asset.Texture2D, asset.Material, asset.StaticMesh, world.Frame, world.Level, and world.PlacedItem. */
 [[nodiscard]] RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry);
 
 /** @brief Converts a legacy graphdoc.GraphDocument JSON file into a Verity noise.Graph "data" object JSON string.

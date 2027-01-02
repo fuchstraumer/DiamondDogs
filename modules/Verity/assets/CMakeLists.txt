@@ -24,6 +24,7 @@ target_include_directories(verity_assets PRIVATE
 
 target_link_libraries(verity_assets PUBLIC
     verity
+    asset_types
     graph_document
     ocean_sea_state_types
     planet_descriptor

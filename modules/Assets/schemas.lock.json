@@ -1,0 +1,75 @@
+{
+  "module": "asset_types",
+  "schemas": [
+    {
+      "name": "asset.Material",
+      "schema_hash": "0x36d5fa82b5a00867",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.MaterialAlphaMode",
+      "schema_hash": "0x9152ee7135c3308f",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.MaterialShadingModel",
+      "schema_hash": "0xa8470d8337d2fc9a",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.MaterialSurfacePacking",
+      "schema_hash": "0x790274043bc9cc33",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.MeshSourceFormat",
+      "schema_hash": "0xd3720dfa21b9419a",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.MeshSubObjectLayout",
+      "schema_hash": "0xd52d69a36a179570",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.NormalYConvention",
+      "schema_hash": "0x392ac0a0e2d2095c",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.StaticMesh",
+      "schema_hash": "0x10afbe792eef0e5f",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.StaticMeshSlot",
+      "schema_hash": "0x0a6e3ea765a251ea",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.Texture2D",
+      "schema_hash": "0x6bee6508963ebfe9",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.TextureAddressMode",
+      "schema_hash": "0x22b0106299dc2712",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.TextureChannelLayout",
+      "schema_hash": "0x35a1293bfa7f4a8a",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.TextureColorSpace",
+      "schema_hash": "0x2baeb064031e35d3",
+      "schema_version": 1
+    },
+    {
+      "name": "asset.TextureSourceFormat",
+      "schema_hash": "0x105ac24a4c74eefc",
+      "schema_version": 1
+    }
+  ]
+}

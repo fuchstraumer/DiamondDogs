@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_WORLD_WORLD_TYPES_HPP
 #define DIAMOND_DOGS_WORLD_WORLD_TYPES_HPP
+#include "assets/AssetTypes.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
@@ -8,10 +9,10 @@
 #include "verity/VerityRefs.hpp"
 #include <array>
 #include <cstdint>
-#include <string>
 #include <string_view>
 #include <tuple>
 #include <variant>
+#include <vector>
 
 namespace world
 {
@@ -79,10 +80,11 @@ struct PlaceholderBoxPayload
     friend bool operator==(const PlaceholderBoxPayload&, const PlaceholderBoxPayload&) noexcept = default;
 };
 
-/** @brief Static mesh payload referencing a mesh path and positive per-axis scale. */
+/** @brief Static mesh payload referencing an asset::StaticMesh, optional per-slot material overrides, and positive scale. */
 struct StaticMeshPayload
 {
-    std::string MeshPath;
+    vy::Ref<asset::StaticMesh> Mesh{};
+    std::vector<vy::Ref<asset::Material>> MaterialOverrides;
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 
     friend bool operator==(const StaticMeshPayload&, const StaticMeshPayload&) noexcept = default;
@@ -230,10 +232,16 @@ struct foundation::reflect::Describe<world::StaticMeshPayload>
     using T = world::StaticMeshPayload;
 
     static constexpr std::string_view Name{ "world.StaticMeshPayload" };
-    static constexpr std::string_view Doc{ "Static mesh asset path and positive per-axis scale." };
+    static constexpr std::string_view Doc{ "Static mesh asset reference, optional per-slot material overrides, and positive per-axis scale." };
     static constexpr std::tuple Fields
     {
-        Field<T, std::string>{ "MeshPath", &T::MeshPath },
+        Field<T, vy::Ref<asset::StaticMesh>>{ "Mesh", &T::Mesh, { .Doc = "Referenced static mesh asset." } },
+        Field<T, std::vector<vy::Ref<asset::Material>>>
+        {
+            "MaterialOverrides",
+            &T::MaterialOverrides,
+            { .Doc = "Optional per-slot material overrides; unset entries fall back to mesh defaults." },
+        },
         Field<T, math::Float3>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
     };
 };

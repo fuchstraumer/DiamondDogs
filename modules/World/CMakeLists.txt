@@ -23,6 +23,7 @@ target_include_directories(world_types PRIVATE
 )
 
 target_link_libraries(world_types PUBLIC
+    asset_types
     verity_types
     foundation
 )

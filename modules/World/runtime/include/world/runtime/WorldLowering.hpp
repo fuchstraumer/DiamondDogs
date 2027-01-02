@@ -9,7 +9,6 @@
 #include "world/WorldTypes.hpp"
 #include <array>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 namespace vy
@@ -42,12 +41,13 @@ struct LoweredPlaceholderBoxRow
     friend bool operator==(const LoweredPlaceholderBoxRow&, const LoweredPlaceholderBoxRow&) noexcept = default;
 };
 
-/** @brief Cooked flat row for a placed static mesh. Intentionally excludes authoring AssetId. */
+/** @brief Cooked flat row for a placed static mesh. Intentionally excludes the placed item's authoring AssetId. */
 struct LoweredStaticMeshRow
 {
     math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
-    std::string MeshPath;
+    vy::AssetId MeshAsset{};
+    std::vector<vy::AssetId> MaterialOverrides;
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
     bool Visible{ true };
 
