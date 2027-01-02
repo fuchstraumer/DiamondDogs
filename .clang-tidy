@@ -7,7 +7,13 @@ Checks: >
   performance-*,
   modernize-*,
   cppcoreguidelines-*,
+  misc-include-cleaner,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  readability-braces-around-statements,
+  readability-function-cognitive-complexity,
   readability-identifier-naming,
+  readability-math-missing-parentheses,
   -modernize-use-trailing-return-type,
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-avoid-c-arrays,
@@ -85,3 +91,9 @@ CheckOptions:
   readability-identifier-naming.LocalConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
   readability-identifier-naming.ConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
   readability-identifier-naming.GlobalConstexprVariableIgnoredRegexp: '^[A-Z][a-zA-Z0-9]*$'
+
+  # --- Include Cleaner & Complexity ---
+  misc-include-cleaner.DeduplicateFindings: 'true'
+  # Umbrella-internal & template-specialization headers that misc-include-cleaner mis-attributes in LLVM 23.
+  misc-include-cleaner.IgnoreHeaders: 'MathReflect\.hpp$;nlohmann[/\\]json_fwd\.hpp$;nlohmann[/\\]detail[/\\].*;entt[/\\]entity[/\\].*;entt[/\\]core[/\\].*'
+  readability-function-cognitive-complexity.Threshold: '25'
