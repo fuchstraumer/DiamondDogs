@@ -567,10 +567,10 @@ TEST_F(DeviceAddressTest, TheAddressOfANamedBufferLeadsBackToItsName)
 // The proof that the tests of GpuValidationTest see the switch, and not a check that is always on.
 TEST_F(DeviceAddressTest, AWritePastTheEndIsSilentWithoutGpuValidation)
 {
-    size_t variableSize = 0u;
-    ASSERT_EQ(getenv_s(&variableSize, nullptr, 0u, k_GpuValidationVariable), 0);
+    bool isSet = false;
+    ASSERT_TRUE(test_env::QueryEnvVarSet(k_GpuValidationVariable, isSet));
 
-    if (variableSize != 0u)
+    if (isSet)
     {
         GTEST_SKIP() << k_GpuValidationVariable << " is set for this run";
     }

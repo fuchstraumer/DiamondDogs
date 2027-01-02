@@ -142,7 +142,7 @@ if(NOT EMSCRIPTEN)
     set(GLFW_LIBRARY_TYPE "STATIC" CACHE STRING "Library type override for GLFW (SHARED, STATIC, OBJECT, or empty to follow BUILD_SHARED_LIBS)")
     add_subdirectory(third_party/glfw)
     if(UNIX)
-        target_compile_definitions(glfw PUBLIC GLFW_INCLUDE_NONE)
+        target_compile_definitions(glfw INTERFACE GLFW_INCLUDE_NONE)
     endif()
     set_target_properties(glfw PROPERTIES FOLDER "third_party")
 

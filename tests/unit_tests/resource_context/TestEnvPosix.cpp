@@ -12,4 +12,11 @@ namespace test_env
 
         return ::setenv(name, value, 1) == 0;
     }
+
+    bool QueryEnvVarSet(const char* name, bool& is_set) noexcept
+    {
+        const char* value = std::getenv(name);
+        is_set = (value != nullptr && value[0] != '\0');
+        return true;
+    }
 }
