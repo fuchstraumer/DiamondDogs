@@ -90,6 +90,9 @@ configure_file(
 
 if(NOT EMSCRIPTEN)
     FIND_PACKAGE(Vulkan REQUIRED)
+    if(UNIX AND NOT APPLE)
+        include(cmake/ConfigureLinuxDeps.cmake)
+    endif()
 endif()
 
 # mimalloc: our checkout (third_party/mimalloc) is the only allocator that DiamondDogs executables link. These options
@@ -138,6 +141,9 @@ if(NOT EMSCRIPTEN)
     SET(GLFW_BUILD_TESTS OFF CACHE BOOL "Build the GLFW test programs")
     set(GLFW_LIBRARY_TYPE "STATIC" CACHE STRING "Library type override for GLFW (SHARED, STATIC, OBJECT, or empty to follow BUILD_SHARED_LIBS)")
     add_subdirectory(third_party/glfw)
+    if(UNIX)
+        target_compile_definitions(glfw PUBLIC GLFW_INCLUDE_NONE)
+    endif()
     set_target_properties(glfw PROPERTIES FOLDER "third_party")
 
     # FreeType 2.13.3 (FreeType License): imgui_freetype rasterizes the editor fonts with hinting. Only TTF and OTF
@@ -154,11 +160,11 @@ if(NOT EMSCRIPTEN)
 endif()
 
 # fpng (Rich Geldreich, public domain under the Unlicense): FrameCapture's PNG writer. We keep only fpng.cpp, fpng.h
-# and the README from the upstream repository. The SSE 4.1 and PCLMUL path is chosen at run time, but clang-cl needs
-# the target flags to compile those intrinsics. cl.exe compiles them without flags.
+# and the README from the upstream repository. The SSE 4.1 and PCLMUL path is chosen at run time, but GCC and Clang
+# need the target flags to compile those intrinsics. cl.exe compiles them without flags.
 add_library(fpng STATIC third_party/fpng/src/fpng.cpp)
 target_include_directories(fpng INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fpng/src")
-if(MSVC AND NOT DIAMOND_DOGS_COMPILER_IS_CL)
+if(NOT DIAMOND_DOGS_COMPILER_IS_CL AND NOT EMSCRIPTEN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     target_compile_options(fpng PRIVATE -msse4.1 -mpclmul)
 endif()
 set_target_properties(fpng PROPERTIES FOLDER "third_party")
