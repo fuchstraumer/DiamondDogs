@@ -280,7 +280,8 @@ TEST_F(DocumentFileTest, TheNewestLeftWorkComesFirstAndOtherFilesAreIgnored)
     Add();
     ASSERT_TRUE(recovery.KeepNow(*file, *document));
     LeaveBehind("3999999996-77");
-    std::filesystem::last_write_time(folder / "3999999996-77.recovery.json", std::filesystem::file_time_type{ std::chrono::hours{ 1 } });
+    std::filesystem::last_write_time(folder / "3999999996-77.recovery.json",
+                                     std::filesystem::file_time_type::clock::now() - std::chrono::hours{ 1 });
     Add();
     ASSERT_TRUE(recovery.KeepNow(*file, *document));
     LeaveBehind("3999999992-78");

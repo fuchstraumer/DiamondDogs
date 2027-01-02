@@ -77,39 +77,41 @@ class ExtensionWithDependencies:
     # If this extension was obsoleted by a new extension, this will be the new extension it was obsoleted by
     obsoletedOrDeprecatedBy = None
 
-def ConstructExtensionObjects(extensionXmlObjects):
+def ConstructExtensionObjects(extensionXmlObjects, target_platform='win32'):
     '''
     Constructs ExtensionWithDependencies objects from the list of extensions, filtering out
-    platform-specific extensions that don't apply to the current platform (win32) and
-    provisional extensions.
+    platform-specific extensions that don't apply to target_platform and provisional extensions.
     '''
     extensionObjects = []
-    
-    # Define excluded platforms for Windows builds
-    excluded_platforms = {'android', 'ios', 'macos', 'metal', 'wayland', 'xcb', 'xlib', 'directfb', 'fuchsia', 'ggp', 'qnx', 'screen', "sci", "ohos", "vi" }
-    
+
+    if target_platform == 'linux':
+        excluded_platforms = {'android', 'ios', 'macos', 'metal', 'win32', 'directfb', 'fuchsia', 'ggp', 'qnx', 'screen', 'sci', 'ohos', 'vi'}
+    else:
+        # Define excluded platforms for Windows builds
+        excluded_platforms = {'android', 'ios', 'macos', 'metal', 'wayland', 'xcb', 'xlib', 'directfb', 'fuchsia', 'ggp', 'qnx', 'screen', "sci", "ohos", "vi"}
+
     filtered_count = 0
-    
+
     for extension in extensionXmlObjects:
         # Check if extension should be filtered out
         should_exclude = False
-        
+
         # Filter out provisional extensions
         if extension.get('provisional') == 'true':
             should_exclude = True
             filtered_count += 1
             continue
-            
+
         # Filter out platform-specific extensions not for our platform
         extension_platform = extension.get('platform')
         if extension_platform and extension_platform.lower() in excluded_platforms:
             should_exclude = True
             filtered_count += 1
             continue
-            
+
         if should_exclude:
             continue
-        
+
         extensionObject = ExtensionWithDependencies()
         extensionObject.name = extension.get('name')
         extensionObject.nameIndex = None
@@ -117,7 +119,7 @@ def ConstructExtensionObjects(extensionXmlObjects):
         extensionObject.dependencies = {}
         extensionPlatform = extension.get('platform')
         if extensionPlatform is None:
-            extensionPlatform = 'win32'  # Default to win32 for our build platform
+            extensionPlatform = target_platform
         extensionObject.platform = extensionPlatform
         extensionObject.noFeatures = extension.get('nofeatures') == 'true'
         extensionObject.provisional = extension.get('provisional') == 'true'
@@ -131,7 +133,7 @@ def ConstructExtensionObjects(extensionXmlObjects):
             extensionObject.obsoletedOrDeprecatedBy = None
 
         extensionObjects.append(extensionObject)
-    
+
     print(f"Filtered out {filtered_count} platform-specific or provisional extensions")
     return extensionObjects
 
@@ -945,17 +947,29 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
     parser.add_argument('-specDir', help='Vulkan API directory')
+    parser.add_argument('-vkXml', help='Explicit path to vk.xml')
+    parser.add_argument('-vulkanCore', help='Explicit path to vulkan_core.h')
+    parser.add_argument('-platform', default='win32', choices=['win32', 'linux'], help='Target platform for extension filtering')
     parser.add_argument('-outputDir', help='Output header directory')
     args = parser.parse_args()
 
-    specDirPath = pathlib.Path(args.specDir)
-    vkXmlPath = specDirPath / 'share/vulkan/registry/vk.xml'
-    
+    if args.vkXml:
+        vkXmlPath = pathlib.Path(args.vkXml)
+    else:
+        specDirPath = pathlib.Path(args.specDir)
+        vkXmlPath = specDirPath / 'share/vulkan/registry/vk.xml'
+
+    if args.vulkanCore:
+        vulkanCorePath = pathlib.Path(args.vulkanCore)
+    else:
+        specDirPath = pathlib.Path(args.specDir)
+        vulkanCorePath = specDirPath / 'Include/vulkan/vulkan_core.h'
+
     if not vkXmlPath.exists():
         print(f"Error: vk.xml not found at {vkXmlPath}")
         print("Please check your Vulkan SDK installation and path")
         exit(1)
-    
+
     try:
         document = ElementTree.parse(vkXmlPath)
         tree = document.getroot()
@@ -963,12 +977,12 @@ if __name__ == '__main__':
         extensions = tree.findall(f'./extensions/extension')
 
         print(f"Found {len(versions)} Vulkan versions and {len(extensions)} extensions")
-        
-        # We peform this step even before we process the extensions to objects, as it's fairly involved and we 
+
+        # We peform this step even before we process the extensions to objects, as it's fairly involved and we
         # don't even want to construct objects for empty extensions
         RemoveExtensionsWithZeroVersion(extensions)
 
-        extensionObjects = ConstructExtensionObjects(extensions)
+        extensionObjects = ConstructExtensionObjects(extensions, args.platform)
 
         # Find all aliased extensions, ones that have extensions that replace them with new names
         promotedAliasedExtensions, promotedVersionedExtensions = FindAllPromotedExtensions(extensionObjects, versions)
@@ -977,10 +991,10 @@ if __name__ == '__main__':
         print(f"Found {len(deprecatedExtensions)} deprecated extensions")
         mostDeps = FindAllExtensionsDependencies(extensionObjects, versions)
 
-        
+
         outputPath = pathlib.Path(args.outputDir) / 'GeneratedExtensionHeader.hpp'
         print(f"Generating header file at {outputPath}")
-        
+
         fileStream = open(outputPath, 'w', encoding='utf-8')
         CreateFileHeader(tree, fileStream)
         WriteMasterExtensionNameTable(extensionObjects, versions, fileStream)
@@ -997,11 +1011,10 @@ if __name__ == '__main__':
 
         FinalizeFile(fileStream)
 
-        vulkanCorePath = specDirPath / 'Include/vulkan/vulkan_core.h'
         headerText = vulkanCorePath.read_text(encoding='utf-8')
         WriteFeatureMemberTable(tree, headerText, pathlib.Path(args.outputDir) / 'GeneratedFeatureTable.hpp')
         print("Successfully generated header file")
-        
+
     except Exception as e:
         print(f"Error generating header: {e}")
         import traceback

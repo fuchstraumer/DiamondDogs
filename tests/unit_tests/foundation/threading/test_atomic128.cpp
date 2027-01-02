@@ -57,8 +57,8 @@ TEST_F(Atomic128Test, AlignmentRequirement)
         << "cas_data128_t must be 16-byte aligned for atomic operations";
 }
 
-#ifdef _MSC_VER
-// Test atomic operations (only available on MSVC currently)
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(_M_X64)
+// Test atomic operations (cmpxchg16b on x64)
 TEST_F(Atomic128Test, AtomicCASBasic)
 {
     atomic128 atomicVal;

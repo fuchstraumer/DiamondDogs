@@ -183,6 +183,27 @@ namespace
         return math::k_FusesMultiplyAdd ? std::fma(a, b, c) : ((a * b) + c);
     }
 
+    [[nodiscard]] float ReferenceLerp(float a, float b, float t) noexcept
+    {
+#ifdef _MSC_VER
+        return std::lerp(a, b, t);
+#else
+        // libstdc++ std::lerp uses unfused a + t * (b - a), whereas math::Lerp matches MSVC std::lerp's std::fma.
+        if ((a <= 0.0f && b >= 0.0f) || (a >= 0.0f && b <= 0.0f))
+        {
+            return (t * b) + ((1.0f - t) * a);
+        }
+
+        if (t >= 1.0f)
+        {
+            return b;
+        }
+
+        const float along = std::fma(t, b - a, a);
+        return (b > a) ? ((along > b) ? b : along) : ((b > along) ? b : along);
+#endif
+    }
+
     void ExpectBits(float value, float expected, const char* what)
     {
         ASSERT_EQ(std::bit_cast<uint32_t>(value), std::bit_cast<uint32_t>(expected)) << what;
@@ -335,7 +356,7 @@ namespace
 
             for (size_t i = 0u; i < 8u; ++i)
             {
-                ExpectBits(actual[i], std::lerp(from[i], to[i], part[i]), "Lerp");
+                ExpectBits(actual[i], ReferenceLerp(from[i], to[i], part[i]), "Lerp");
             }
         }
     }

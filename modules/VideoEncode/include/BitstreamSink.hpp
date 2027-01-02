@@ -4,8 +4,8 @@
 #include "VideoEncodeError.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <span>
 #include <string>
@@ -66,11 +66,11 @@ namespace video
         [[nodiscard]] int64_t FramesWritten() const noexcept;
 
     private:
-        explicit AnnexBFileSink(std::FILE* file) noexcept;
+        explicit AnnexBFileSink(std::ofstream file) noexcept;
 
         [[nodiscard]] EncodeError writeBytes(std::span<const std::byte> bytes);
 
-        std::FILE* file;
+        std::ofstream file;
         int64_t bytesWritten{ 0 };
         int64_t framesWritten{ 0 };
     };

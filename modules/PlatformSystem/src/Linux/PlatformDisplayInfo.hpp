@@ -3,24 +3,15 @@
 #define DIAMOND_DOGS_PLATFORM_SYSTEM_HDR_SUPPORT_HPP
 #include "PlatformTypes.hpp"
 
-#ifdef __linux__
+/**
+ * @file PlatformDisplayInfo.hpp
+ * @brief Platform-specific display information stub for Linux.
+ */
 
-// Queries system API to determine if HDR is enabled on this system
+/** @brief Queries platform API, discovering if HDR is both supported and currently enabled. */
 bool IsHDRSupportedAndEnabled();
 
-// Attempts to toggle HDR support on/off for the primary display
-// Returns true if the operation succeeded, false otherwise
-// Note: May not be supported on all Linux configurations
-bool SetHDREnabled(bool enableHDR);
-
-// Attempts to toggle advanced color (HDR + WCG) on/off for the primary display
-// Note: Linux may not distinguish between HDR and WCG at the API level
-bool SetAdvancedColorEnabled(bool enableAdvancedColor);
-
-DisplayColorCapabilities GetDisplayColorCapabilities();
-
-DisplayRefreshRateCapabilities GetDisplayRefreshRateCapabilities(float desiredRefreshRate = 0.0f);
-
-#endif // __linux__
+/** @brief Retrieves information about the primary display by querying platform API. */
+DisplayInfo RetrievePlatformPrimaryDisplayInfo() noexcept;
 
 #endif // !DIAMOND_DOGS_PLATFORM_SYSTEM_HDR_SUPPORT_HPP

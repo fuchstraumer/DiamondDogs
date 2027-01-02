@@ -22,7 +22,7 @@ TEST_F(SourcePathsTest, SourceRootExists)
     // Verify it contains expected subdirectories
     EXPECT_TRUE(fs::exists(sourcePath / "assets")) << "Assets directory not found in source root";
     EXPECT_TRUE(fs::exists(sourcePath / "foundation")) << "Foundation directory not found in source root";
-    EXPECT_TRUE(fs::exists(sourcePath / "Modules")) << "Modules directory not found in source root";
+    EXPECT_TRUE(fs::exists(sourcePath / "modules")) << "Modules directory not found in source root";
     EXPECT_TRUE(fs::exists(sourcePath / "tests")) << "Tests directory not found in source root";
 }
 

@@ -84,16 +84,30 @@ endforeach()
 # cooker. Request D3 in Lodestone's docs/diamonddogs-requests.md
 if (TARGET lodestone_slang_build AND TARGET lodestone_cooker_console)
     set(diamondDogsSlangBinaryDir "${CMAKE_BINARY_DIR}/_isolated/slang-build")
-    set(diamondDogsSlangGlslang "${diamondDogsSlangBinaryDir}/Release/bin/slang-glslang.dll")
 
-    # a POST_BUILD step must live in the cooker's own directory, so this target copies the DLL instead. It runs before
+    if (WIN32)
+        set(diamondDogsSlangGlslang "${diamondDogsSlangBinaryDir}/Release/bin/slang-glslang.dll")
+        set(diamondDogsCopyGlslangCommand
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${diamondDogsSlangGlslang}"
+                "$<TARGET_FILE_DIR:lodestone_cooker_console>")
+        set(diamondDogsGlslangByproducts BYPRODUCTS "${diamondDogsSlangGlslang}")
+    else()
+        # Slang versions the libslang-glslang soname (e.g. libslang-glslang-0.0.0.so); copy matching .so files,
+        # skipping any .dwarf debuginfo file.
+        set(diamondDogsCopyGlslangCommand
+            COMMAND "${CMAKE_COMMAND}" -E env sh -c
+                "for f in \"${diamondDogsSlangBinaryDir}/Release/lib/\"libslang-glslang*.so*; do case \"$f\" in *.dwarf) continue ;; esac; cp -a \"$f\" \"$1/\"; done"
+                -- "$<TARGET_FILE_DIR:lodestone_cooker_console>")
+        set(diamondDogsGlslangByproducts)
+    endif()
+
+    # a POST_BUILD step must live in the cooker's own directory, so this target copies the library instead. It runs before
     # the cooker builds, and the Slang tree's ninja makes the build a no-op when nothing changed
     add_custom_target(diamond_dogs_slang_glslang
         COMMAND "${CMAKE_COMMAND}" --build "${diamondDogsSlangBinaryDir}" --target slang-glslang
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:lodestone_cooker_console>"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${diamondDogsSlangGlslang}"
-            "$<TARGET_FILE_DIR:lodestone_cooker_console>"
-        BYPRODUCTS "${diamondDogsSlangGlslang}"
+        ${diamondDogsCopyGlslangCommand}
+        ${diamondDogsGlslangByproducts}
         COMMENT "Building slang-glslang in the isolated Slang tree, and copying it beside the cooker"
         USES_TERMINAL
         VERBATIM)

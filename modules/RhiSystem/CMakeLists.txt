@@ -134,8 +134,17 @@ ENDIF()
 
 find_package(Python COMPONENTS Interpreter REQUIRED)
 
-# Define paths for dependency tracking
-set(RHI_SYSTEM_VK_XML_PATH "$ENV{VULKAN_SDK}/share/vulkan/registry/vk.xml")
+if(UNIX AND NOT EMSCRIPTEN AND NOT APPLE)
+    target_link_libraries(rhi_system PRIVATE diamond_dogs_vulkan_utility_headers)
+    set(RHI_SYSTEM_VK_XML_PATH "${DIAMOND_DOGS_VULKAN_XML_PATH}")
+    set(RHI_SYSTEM_VK_CORE_HEADER_PATH "${DIAMOND_DOGS_VULKAN_CORE_HEADER}")
+    set(RHI_SYSTEM_GENERATOR_ARGS "-vkXml=${RHI_SYSTEM_VK_XML_PATH}" "-vulkanCore=${RHI_SYSTEM_VK_CORE_HEADER_PATH}" "-platform=linux")
+else()
+    set(RHI_SYSTEM_VK_XML_PATH "$ENV{VULKAN_SDK}/share/vulkan/registry/vk.xml")
+    set(RHI_SYSTEM_VK_CORE_HEADER_PATH "$ENV{VULKAN_SDK}/Include/vulkan/vulkan_core.h")
+    set(RHI_SYSTEM_GENERATOR_ARGS "-specDir=$ENV{VULKAN_SDK}")
+endif()
+
 set(RHI_SYSTEM_GENERATOR_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/GenerateExtensionAndFeatureHeaders.py")
 set(RHI_SYSTEM_OUTPUT_HEADER "${CMAKE_CURRENT_BINARY_DIR}/GeneratedExtensionHeader.hpp")
 # the (struct, member) to (sType, offset) table that device creation uses to set one feature member
@@ -144,8 +153,8 @@ set(RHI_SYSTEM_FEATURE_TABLE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/GeneratedFeatur
 add_custom_command(
     OUTPUT "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}"
     COMMAND "${Python_EXECUTABLE}" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
-                                "-specDir=$ENV{VULKAN_SDK}" "-outputDir=${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${RHI_SYSTEM_VK_XML_PATH}" "$ENV{VULKAN_SDK}/Include/vulkan/vulkan_core.h" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
+                                ${RHI_SYSTEM_GENERATOR_ARGS} "-outputDir=${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${RHI_SYSTEM_VK_XML_PATH}" "${RHI_SYSTEM_VK_CORE_HEADER_PATH}" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
     COMMENT "Generating extension lookup header (dependencies changed)"
     VERBATIM
 )

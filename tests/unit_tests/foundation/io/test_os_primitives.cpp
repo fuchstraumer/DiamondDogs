@@ -229,7 +229,7 @@ TEST_F(OsPrimitivesTest, DirectoryWatcherDetectsNewFileAndRequestScan)
 
     EXPECT_TRUE(sawRescan);
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     ASSERT_TRUE(foundation::io::ReplaceTextFile(watchDir / "hello.txt", "world"));
 
     for (int32_t attempt = 0; attempt < 40; ++attempt)

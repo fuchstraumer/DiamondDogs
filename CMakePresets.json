@@ -54,6 +54,24 @@
             "cacheVariables": {
                 "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo;MinSizeRel"
             }
+        },
+        {
+            "name": "linux-gcc",
+            "displayName": "Linux x64 GCC 15",
+            "inherits": "ninja-base-multi",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "environment": {
+                "PATH": "$env{HOME}/.local/share/dd-linux-toolchain/bin:$env{HOME}/.local/bin:$penv{PATH}"
+            },
+            "cacheVariables": {
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo",
+                "CMAKE_C_COMPILER": "x86_64-conda-linux-gnu-gcc",
+                "CMAKE_CXX_COMPILER": "x86_64-conda-linux-gnu-g++"
+            }
         }
     ],
     "buildPresets": [
@@ -136,6 +154,18 @@
             "displayName": "Emscripten MinSizeRel",
             "configurePreset": "emscripten",
             "configuration": "MinSizeRel"
+        },
+        {
+            "name": "linux-gcc-debug",
+            "displayName": "Linux GCC 15 Debug",
+            "configurePreset": "linux-gcc",
+            "configuration": "Debug"
+        },
+        {
+            "name": "linux-gcc-release",
+            "displayName": "Linux GCC 15 Release",
+            "configurePreset": "linux-gcc",
+            "configuration": "Release"
         }
     ]
 }

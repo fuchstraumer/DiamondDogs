@@ -62,8 +62,8 @@ set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ToolTable.cpp"
 )
 
-# foundation maps files and starts processes on Windows only
-if(WIN32)
+# foundation maps files and starts processes on Windows and Linux
+if(NOT EMSCRIPTEN)
     list(APPEND CONTENT_COMPILER_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileMapped.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ScratchFolder.cpp"

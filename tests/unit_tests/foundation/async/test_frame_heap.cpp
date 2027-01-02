@@ -287,7 +287,15 @@ TEST(FrameHeapTest, EveryFrameIsAlignedForAWideVector)
 
     FrameHeap* const suspended = FrameHeap::SuspendRouting();
 
-    for (const FrameBackend backend : { FrameBackend::Mimalloc, FrameBackend::WindowsHeap, FrameBackend::CrtMalloc })
+    const FrameBackend backends[] = {
+        FrameBackend::Mimalloc,
+#ifdef _WIN32
+        FrameBackend::WindowsHeap,
+#endif
+        FrameBackend::CrtMalloc,
+    };
+
+    for (const FrameBackend backend : backends)
     {
         const FrameBackend previous = FrameHeap::SetFallbackBackend(backend);
         EXPECT_EQ(countMisaligned(), 0) << "fallback backend " << static_cast<int32_t>(backend);

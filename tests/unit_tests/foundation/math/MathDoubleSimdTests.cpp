@@ -1066,6 +1066,27 @@ namespace
         return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
     }
 
+    [[nodiscard]] double ReferenceLerp(double a, double b, double t) noexcept
+    {
+#ifdef _MSC_VER
+        return std::lerp(a, b, t);
+#else
+        // libstdc++ std::lerp uses unfused a + t * (b - a), whereas math::Lerp matches MSVC std::lerp's std::fma.
+        if ((a <= 0.0 && b >= 0.0) || (a >= 0.0 && b <= 0.0))
+        {
+            return (t * b) + ((1.0 - t) * a);
+        }
+
+        if (t >= 1.0)
+        {
+            return b;
+        }
+
+        const double along = std::fma(t, b - a, a);
+        return (b > a) ? ((along > b) ? b : along) : ((b > along) ? b : along);
+#endif
+    }
+
     void ExpectLanesSame(const Lanes& actual, const Lanes& expected, const char* what)
     {
         for (size_t lane = 0u; lane < 4u; ++lane)
@@ -1711,7 +1732,7 @@ TEST(MathDoubleSimd, LerpMatchesStd)
 
         for (size_t lane = 0u; lane < 4u; ++lane)
         {
-            expected[lane] = std::lerp(from[lane], to[lane], part[lane]);
+            expected[lane] = ReferenceLerp(from[lane], to[lane], part[lane]);
         }
 
         ExpectLanesSame(Read(math::Lerp(Make(from), Make(to), Make(part))), expected, "Lerp");

@@ -30,4 +30,5 @@ set_target_properties(bootstrap_test_shaders PROPERTIES FOLDER "Tests/Unit Tests
 add_dependencies(bootstrap_tests bootstrap_test_shaders compute_manifest_test_shaders)
 target_compile_definitions(bootstrap_tests PRIVATE
     "BOOT_NEEDS_BUNDLE=\"$<TARGET_PROPERTY:bootstrap_test_shaders,LODESTONE_MANIFEST>\""
-    "HASH_FILL_BUNDLE=\"$<TARGET_PROPERTY:compute_manifest_test_shaders,LODESTONE_MANIFEST>\"")
+    "HASH_FILL_BUNDLE=\"$<TARGET_PROPERTY:compute_manifest_test_shaders,LODESTONE_MANIFEST>\""
+    "BOOTSTRAP_TEST_EXE_NAME=\"$<TARGET_FILE_NAME:bootstrap_tests>\"")

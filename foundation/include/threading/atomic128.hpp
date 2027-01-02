@@ -2,6 +2,8 @@
 #ifndef THREADING_ATOMIC128_HPP
 #define THREADING_ATOMIC128_HPP
 #include <atomic>
+#include <cstdint>
+#include <cstring>
 
 /**
  * @brief 128-bit data structure for compare-and-swap operations
@@ -14,7 +16,7 @@ struct alignas(16) CasData128
     /// Default constructor - initializes both fields to zero
     CasData128() noexcept
     {
-        memset(this, 0, sizeof(CasData128));
+        std::memset(this, 0, sizeof(CasData128));
     }
     
     /**
@@ -42,13 +44,13 @@ struct alignas(16) CasData128
     uint64_t high;  ///< Upper 64 bits of the 128-bit value
 };
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(_M_X64)
 
 /**
  * @brief Atomic 128-bit data type for lock-free operations
  * 
- * Provides atomic operations on 128-bit data using platform-specific intrinsics.
- * Currently implemented for MSVC/x64 using cmpxchg16b instruction.
+ * Provides atomic operations on 128-bit data using platform-specific cmpxchg16b
+ * instructions on x64 (MSVC intrinsic or GCC/Clang __sync_val_compare_and_swap).
  * 
  * @note Always lock-free on supported platforms
  */

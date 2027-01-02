@@ -25,6 +25,14 @@ set(BOOTSTRAP_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ModuleSelection.cpp"
 )
 
+if(WIN32)
+    list(APPEND BOOTSTRAP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ExecutableDirectoryWin32.cpp")
+elseif(UNIX AND NOT EMSCRIPTEN)
+    list(APPEND BOOTSTRAP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ExecutableDirectoryPosix.cpp")
+else()
+    list(APPEND BOOTSTRAP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/ExecutableDirectoryPosix.cpp")
+endif()
+
 add_module(bootstrap
     ${BOOTSTRAP_HEADERS}
     ${BOOTSTRAP_SOURCES}

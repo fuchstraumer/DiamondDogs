@@ -1,13 +1,14 @@
 #include "BitstreamSink.hpp"
 #include "VideoEncodeError.hpp"
-#include <corecrt_wstdio.h>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <expected>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <memory>
 #include <span>
+#include <utility>
 
 namespace video
 {
@@ -15,20 +16,17 @@ namespace video
 
     EncodeResult<std::unique_ptr<AnnexBFileSink>> AnnexBFileSink::Open(const std::filesystem::path& path)
     {
-        std::FILE* file = nullptr;
+        std::ofstream file{ path, std::ios::binary | std::ios::trunc };
 
-        if (_wfopen_s(&file, path.c_str(), L"wb") != 0 || file == nullptr)
+        if (!file.is_open())
         {
             return std::unexpected(EncodeError::SinkFailed);
         }
 
-        return std::unique_ptr<AnnexBFileSink>(new AnnexBFileSink(file));
+        return std::unique_ptr<AnnexBFileSink>(new AnnexBFileSink(std::move(file)));
     }
 
-    AnnexBFileSink::~AnnexBFileSink()
-    {
-        std::fclose(file);
-    }
+    AnnexBFileSink::~AnnexBFileSink() = default;
 
     EncodeError AnnexBFileSink::WriteParameterSets(std::span<const std::byte> parameter_sets)
     {
@@ -49,7 +47,8 @@ namespace video
 
     EncodeError AnnexBFileSink::Flush()
     {
-        return std::fflush(file) == 0 ? EncodeError::Success : EncodeError::SinkFailed;
+        file.flush();
+        return file.good() ? EncodeError::Success : EncodeError::SinkFailed;
     }
 
     int64_t AnnexBFileSink::BytesWritten() const noexcept
@@ -62,20 +61,21 @@ namespace video
         return framesWritten;
     }
 
-    AnnexBFileSink::AnnexBFileSink(std::FILE* file) noexcept :
-        file{ file }
-    {}
+    AnnexBFileSink::AnnexBFileSink(std::ofstream file) noexcept :
+        file{ std::move(file) }
+    {
+    }
 
     EncodeError AnnexBFileSink::writeBytes(std::span<const std::byte> bytes)
     {
-        const size_t written = std::fwrite(bytes.data(), 1u, bytes.size(), file);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 
-        if (written != bytes.size())
+        if (!file.good())
         {
             return EncodeError::SinkFailed;
         }
 
-        bytesWritten += static_cast<int64_t>(written);
+        bytesWritten += static_cast<int64_t>(bytes.size());
         return EncodeError::Success;
     }
 }

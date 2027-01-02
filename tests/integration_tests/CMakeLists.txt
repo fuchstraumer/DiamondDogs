@@ -4,8 +4,8 @@ FUNCTION(ADD_INTEGRATION_TEST NAME)
     TARGET_INCLUDE_DIRECTORIES(${NAME} PRIVATE
         "../../../foundation/include"
         "../../../ext/include"
-        "../../../Modules/PlatformSystem/include"
-        "../../../Modules/RhiSystem/include"
+        "../../../modules/PlatformSystem/include"
+        "../../../modules/RhiSystem/include"
         "../../../third_party"
         ${Vulkan_INCLUDE_DIR}
         "../fixtures"
@@ -55,7 +55,9 @@ ADD_SUBDIRECTORY(PlanetGeoGpuTest)
 ADD_SUBDIRECTORY(StrataGpuTest)
 ADD_SUBDIRECTORY(ColorPipeTest)
 ADD_SUBDIRECTORY(ImGuiTest)
-ADD_SUBDIRECTORY(DisplayProbe)
+IF(WIN32)
+    ADD_SUBDIRECTORY(DisplayProbe)
+ENDIF()
 ADD_SUBDIRECTORY(SharingBenchmark)
 ADD_SUBDIRECTORY(AddressBenchmark)
 #ADD_SUBDIRECTORY(ResourceContextTest)  # Requires rewrite for new RhiResources module

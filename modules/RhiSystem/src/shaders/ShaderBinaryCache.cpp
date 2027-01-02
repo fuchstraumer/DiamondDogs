@@ -3,8 +3,8 @@
 #include "RhiHandle.hpp"
 #include "content/HashSink.hpp"
 #include "content/Key.hpp"
+#include "process/ProcessIdentity.hpp"
 #include <vulkan/vulkan_core.h>
-#include <process.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -193,7 +193,7 @@ namespace rhi
         // the temporary name is unique to this process and this object, so two writers never share one
         const std::filesystem::path target = EntryPath(key);
         std::filesystem::path temporary = target;
-        temporary += std::format(".{}.{:x}.tmp", _getpid(), reinterpret_cast<uintptr_t>(this));
+        temporary += std::format(".{}.{:x}.tmp", foundation::process::CurrentProcess().Id, reinterpret_cast<uintptr_t>(this));
 
         bool written = false;
 

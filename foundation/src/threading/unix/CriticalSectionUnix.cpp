@@ -1,24 +1,47 @@
 #include "threading/CriticalSection.hpp"
 #include <cstddef>
+#include <pthread.h>
+#include <utility>
 
-// todo-ship: Linux/POSIX stub. Implement CriticalSection with pthread_mutex_t before enabling Linux builds.
+CriticalSection::CriticalSection()
+{
+    pthread_mutex_t* mutex = new pthread_mutex_t{};
+    pthread_mutexattr_t attributes{};
+    pthread_mutexattr_init(&attributes);
+    pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(mutex, &attributes);
+    pthread_mutexattr_destroy(&attributes);
+    criticalSectionObject = mutex;
+}
 
-CriticalSection::CriticalSection() = default;
-
-CriticalSection::~CriticalSection() = default;
+CriticalSection::~CriticalSection()
+{
+    if (criticalSectionObject != nullptr)
+    {
+        pthread_mutex_t* mutex = static_cast<pthread_mutex_t*>(criticalSectionObject);
+        pthread_mutex_destroy(mutex);
+        delete mutex;
+        criticalSectionObject = nullptr;
+    }
+}
 
 CriticalSection::CriticalSection(CriticalSection&& other) noexcept :
-    criticalSectionObject{ other.criticalSectionObject }
+    criticalSectionObject{ std::exchange(other.criticalSectionObject, nullptr) }
 {
-    other.criticalSectionObject = nullptr;
 }
 
 CriticalSection& CriticalSection::operator=(CriticalSection&& other) noexcept
 {
     if (this != &other)
     {
-        criticalSectionObject = other.criticalSectionObject;
-        other.criticalSectionObject = nullptr;
+        if (criticalSectionObject != nullptr)
+        {
+            pthread_mutex_t* mutex = static_cast<pthread_mutex_t*>(criticalSectionObject);
+            pthread_mutex_destroy(mutex);
+            delete mutex;
+        }
+
+        criticalSectionObject = std::exchange(other.criticalSectionObject, nullptr);
     }
 
     return *this;
@@ -26,28 +49,32 @@ CriticalSection& CriticalSection::operator=(CriticalSection&& other) noexcept
 
 void CriticalSection::Lock()
 {
+    pthread_mutex_lock(static_cast<pthread_mutex_t*>(criticalSectionObject));
 }
 
 bool CriticalSection::TryLock()
 {
-    return false;
+    return pthread_mutex_trylock(static_cast<pthread_mutex_t*>(criticalSectionObject)) == 0;
 }
 
 void CriticalSection::Unlock()
 {
+    pthread_mutex_unlock(static_cast<pthread_mutex_t*>(criticalSectionObject));
 }
 
 void CriticalSection::lock()
 {
+    Lock();
 }
 
 bool CriticalSection::try_lock()
 {
-    return false;
+    return TryLock();
 }
 
 void CriticalSection::unlock()
 {
+    Unlock();
 }
 
 size_t CriticalSection::SpinCount() const noexcept

@@ -7,8 +7,12 @@ set(foundation_source_files
 if(NOT EMSCRIPTEN)
     list(APPEND foundation_source_files
         "include/ImageDataFormatsVulkan.hpp"
-        "src/ImageDataFormatsVulkan.cpp"
-        # Replaces global new/delete with mimalloc in every executable that links foundation
+        "src/ImageDataFormatsVulkan.cpp")
+endif()
+
+if(WIN32)
+    list(APPEND foundation_source_files
+        # Replaces global new/delete with mimalloc on Windows; on Linux mimalloc-static overrides via MI_OVERRIDE
         "src/miMallocOverride.cpp")
 endif()
 
@@ -67,11 +71,16 @@ set(foundation_content_source_files
     "src/content/RecipeKey.cpp"
     "src/content/TextSink.cpp")
 
-if(NOT EMSCRIPTEN)
+if(WIN32)
     set(foundation_net_source_files
         "include/net/Socket.hpp"
         "src/net/SocketWaker.cpp"
         "src/net/SocketWin32.cpp")
+elseif(UNIX AND NOT EMSCRIPTEN)
+    set(foundation_net_source_files
+        "include/net/Socket.hpp"
+        "src/net/SocketWaker.cpp"
+        "src/net/SocketPosix.cpp")
 else()
     set(foundation_net_source_files)
 endif()
@@ -105,8 +114,20 @@ elseif(UNIX AND NOT EMSCRIPTEN)
         "include/io/DirectoryWatcher.hpp"
         "src/io/DirectoryWatcherPosix.cpp"
         "include/io/FileLock.hpp"
-        "src/io/FileLockPosix.cpp")
-    set(foundation_process_source_files)
+        "src/io/FileLockPosix.cpp"
+        "include/io/FileStorage.hpp"
+        "src/io/FileStoragePosix.cpp"
+        "include/io/MappedFile.hpp"
+        "src/io/MappedFilePosix.cpp"
+        "include/io/UserFolders.hpp"
+        "src/io/UserFoldersPosix.cpp")
+    set(foundation_process_source_files
+        "include/process/ChildProcess.hpp"
+        "src/process/ChildProcessPosix.cpp"
+        "include/process/CrashReport.hpp"
+        "src/process/CrashReportPosix.cpp"
+        "include/process/ProcessIdentity.hpp"
+        "src/process/ProcessIdentityPosix.cpp")
 else()
     set(foundation_io_source_files)
     set(foundation_process_source_files)
@@ -132,6 +153,7 @@ elseif(EMSCRIPTEN)
         "src/system/OsRandomEmscripten.cpp")
 elseif(UNIX)
     list(APPEND foundation_system_source_files
+        "src/system/MemoryInfoPosix.cpp"
         "src/system/OsRandomPosix.cpp")
 endif()
 
@@ -163,9 +185,13 @@ if(NOT EMSCRIPTEN)
         "include/threading/ExponentialBackoffSleeper.hpp"
         "include/threading/SrwLock.hpp"
         "include/threading/WakeEvent.hpp"
-        "src/threading/atomic128.cpp"
         "src/threading/CpuTopology.cpp"
         "src/threading/ExponentialBackoffSleeper.cpp")
+    if(WIN32)
+        list(APPEND threading_source_files "src/threading/atomic128.cpp")
+    elseif(UNIX)
+        list(APPEND threading_source_files "src/threading/unix/atomic128Posix.cpp")
+    endif()
 else()
     set(threading_source_files)
 endif()
@@ -313,7 +339,17 @@ endif()
 target_compile_definitions(foundation PUBLIC "FOUNDATION_ASYNC_FRAME_STATISTICS=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>")
 
 if(UNIX AND NOT EMSCRIPTEN)
-    target_link_libraries(foundation PUBLIC "c++fs" "dl" "pthread")
+    target_link_libraries(foundation PUBLIC "dl" "pthread")
+    if(NOT APPLE)
+        target_link_libraries(foundation PUBLIC diamond_dogs_directxmath_headers)
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+        target_compile_options(foundation PUBLIC "-mavx2" "-mfma" "-mf16c" "-mcx16")
+    endif()
+    target_compile_options(foundation PUBLIC
+        "-ffp-contract=off"
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>)
+    target_compile_definitions(foundation PUBLIC "NOMINMAX" "XM_AVX2_INTRINSICS_")
 endif()
 
 if(EMSCRIPTEN)

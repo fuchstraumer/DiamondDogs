@@ -301,10 +301,10 @@ TEST(LaunchStage, FindBesideFallsBackToTheBuildTreePath)
 
     ASSERT_TRUE(result.Succeeded());
 
-    const std::filesystem::path beside = launch.FindBeside("bootstrap_tests.exe", "unused");
+    const std::filesystem::path beside = launch.FindBeside(BOOTSTRAP_TEST_EXE_NAME, "unused");
     const std::filesystem::path fallback = launch.FindBeside("no_such_file.ldmanifest", "build/tree/path");
 
-    EXPECT_EQ(beside.filename(), "bootstrap_tests.exe");
+    EXPECT_EQ(beside.filename(), BOOTSTRAP_TEST_EXE_NAME);
     EXPECT_TRUE(std::filesystem::exists(beside));
     EXPECT_EQ(fallback, std::filesystem::path{ "build/tree/path" });
 }

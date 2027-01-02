@@ -375,7 +375,7 @@ namespace planet::erosion
 
             if (!(in.OceanBase[i] < in.SeaLevelM) && !(in.EdgeWaterM2[i] < 0.0f))
             {
-                const float nextBed = in.BedrockH[i] + (in.AnchorU[i] * in.UpliftScale * in.DtYr);
+                const float nextBed = std::fma(in.AnchorU[i] * in.UpliftScale, in.DtYr, in.BedrockH[i]);
                 const float nextGround = nextBed + in.SedimentH[i] + (in.IceH.empty() ? 0.0f : in.IceH[i]);
                 out_ground[i] = std::max(nextGround, in.EdgeLakeM[i]);
             }
