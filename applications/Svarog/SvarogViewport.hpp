@@ -1,16 +1,18 @@
 #pragma once
 #ifndef DIAMOND_DOGS_SVAROG_SVAROG_VIEWPORT_HPP
 #define DIAMOND_DOGS_SVAROG_SVAROG_VIEWPORT_HPP
-#include "UiLayout.hpp"
 #include "SvarogCamera.hpp"
 #include "SvarogGizmo.hpp"
 #include "SvarogGraph.hpp"
 #include "SvarogMeshes.hpp"
+#include "UiLayout.hpp"
+#include "containers/DenseHashMap.hpp"
 #include "math/MathDouble.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/runtime/WorldLowering.hpp"
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace input
 {
@@ -68,7 +70,6 @@ public:
     [[nodiscard]] bool IsPlacedItem(const vy::AssetId& asset_id) const noexcept;
     [[nodiscard]] const SceneFrameData& Scene() const noexcept;
     [[nodiscard]] int32_t LoweredBoxCount() const noexcept;
-    void MarkOverlayDirty() noexcept;
 
 private:
     [[nodiscard]] const world::runtime::LoweredPlaceholderBoxRow* findRow(
@@ -81,11 +82,12 @@ private:
     CameraViewport viewportSize{};
     dd::ui::Rect viewRect{};
     world::runtime::LoweredWorldTables tables{};
-    world::runtime::WorldLoweringSideTable sideTable{};
+    foundation::DenseHashMap<vy::AssetId, int32_t, vy::AssetIdHasher> boxRowByAsset;
+    std::vector<vy::AssetId> boxAssetByRow;
     vy::Revision lastSyncedRevision{};
     vy::AssetId lastSyncedLevel{};
-    uint64_t lastOverlayEpoch{ 0u };
-    uint64_t overlayEpoch{ 1u };
+    uint64_t lastOverlayGeneration{ 0u };
+    bool hasSyncedWorld{ false };
 };
 } // namespace svarog
 

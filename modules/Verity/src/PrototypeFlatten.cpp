@@ -113,21 +113,34 @@ void PreviewOverlay::SetDataJson(const AssetId& asset_id, std::string data_json)
 
     if (existing != patches.end())
     {
-        existing->second = std::move(data_json);
+        if (existing->second != data_json)
+        {
+            existing->second = std::move(data_json);
+            ++generation;
+        }
+
         return;
     }
 
     patches.emplace(asset_id, std::move(data_json));
+    ++generation;
 }
 
 void PreviewOverlay::ClearAsset(const AssetId& asset_id)
 {
-    patches.erase(asset_id);
+    if (patches.erase(asset_id) > 0u)
+    {
+        ++generation;
+    }
 }
 
 void PreviewOverlay::ClearAll()
 {
-    patches.clear();
+    if (!patches.empty())
+    {
+        patches.clear();
+        ++generation;
+    }
 }
 
 const std::string* PreviewOverlay::FindDataJson(const AssetId& asset_id) const noexcept
@@ -139,6 +152,11 @@ const std::string* PreviewOverlay::FindDataJson(const AssetId& asset_id) const n
 bool PreviewOverlay::Empty() const noexcept
 {
     return patches.empty();
+}
+
+uint64_t PreviewOverlay::Generation() const noexcept
+{
+    return generation;
 }
 
 bool FlattenedAssetResult::Succeeded() const noexcept

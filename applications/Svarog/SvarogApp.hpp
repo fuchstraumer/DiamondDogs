@@ -110,6 +110,7 @@ private:
     SvarogGizmo gizmo;
     float timeOfDayHours{ 10.0f };
     int32_t contentFocusFrames{ 2 };
+    int32_t lastStatusBoxCount{ -1 };
 };
 } // namespace svarog
 

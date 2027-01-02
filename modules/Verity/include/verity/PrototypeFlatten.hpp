@@ -8,6 +8,7 @@
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -76,8 +77,12 @@ public:
     /** @brief Returns true when no overlay patches are registered. */
     [[nodiscard]] bool Empty() const noexcept;
 
+    /** @brief Monotonic counter incremented whenever an overlay patch is added, updated, or removed. */
+    [[nodiscard]] uint64_t Generation() const noexcept;
+
 private:
     foundation::DenseHashMap<AssetId, std::string, AssetIdHasher> patches;
+    uint64_t generation{ 0u };
 };
 
 /** @brief Walks an asset's prototype chain from root to child and merges data JSON into canonical form. */

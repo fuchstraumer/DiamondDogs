@@ -59,6 +59,7 @@ SceneGeometry BuildSceneGeometry()
     constexpr BuildFunction k_Builders[k_ShapeCount]{ &AddBox, &AddPrism, &AddCylinder, &AddSphere };
 
     SceneGeometry geometry;
+    geometry.Vertices.reserve(2048u);
 
     for (int32_t shape = 0; shape < k_ShapeCount; ++shape)
     {
@@ -87,15 +88,9 @@ std::optional<float> RayTriangles(const math::Float3& origin,
     // Moller and Trumbore, "Fast, Minimum Storage Ray/Triangle Intersection" (1997)
     for (size_t index = 0; index + 2u < triangles.size(); index += 3u)
     {
-        const Vector v0 = math::ToVector(math::Float3{ triangles[index].Position.x,
-                                                       triangles[index].Position.y,
-                                                       triangles[index].Position.z });
-        const Vector v1 = math::ToVector(math::Float3{ triangles[index + 1u].Position.x,
-                                                       triangles[index + 1u].Position.y,
-                                                       triangles[index + 1u].Position.z });
-        const Vector v2 = math::ToVector(math::Float3{ triangles[index + 2u].Position.x,
-                                                       triangles[index + 2u].Position.y,
-                                                       triangles[index + 2u].Position.z });
+        const Vector v0 = math::ToVector(triangles[index].Position);
+        const Vector v1 = math::ToVector(triangles[index + 1u].Position);
+        const Vector v2 = math::ToVector(triangles[index + 2u].Position);
 
         const Vector edge1 = v1 - v0;
         const Vector edge2 = v2 - v0;

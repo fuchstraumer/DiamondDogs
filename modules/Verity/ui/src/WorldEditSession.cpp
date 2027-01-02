@@ -13,8 +13,9 @@
 #include "verity/VerityResult.hpp"
 #include "world/WorldTypes.hpp"
 #include <array>
+#include <charconv>
 #include <cmath>
-#include <nlohmann/json.hpp>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,13 +26,53 @@ namespace vy::ui
 {
 namespace
 {
-using Json = nlohmann::json;
-
 constexpr std::string_view k_WorldPlacedItemType{ "world.PlacedItem" };
 
 bool IsFiniteDouble3(const math::Double3& value) noexcept
 {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+void AppendJsonDouble(std::string& out, double value)
+{
+    const double normalized = value == 0.0 ? 0.0 : value;
+    char buffer[64];
+    const std::to_chars_result converted = std::to_chars(buffer, buffer + sizeof(buffer), normalized);
+    const std::string_view text{ buffer, static_cast<size_t>(converted.ptr - buffer) };
+    out.append(text);
+
+    if (text.find_first_of(".eE") == std::string_view::npos)
+    {
+        out.append(".0");
+    }
+}
+
+void AppendDouble3Json(std::string& out, const math::Double3& value)
+{
+    out.append("{\"x\":");
+    AppendJsonDouble(out, value.x);
+    out.append(",\"y\":");
+    AppendJsonDouble(out, value.y);
+    out.append(",\"z\":");
+    AppendJsonDouble(out, value.z);
+    out.push_back('}');
+}
+
+void AppendFloat4Json(std::string& out, const std::array<float, 4>& value)
+{
+    out.push_back('[');
+
+    for (size_t index = 0u; index < value.size(); ++index)
+    {
+        if (index > 0u)
+        {
+            out.push_back(',');
+        }
+
+        AppendJsonDouble(out, static_cast<double>(value[index]));
+    }
+
+    out.push_back(']');
 }
 
 std::optional<std::string> MakeDouble3Json(const math::Double3& value)
@@ -41,25 +82,18 @@ std::optional<std::string> MakeDouble3Json(const math::Double3& value)
         return std::nullopt;
     }
 
-    const Json object
-    {
-        { "x", value.x == 0.0 ? 0.0 : value.x },
-        { "y", value.y == 0.0 ? 0.0 : value.y },
-        { "z", value.z == 0.0 ? 0.0 : value.z },
-    };
-
-    return object.dump();
+    std::string out;
+    out.reserve(80u);
+    AppendDouble3Json(out, value);
+    return out;
 }
 
 std::string MakeFloat4Json(const std::array<float, 4>& value)
 {
-    Json array = Json::array();
-    for (const float component : value)
-    {
-        array.push_back(component == 0.0f ? 0.0 : static_cast<double>(component));
-    }
-
-    return array.dump();
+    std::string out;
+    out.reserve(96u);
+    AppendFloat4Json(out, value);
+    return out;
 }
 
 CommitResult MakeSessionError(VerityCode code, std::string path, std::string message)
@@ -215,7 +249,11 @@ SpawnItemResult WorldEditSession::SpawnItem(const AssetId& level_id,
     const AssetId itemId = GenerateAssetId();
     const std::string itemName{ name.empty() ? std::string_view{ "item" } : name };
     const std::string slug = SanitizeSlug(itemName);
-    const std::string logicalPath = "levels/" + (slug.empty() ? std::string{ "item" } : slug);
+    const std::string_view leaf = slug.empty() ? std::string_view{ "item" } : std::string_view{ slug };
+    std::string logicalPath;
+    logicalPath.reserve(7u + leaf.size());
+    logicalPath.append("levels/");
+    logicalPath.append(leaf);
 
     CreateItemBuilder builder{
         .Id = proposerId,
@@ -271,21 +309,15 @@ void WorldEditSession::UpdateTransformPreview(const AssetId& item_id,
 
     const std::array<float, 4> canonicalRotation = world::CanonicalizeQuaternion(rotation);
 
-    Json patch = Json::object();
-    patch["Position"] = Json
-    {
-        { "x", position.x == 0.0 ? 0.0 : position.x },
-        { "y", position.y == 0.0 ? 0.0 : position.y },
-        { "z", position.z == 0.0 ? 0.0 : position.z },
-    };
-    patch["Rotation"] = Json::array({
-        canonicalRotation[0] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[0]),
-        canonicalRotation[1] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[1]),
-        canonicalRotation[2] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[2]),
-        canonicalRotation[3] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[3]),
-    });
+    std::string patch;
+    patch.reserve(192u);
+    patch.append("{\"Position\":");
+    AppendDouble3Json(patch, position);
+    patch.append(",\"Rotation\":");
+    AppendFloat4Json(patch, canonicalRotation);
+    patch.push_back('}');
 
-    previewOverlay.SetDataJson(item_id, patch.dump());
+    previewOverlay.SetDataJson(item_id, std::move(patch));
 }
 
 void WorldEditSession::CancelPreview(const AssetId& item_id)

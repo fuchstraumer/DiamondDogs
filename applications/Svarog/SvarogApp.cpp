@@ -4,14 +4,18 @@
 #include "InputFrame.hpp"
 #include "OutputLog.hpp"
 #include "SvarogGizmo.hpp"
+#include "SvarogGraph.hpp"
+#include "SvarogMeshes.hpp"
 #include "SvarogViewport.hpp"
-#include "UiControls.hpp"
-#include "UiLayout.hpp"
 #include "ToolLine.hpp"
 #include "ToolReply.hpp"
 #include "ToolRegistry.hpp"
 #include "ToolResult.hpp"
 #include "ToolServer.hpp"
+#include "UiControls.hpp"
+#include "UiFrame.hpp"
+#include "UiLayout.hpp"
+#include "UiTheme.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "math/MathDouble.hpp"
@@ -31,13 +35,16 @@
 #include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
 #include "verity/tools/VerityTools.hpp"
+#include "verity/ui/LevelOutlinerPanel.hpp"
 #include "verity/ui/WorldEditSession.hpp"
 #include "world/WorldSave.hpp"
 #include "world/WorldTypes.hpp"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -272,7 +279,16 @@ void SvarogApp::Tick(const input::InputFrame& input_frame, float delta_seconds)
     handleShortcuts();
     viewport.SyncWorld(host, activeLevelId, typeRegistry, *editSession);
 
-    shell.SetStatusText(std::format("{} items", viewport.LoweredBoxCount()));
+    const int32_t boxCount = viewport.LoweredBoxCount();
+
+    if (boxCount != lastStatusBoxCount)
+    {
+        char statusBuffer[32]{};
+        const int written = std::snprintf(statusBuffer, sizeof(statusBuffer), "%d items", boxCount);
+        shell.SetStatusText(std::string_view{ statusBuffer, written > 0 ? static_cast<size_t>(written) : 0u });
+        lastStatusBoxCount = boxCount;
+    }
+
     shell.Draw(Delegate<void()>::Create<SvarogApp, &SvarogApp::drawPanels>(this));
 
     // the panels may have edited the level
@@ -485,7 +501,6 @@ void SvarogApp::handleShortcuts()
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
     {
         const vy::CommitResult undone = editSession->Undo();
-        viewport.MarkOverlayDirty();
         shell.Log(dd::ui::LogLevel::Info,
                   std::format("undo: {}", undone.Succeeded() ? "ok" : "noop"));
     }
@@ -493,7 +508,6 @@ void SvarogApp::handleShortcuts()
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
     {
         const vy::CommitResult redone = editSession->Redo();
-        viewport.MarkOverlayDirty();
         shell.Log(dd::ui::LogLevel::Info,
                   std::format("redo: {}", redone.Succeeded() ? "ok" : "noop"));
     }
@@ -531,7 +545,6 @@ void SvarogApp::handleShortcuts()
         {
             selectedItemId = vy::AssetId{};
             outlinerPanel.SelectItem(selectedItemId);
-            viewport.MarkOverlayDirty();
         }
     }
 }
@@ -562,9 +575,13 @@ void SvarogApp::drawPanels()
     outlinerPanel.Draw(host, activeLevelId, editSession.get());
 
     // the outliner lists placed items only, so it drops a level or a frame that Content opened
-    const vy::SnapshotHandle snapshot = host.ReadSnapshot();
-    const bool showsOtherAsset = !viewport.IsPlacedItem(selectedItemId) && snapshot.IsValid() &&
-        snapshot->Find(selectedItemId) != nullptr;
+    bool showsOtherAsset = false;
+
+    if (selectedItemId.IsValid() && !viewport.IsPlacedItem(selectedItemId))
+    {
+        const vy::SnapshotHandle snapshot = host.ReadSnapshot();
+        showsOtherAsset = snapshot.IsValid() && snapshot->Find(selectedItemId) != nullptr;
+    }
 
     if (outlinerPanel.SelectedItemId().IsValid() || !showsOtherAsset)
     {
@@ -623,13 +640,11 @@ void SvarogApp::drawMainMenu()
         if (ImGui::MenuItem("Undo", "Ctrl+Z"))
         {
             (void)editSession->Undo();
-            viewport.MarkOverlayDirty();
         }
 
         if (ImGui::MenuItem("Redo", "Ctrl+Y"))
         {
             (void)editSession->Redo();
-            viewport.MarkOverlayDirty();
         }
 
         ImGui::Separator();
@@ -648,9 +663,12 @@ void SvarogApp::drawMainMenu()
 
                 for (const dd::ui::ThemeName theme : k_Themes)
                 {
-                    const std::string label{ dd::ui::ToString(theme) };
+                    const std::string_view themeName = dd::ui::ToString(theme);
+                    char label[32]{};
+                    const size_t copyLen = std::min(themeName.size(), sizeof(label) - 1u);
+                    std::memcpy(label, themeName.data(), copyLen);
 
-                    if (ImGui::MenuItem(label.c_str(), nullptr, shell.ActiveTheme() == theme))
+                    if (ImGui::MenuItem(label, nullptr, shell.ActiveTheme() == theme))
                     {
                         shell.SetTheme(theme);
                     }
@@ -772,7 +790,6 @@ void SvarogApp::drawViewportToolbar()
             }))
         {
             (void)editSession->Undo();
-            viewport.MarkOverlayDirty();
         }
 
         ImGui::SameLine();
@@ -786,7 +803,6 @@ void SvarogApp::drawViewportToolbar()
             }))
         {
             (void)editSession->Redo();
-            viewport.MarkOverlayDirty();
         }
     }
 
@@ -846,7 +862,6 @@ void SvarogApp::drawPrimitivesPanel()
             if (spawned.Succeeded())
             {
                 selectedItemId = spawned.ItemId;
-                viewport.MarkOverlayDirty();
             }
         }
 

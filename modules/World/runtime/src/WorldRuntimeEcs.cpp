@@ -113,9 +113,9 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
     impl->FrameRotation = tables.FrameRotation;
 
     impl->BoxEntities.reserve(tables.PlaceholderBoxes.size());
-    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(tables.PlaceholderBoxes.size()); ++rowIndex)
+
+    for (const LoweredPlaceholderBoxRow& row : tables.PlaceholderBoxes)
     {
-        const LoweredPlaceholderBoxRow& row = tables.PlaceholderBoxes[static_cast<size_t>(rowIndex)];
         const entt::entity entity = impl->Registry.create();
         impl->Registry.emplace<RuntimeTransformComponent>(entity, RuntimeTransformComponent
         {
@@ -130,22 +130,13 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
             .Color = row.Color,
             .Scale = row.Scale,
         });
-
         impl->BoxEntities.push_back(entity);
-
-        const vy::AssetId assetId = side_table.LookupAsset(LoweredTableKind::PlaceholderBox, rowIndex);
-        if (assetId.IsValid())
-        {
-            const uint32_t rawEntity = static_cast<uint32_t>(entt::to_integral(entity));
-            impl->EntityToAsset.emplace(rawEntity, assetId);
-            impl->AssetToEntity.emplace(assetId, rawEntity);
-        }
     }
 
     impl->MeshEntities.reserve(tables.StaticMeshes.size());
-    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(tables.StaticMeshes.size()); ++rowIndex)
+
+    for (const LoweredStaticMeshRow& row : tables.StaticMeshes)
     {
-        const LoweredStaticMeshRow& row = tables.StaticMeshes[static_cast<size_t>(rowIndex)];
         const entt::entity entity = impl->Registry.create();
         impl->Registry.emplace<RuntimeTransformComponent>(entity, RuntimeTransformComponent
         {
@@ -158,15 +149,36 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
             .MeshPath = row.MeshPath,
             .Scale = row.Scale,
         });
-
         impl->MeshEntities.push_back(entity);
+    }
 
-        const vy::AssetId assetId = side_table.LookupAsset(LoweredTableKind::StaticMesh, rowIndex);
-        if (assetId.IsValid())
+    impl->EntityToAsset.reserve(side_table.Entries.size());
+    impl->AssetToEntity.reserve(side_table.Entries.size());
+
+    for (const SideTableEntry& entry : side_table.Entries)
+    {
+        if (!entry.Asset.IsValid() || entry.RowIndex < 0)
+        {
+            continue;
+        }
+
+        const size_t rowIndex = static_cast<size_t>(entry.RowIndex);
+        entt::entity entity = entt::null;
+
+        if (entry.Table == LoweredTableKind::PlaceholderBox && rowIndex < impl->BoxEntities.size())
+        {
+            entity = impl->BoxEntities[rowIndex];
+        }
+        else if (entry.Table == LoweredTableKind::StaticMesh && rowIndex < impl->MeshEntities.size())
+        {
+            entity = impl->MeshEntities[rowIndex];
+        }
+
+        if (entity != entt::null)
         {
             const uint32_t rawEntity = static_cast<uint32_t>(entt::to_integral(entity));
-            impl->EntityToAsset.emplace(rawEntity, assetId);
-            impl->AssetToEntity.emplace(assetId, rawEntity);
+            impl->EntityToAsset.emplace(rawEntity, entry.Asset);
+            impl->AssetToEntity.emplace(entry.Asset, rawEntity);
         }
     }
 }

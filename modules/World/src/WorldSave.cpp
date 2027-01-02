@@ -6,7 +6,6 @@
 #include "world/WorldTypes.hpp"
 #include <charconv>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -146,7 +145,8 @@ WorldSaveError SaveWorldState(const std::filesystem::path& path, const WorldSave
     };
     root["timeOfDayHours"] = state.TimeOfDayHours;
 
-    const std::string text = root.dump(4) + "\n";
+    std::string text = root.dump(4);
+    text.push_back('\n');
 
     if (!foundation::io::ReplaceTextFile(path, text))
     {
@@ -181,7 +181,7 @@ std::expected<WorldSaveState, WorldSaveError> LoadWorldState(const std::filesyst
 
     uint64_t fileHash = 0u;
 
-    if (!ParseSchemaHashHex(hashIt->get<std::string>(), fileHash) || fileHash != k_WorldSaveSchemaHash)
+    if (!ParseSchemaHashHex(hashIt->get_ref<const std::string&>(), fileHash) || fileHash != k_WorldSaveSchemaHash)
     {
         return std::unexpected{ WorldSaveError::SchemaHashMismatch };
     }
@@ -195,7 +195,7 @@ std::expected<WorldSaveState, WorldSaveError> LoadWorldState(const std::filesyst
         return std::unexpected{ WorldSaveError::InvalidData };
     }
 
-    const std::string levelIdText = levelIdIt->get<std::string>();
+    const std::string& levelIdText = levelIdIt->get_ref<const std::string&>();
 
     if (!levelIdText.empty())
     {

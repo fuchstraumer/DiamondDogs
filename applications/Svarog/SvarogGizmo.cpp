@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <numbers>
 #include <optional>
@@ -27,6 +28,7 @@ namespace
 
     [[nodiscard]] math::Float3 AxisVector(GizmoAxis axis) noexcept;
     [[nodiscard]] ImU32 AxisColor(GizmoAxis axis, bool highlighted) noexcept;
+    [[nodiscard]] const std::array<math::Float2, k_RingSegments + 1>& RingCosSin() noexcept;
     [[nodiscard]] math::Float3 RingPoint(GizmoAxis axis, int32_t segment) noexcept;
     [[nodiscard]] std::optional<ImVec2> Project(const GizmoView& view, const math::Float3& world) noexcept;
     [[nodiscard]] float DistanceToSegment(ImVec2 point, ImVec2 start, ImVec2 end) noexcept;
@@ -114,31 +116,43 @@ GizmoAxis SvarogGizmo::pickAxis(const GizmoView& view,
 
     for (const GizmoAxis axis : k_Axes)
     {
-        const int32_t segments = mode == GizmoMode::Translate ? 1 : k_RingSegments;
-
-        for (int32_t segment = 0; segment < segments; ++segment)
+        if (mode == GizmoMode::Translate)
         {
-            const math::Float3 start = mode == GizmoMode::Translate
-                                           ? origin
-                                           : origin + RingPoint(axis, segment) * length;
-            const math::Float3 end = mode == GizmoMode::Translate
-                                         ? origin + AxisVector(axis) * length
-                                         : origin + RingPoint(axis, segment + 1) * length;
-            const std::optional<ImVec2> screenStart = Project(view, start);
-            const std::optional<ImVec2> screenEnd = Project(view, end);
+            const std::optional<ImVec2> screenStart = Project(view, origin);
+            const std::optional<ImVec2> screenEnd = Project(view, origin + AxisVector(axis) * length);
 
-            if (!screenStart.has_value() || !screenEnd.has_value())
+            if (screenStart.has_value() && screenEnd.has_value())
             {
-                continue;
+                const float distance = DistanceToSegment(pointer, *screenStart, *screenEnd);
+
+                if (distance < closestDistance)
+                {
+                    closestDistance = distance;
+                    closest = axis;
+                }
             }
 
-            const float distance = DistanceToSegment(pointer, *screenStart, *screenEnd);
+            continue;
+        }
 
-            if (distance < closestDistance)
+        std::optional<ImVec2> previous = Project(view, origin + RingPoint(axis, 0) * length);
+
+        for (int32_t segment = 1; segment <= k_RingSegments; ++segment)
+        {
+            const std::optional<ImVec2> next = Project(view, origin + RingPoint(axis, segment) * length);
+
+            if (previous.has_value() && next.has_value())
             {
-                closestDistance = distance;
-                closest = axis;
+                const float distance = DistanceToSegment(pointer, *previous, *next);
+
+                if (distance < closestDistance)
+                {
+                    closestDistance = distance;
+                    closest = axis;
+                }
             }
+
+            previous = next;
         }
     }
 
@@ -217,15 +231,18 @@ void SvarogGizmo::draw(ImDrawList* draw_list,
 
         if (mode == GizmoMode::Rotate)
         {
-            for (int32_t segment = 0; segment < k_RingSegments; ++segment)
-            {
-                const std::optional<ImVec2> start = Project(view, origin + RingPoint(axis, segment) * length);
-                const std::optional<ImVec2> end = Project(view, origin + RingPoint(axis, segment + 1) * length);
+            std::optional<ImVec2> previous = Project(view, origin + RingPoint(axis, 0) * length);
 
-                if (start.has_value() && end.has_value())
+            for (int32_t segment = 1; segment <= k_RingSegments; ++segment)
+            {
+                const std::optional<ImVec2> next = Project(view, origin + RingPoint(axis, segment) * length);
+
+                if (previous.has_value() && next.has_value())
                 {
-                    draw_list->AddLine(*start, *end, color, thickness);
+                    draw_list->AddLine(*previous, *next, color, thickness);
                 }
+
+                previous = next;
             }
 
             continue;
@@ -293,22 +310,38 @@ namespace
         }
     }
 
+    const std::array<math::Float2, k_RingSegments + 1>& RingCosSin() noexcept
+    {
+        static const std::array<math::Float2, k_RingSegments + 1> k_Table = []()
+        {
+            std::array<math::Float2, k_RingSegments + 1> table{};
+
+            for (int32_t segment = 0; segment <= k_RingSegments; ++segment)
+            {
+                const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(segment) /
+                                    static_cast<float>(k_RingSegments);
+                table[static_cast<size_t>(segment)] = math::Float2{ std::cos(angle), std::sin(angle) };
+            }
+
+            return table;
+        }();
+        return k_Table;
+    }
+
     // counter-clockwise around the axis, so an angle and a right-handed rotation agree
     math::Float3 RingPoint(GizmoAxis axis, int32_t segment) noexcept
     {
-        const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(segment) /
-                            static_cast<float>(k_RingSegments);
-        const float cosine = std::cos(angle);
-        const float sine = std::sin(angle);
+        const int32_t wrapped = segment % k_RingSegments;
+        const math::Float2 cs = RingCosSin()[static_cast<size_t>(wrapped)];
 
         switch (axis)
         {
         case GizmoAxis::X:
-            return math::Float3{ 0.0f, cosine, sine };
+            return math::Float3{ 0.0f, cs.x, cs.y };
         case GizmoAxis::Y:
-            return math::Float3{ sine, 0.0f, cosine };
+            return math::Float3{ cs.y, 0.0f, cs.x };
         default:
-            return math::Float3{ cosine, sine, 0.0f };
+            return math::Float3{ cs.x, cs.y, 0.0f };
         }
     }
 

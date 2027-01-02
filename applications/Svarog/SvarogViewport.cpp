@@ -1,15 +1,16 @@
 #include "SvarogViewport.hpp"
-#include "TransferFunctions.hpp"
 #include "ArcballCamera.hpp"
 #include "InputFrame.hpp"
 #include "SvarogCamera.hpp"
 #include "SvarogGizmo.hpp"
 #include "SvarogGraph.hpp"
 #include "SvarogMeshes.hpp"
+#include "TransferFunctions.hpp"
 #include "imgui.h"
 #include "math/Math.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
+#include "verity/PrototypeFlatten.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityHost.hpp"
@@ -18,7 +19,6 @@
 #include "verity/ui/WorldEditSession.hpp"
 #include "world/WorldTypes.hpp"
 #include "world/runtime/WorldLowering.hpp"
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -34,10 +34,6 @@ namespace
 
     // an ImGui color (sRGB, red in the low byte) as the linear value that the backdrop draws
     [[nodiscard]] math::Float4 LinearFromSrgb(uint32_t color) noexcept;
-
-    [[nodiscard]] math::Float3 Rotate(const math::Float3& value, const std::array<float, 4>& rotation) noexcept;
-    [[nodiscard]] math::Float3 InverseRotate(const math::Float3& value,
-                                             const std::array<float, 4>& rotation) noexcept;
 } // namespace
 
 SvarogViewport::SvarogViewport(const SceneGeometry& _geometry) :
@@ -59,8 +55,12 @@ void SvarogViewport::SyncWorld(const vy::VerityHost& host,
     }
 
     const vy::Revision currentRevision = handle->CommitRevision;
+    const uint64_t currentOverlayGeneration = session.Overlay().Generation();
 
-    if (currentRevision == lastSyncedRevision && level_id == lastSyncedLevel && overlayEpoch == lastOverlayEpoch)
+    if (hasSyncedWorld &&
+        currentRevision == lastSyncedRevision &&
+        level_id == lastSyncedLevel &&
+        currentOverlayGeneration == lastOverlayGeneration)
     {
         return;
     }
@@ -71,10 +71,28 @@ void SvarogViewport::SyncWorld(const vy::VerityHost& host,
     if (lowered.Succeeded())
     {
         tables = std::move(lowered.Tables);
-        sideTable = std::move(lowered.SideTable);
+        boxRowByAsset.clear();
+        boxRowByAsset.reserve(tables.PlaceholderBoxes.size());
+        boxAssetByRow.assign(tables.PlaceholderBoxes.size(), vy::AssetId{});
+
+        for (const world::runtime::SideTableEntry& entry : lowered.SideTable.Entries)
+        {
+            if (entry.Table != world::runtime::LoweredTableKind::PlaceholderBox ||
+                entry.RowIndex < 0 ||
+                static_cast<size_t>(entry.RowIndex) >= boxAssetByRow.size() ||
+                !entry.Asset.IsValid())
+            {
+                continue;
+            }
+
+            boxRowByAsset.emplace(entry.Asset, entry.RowIndex);
+            boxAssetByRow[static_cast<size_t>(entry.RowIndex)] = entry.Asset;
+        }
+
         lastSyncedRevision = currentRevision;
         lastSyncedLevel = level_id;
-        lastOverlayEpoch = overlayEpoch;
+        lastOverlayGeneration = currentOverlayGeneration;
+        hasSyncedWorld = true;
     }
 }
 
@@ -127,17 +145,14 @@ void SvarogViewport::Interact(vy::ui::WorldEditSession& session,
         {
         case GizmoEvent::Preview:
             session.UpdateTransformPreview(selected_item_id, result.Transform.Position, result.Transform.Rotation);
-            MarkOverlayDirty();
             break;
         case GizmoEvent::Commit:
             (void)session.CommitTransformDrag(selected_item_id,
                                               result.Transform.Position,
                                               result.Transform.Rotation);
-            MarkOverlayDirty();
             break;
         case GizmoEvent::Cancel:
             session.CancelPreview(selected_item_id);
-            MarkOverlayDirty();
             break;
         default:
             break;
@@ -178,7 +193,6 @@ void SvarogViewport::Interact(vy::ui::WorldEditSession& session,
     if (spawned.Succeeded())
     {
         selected_item_id = spawned.ItemId;
-        MarkOverlayDirty();
     }
 }
 
@@ -205,13 +219,13 @@ void SvarogViewport::BuildScene(const vy::AssetId& selected_item_id, uint32_t ba
         const float centerY = (0.5f * (viewRect.MinY + viewRect.MaxY)) - mainViewport->Pos.y;
         const float offsetX = (2.0f * centerX / mainViewport->Size.x) - 1.0f;
         const float offsetY = 1.0f - (2.0f * centerY / mainViewport->Size.y);
-        math::Float4& x = scene.Frame.ViewProjection[0];
-        math::Float4& y = scene.Frame.ViewProjection[1];
-        const math::Float4 w = scene.Frame.ViewProjection[3];
-        x = math::Float4{ (scaleX * x.x) + (offsetX * w.x), (scaleX * x.y) + (offsetX * w.y),
-                          (scaleX * x.z) + (offsetX * w.z), (scaleX * x.w) + (offsetX * w.w) };
-        y = math::Float4{ (scaleY * y.x) + (offsetY * w.x), (scaleY * y.y) + (offsetY * w.y),
-                          (scaleY * y.z) + (offsetY * w.z), (scaleY * y.w) + (offsetY * w.w) };
+        const math::Vector x = math::ToVector(scene.Frame.ViewProjection[0]);
+        const math::Vector y = math::ToVector(scene.Frame.ViewProjection[1]);
+        const math::Vector w = math::ToVector(scene.Frame.ViewProjection[3]);
+        scene.Frame.ViewProjection[0] = math::FromVector(
+            (x * math::Vector::Replicate(scaleX)) + (w * math::Vector::Replicate(offsetX)));
+        scene.Frame.ViewProjection[1] = math::FromVector(
+            (y * math::Vector::Replicate(scaleY)) + (w * math::Vector::Replicate(offsetY)));
     }
 
     scene.Frame.Eye = math::Float4{ eye.x, eye.y, eye.z, 1.0f };
@@ -302,11 +316,6 @@ int32_t SvarogViewport::LoweredBoxCount() const noexcept
     return static_cast<int32_t>(tables.PlaceholderBoxes.size());
 }
 
-void SvarogViewport::MarkOverlayDirty() noexcept
-{
-    ++overlayEpoch;
-}
-
 const world::runtime::LoweredPlaceholderBoxRow* SvarogViewport::findRow(
     const vy::AssetId& asset_id) const noexcept
 {
@@ -315,21 +324,22 @@ const world::runtime::LoweredPlaceholderBoxRow* SvarogViewport::findRow(
         return nullptr;
     }
 
-    for (const world::runtime::SideTableEntry& entry : sideTable.Entries)
+    const auto found = boxRowByAsset.find(asset_id);
+
+    if (found == boxRowByAsset.end())
     {
-        if (entry.Table == world::runtime::LoweredTableKind::PlaceholderBox && entry.Asset == asset_id)
-        {
-            return &tables.PlaceholderBoxes[static_cast<size_t>(entry.RowIndex)];
-        }
+        return nullptr;
     }
 
-    return nullptr;
+    return &tables.PlaceholderBoxes[static_cast<size_t>(found->second)];
 }
 
 std::optional<vy::AssetId> SvarogViewport::pickItem(const math::Float2& cursor) const noexcept
 {
     const ArcballCamera::Ray ray = camera.Rig().CursorRay(cursor, viewportSize);
     const math::Double3 rayOrigin{ ray.Origin.x, ray.Origin.y, ray.Origin.z };
+    const math::Vector rayDirection = math::ToVector(ray.Direction);
+    const math::Vector ones = math::Vector::Replicate(1.0f);
     std::optional<vy::AssetId> closestAsset;
     float closestDistance = 0.0f;
 
@@ -343,10 +353,13 @@ std::optional<vy::AssetId> SvarogViewport::pickItem(const math::Float2& cursor) 
         }
 
         // the ray goes into the unit mesh's space, where its parameter is still the world distance
-        const math::Float3 extent = row.HalfExtents * row.Scale;
-        const math::Float3 fromItem = world::runtime::CameraRelativePosition(rayOrigin, row.FrameLocalPosition);
-        const math::Float3 localOrigin = InverseRotate(fromItem, row.Rotation) / extent;
-        const math::Float3 localDirection = InverseRotate(ray.Direction, row.Rotation) / extent;
+        const math::Quaternion invRotation =
+            math::Quaternion{ row.Rotation[0], row.Rotation[1], row.Rotation[2], row.Rotation[3] }.Conjugate();
+        const math::Vector invExtent = ones / (math::ToVector(row.HalfExtents) * math::ToVector(row.Scale));
+        const math::Vector fromItem =
+            math::ToVector(world::runtime::CameraRelativePosition(rayOrigin, row.FrameLocalPosition));
+        const math::Float3 localOrigin = math::FromVector(invRotation.RotateVector(fromItem) * invExtent);
+        const math::Float3 localDirection = math::FromVector(invRotation.RotateVector(rayDirection) * invExtent);
         const VertexRange range = geometry->Shapes[ShapeIndex(row.Shape)];
         const std::span<const SceneVertex> vertices{ geometry->Vertices };
         const std::optional<float> distance =
@@ -357,7 +370,7 @@ std::optional<vy::AssetId> SvarogViewport::pickItem(const math::Float2& cursor) 
         if (distance.has_value() && (!closestAsset.has_value() || *distance < closestDistance))
         {
             closestDistance = *distance;
-            closestAsset = sideTable.LookupAsset(world::runtime::LoweredTableKind::PlaceholderBox, rowIndex);
+            closestAsset = boxAssetByRow[static_cast<size_t>(rowIndex)];
         }
     }
 
@@ -366,17 +379,6 @@ std::optional<vy::AssetId> SvarogViewport::pickItem(const math::Float2& cursor) 
 
 namespace
 {
-    math::Float3 Rotate(const math::Float3& value, const std::array<float, 4>& rotation) noexcept
-    {
-        const math::Quaternion quaternion{ rotation[0], rotation[1], rotation[2], rotation[3] };
-        return math::FromVector(quaternion.RotateVector(math::ToVector(value)));
-    }
-
-    math::Float3 InverseRotate(const math::Float3& value, const std::array<float, 4>& rotation) noexcept
-    {
-        return Rotate(value, std::array<float, 4>{ -rotation[0], -rotation[1], -rotation[2], rotation[3] });
-    }
-
     math::Float4 LinearFromSrgb(uint32_t color) noexcept
     {
         const auto channel = [color](uint32_t shift)

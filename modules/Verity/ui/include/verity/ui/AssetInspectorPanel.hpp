@@ -4,7 +4,9 @@
 #include "EditProposal.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/VerityIds.hpp"
+#include <memory>
 #include <string>
+#include <string_view>
 
 namespace dd::ui
 {
@@ -27,6 +29,12 @@ class WorldEditSession;
 class AssetInspectorPanel
 {
 public:
+    AssetInspectorPanel();
+    ~AssetInspectorPanel();
+
+    AssetInspectorPanel(const AssetInspectorPanel&) = delete;
+    AssetInspectorPanel& operator=(const AssetInspectorPanel&) = delete;
+
     /** @brief Draws the inspector window for selected_id using the active ImGui context. */
     void Draw(VerityHost& host,
               const TypeRegistry& registry,
@@ -52,11 +60,13 @@ public:
     [[nodiscard]] const CommitResult& LastCommitResult() const noexcept;
 
 private:
+    struct DecodedCache;
+
     struct BridgeState
     {
         PreviewOverlay* Overlay{ nullptr };
         AssetId SelectedId{};
-        std::string BaseDataJson;
+        std::string_view BaseDataJson;
         CommitResult LastCommit{};
     };
 
@@ -64,6 +74,7 @@ private:
     void handleCommit(const CommitResult& result);
 
     BridgeState bridge;
+    std::unique_ptr<DecodedCache> cache;
     std::string lastDecodedType;
     std::string lastError;
 };

@@ -18,6 +18,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -207,6 +208,8 @@ struct ScopedTypedValue
     const RegisteredType* Type{ nullptr };
     void* Value{ nullptr };
 
+    ScopedTypedValue() noexcept = default;
+
     ScopedTypedValue(const RegisteredType* _type, void* _value) noexcept :
         Type{ _type },
         Value{ _value }
@@ -215,16 +218,46 @@ struct ScopedTypedValue
 
     ~ScopedTypedValue()
     {
+        Reset(nullptr, nullptr);
+    }
+
+    void Reset(const RegisteredType* new_type, void* new_value) noexcept
+    {
         if (Type != nullptr && Value != nullptr && Type->DestroyValue != nullptr)
         {
             Type->DestroyValue(Value);
         }
+
+        Type = new_type;
+        Value = new_value;
     }
 
     ScopedTypedValue(const ScopedTypedValue&) = delete;
     ScopedTypedValue& operator=(const ScopedTypedValue&) = delete;
 };
 } // namespace
+
+struct AssetInspectorPanel::DecodedCache
+{
+    bool Valid{ false };
+    AssetId SelectedId{};
+    Revision SnapshotRevision{};
+    uint64_t OverlayGeneration{ 0u };
+    const RegisteredType* RegType{ nullptr };
+    ScopedTypedValue Value{};
+    ScopedTypedValue Defaults{};
+    std::string TypeName;
+    std::string HeaderLabel;
+    std::string BaseDataJson;
+    std::string Error;
+};
+
+AssetInspectorPanel::AssetInspectorPanel() :
+    cache{ std::make_unique<DecodedCache>() }
+{
+}
+
+AssetInspectorPanel::~AssetInspectorPanel() = default;
 
 void AssetInspectorPanel::handlePreview(const dd::ui::EditProposal& proposal)
 {
@@ -243,6 +276,12 @@ void AssetInspectorPanel::handleCommit(const CommitResult& result)
     if (bridge.Overlay != nullptr && bridge.SelectedId.IsValid())
     {
         bridge.Overlay->ClearAsset(bridge.SelectedId);
+    }
+
+    // Force a fresh decode on the next frame so a rejected edit snaps back to authoritative data.
+    if (cache != nullptr)
+    {
+        cache->Valid = false;
     }
 }
 
@@ -303,9 +342,6 @@ void AssetInspectorPanel::Draw(VerityHost& host,
                                WorldEditSession* session,
                                dd::ui::Inspector& inspector)
 {
-    lastDecodedType.clear();
-    lastError.clear();
-
     const dd::ui::CompactScope compact{};
 
     if (!ImGui::Begin("Details"))
@@ -316,72 +352,127 @@ void AssetInspectorPanel::Draw(VerityHost& host,
 
     if (!selected_id.IsValid())
     {
+        lastDecodedType.clear();
+        lastError.clear();
+        cache->Valid = false;
         ImGui::TextDisabled("No asset selected.");
         ImGui::End();
         return;
     }
 
     const SnapshotHandle snapshot = host.ReadSnapshot();
+
     if (!snapshot.IsValid())
     {
+        lastDecodedType.clear();
         lastError = "Host snapshot is unavailable.";
-        ImGui::TextDisabled("%s", lastError.c_str());
-        ImGui::End();
-        return;
-    }
-
-    const AssetSnapshot* asset = snapshot->Find(selected_id);
-    if (asset == nullptr)
-    {
-        lastError = "Selected asset was not found in snapshot.";
+        cache->Valid = false;
         ImGui::TextDisabled("%s", lastError.c_str());
         ImGui::End();
         return;
     }
 
     PreviewOverlay* overlay = session != nullptr ? &session->Overlay() : nullptr;
-    const FlattenedAssetResult flattened = FlattenAsset(*snapshot, selected_id, registry, overlay);
-    if (!flattened.Succeeded())
+    const uint64_t overlayGeneration = overlay != nullptr ? overlay->Generation() : 0u;
+    const bool cacheFresh = cache->Valid &&
+                            cache->SelectedId == selected_id &&
+                            cache->SnapshotRevision == snapshot->CommitRevision &&
+                            cache->OverlayGeneration == overlayGeneration;
+
+    if (!cacheFresh)
     {
-        lastError = "Failed to flatten selected asset.";
-        ImGui::TextDisabled("%s", lastError.c_str());
+        cache->Valid = false;
+        cache->SelectedId = selected_id;
+        cache->SnapshotRevision = snapshot->CommitRevision;
+        cache->OverlayGeneration = overlayGeneration;
+        cache->TypeName.clear();
+        cache->HeaderLabel.clear();
+        cache->BaseDataJson.clear();
+        cache->Error.clear();
+
+        const AssetSnapshot* asset = snapshot->Find(selected_id);
+
+        if (asset == nullptr)
+        {
+            cache->Error = "Selected asset was not found in snapshot.";
+        }
+        else
+        {
+            const FlattenedAssetResult flattened = FlattenAsset(*snapshot, selected_id, registry, overlay);
+
+            if (!flattened.Succeeded())
+            {
+                cache->Error = "Failed to flatten selected asset.";
+            }
+            else
+            {
+                const RegisteredType* regType = registry.FindByName(flattened.Type);
+
+                if (regType == nullptr || regType->TypeInfo == nullptr ||
+                    regType->CreateValue == nullptr || regType->DestroyValue == nullptr)
+                {
+                    cache->Error = "Asset type has no registered C++ TypeInfo: " + flattened.Type;
+                }
+                else
+                {
+                    ScopedTypedValue decoded{ regType, regType->CreateValue() };
+                    std::vector<AssetRefRecord> refs;
+                    std::vector<BlobRef> blobs;
+                    std::vector<VerityDiagnostic> diagnostics;
+                    const VerityCode decodeCode = DecodeTypedDataErased(*regType->TypeInfo,
+                                                                        decoded.Value,
+                                                                        flattened.FlattenedDataJson,
+                                                                        refs,
+                                                                        blobs,
+                                                                        diagnostics);
+
+                    if (decodeCode != VerityCode::Success)
+                    {
+                        cache->Error = "Failed to decode asset data for type: " + flattened.Type;
+                    }
+                    else
+                    {
+                        if (cache->RegType != regType)
+                        {
+                            cache->Defaults.Reset(regType, regType->CreateValue());
+                            cache->RegType = regType;
+                        }
+
+                        cache->Value.Reset(regType, decoded.Value);
+                        decoded.Value = nullptr;
+                        cache->TypeName = flattened.Type;
+                        cache->HeaderLabel = asset->Document.Header.Name.empty()
+                                                 ? flattened.Type
+                                                 : asset->Document.Header.Name;
+                        cache->BaseDataJson = flattened.FlattenedDataJson;
+                        cache->Valid = true;
+                    }
+                }
+            }
+        }
+
+        if (cache->Valid)
+        {
+            lastDecodedType = cache->TypeName;
+            lastError.clear();
+        }
+        else
+        {
+            lastDecodedType.clear();
+            lastError = cache->Error;
+        }
+    }
+
+    if (!cache->Valid)
+    {
+        ImGui::TextDisabled("%s", cache->Error.c_str());
         ImGui::End();
         return;
     }
 
-    const RegisteredType* regType = registry.FindByName(flattened.Type);
-    if (regType == nullptr || regType->TypeInfo == nullptr ||
-        regType->CreateValue == nullptr || regType->DestroyValue == nullptr)
-    {
-        lastError = "Asset type has no registered C++ TypeInfo: " + flattened.Type;
-        ImGui::TextDisabled("%s", lastError.c_str());
-        ImGui::End();
-        return;
-    }
-
-    ScopedTypedValue value{ regType, regType->CreateValue() };
-    ScopedTypedValue defaults{ regType, regType->CreateValue() };
-    std::vector<AssetRefRecord> refs;
-    std::vector<BlobRef> blobs;
-    std::vector<VerityDiagnostic> diagnostics;
-    const VerityCode decodeCode = DecodeTypedDataErased(*regType->TypeInfo,
-                                                        value.Value,
-                                                        flattened.FlattenedDataJson,
-                                                        refs,
-                                                        blobs,
-                                                        diagnostics);
-    if (decodeCode != VerityCode::Success)
-    {
-        lastError = "Failed to decode asset data for type: " + flattened.Type;
-        ImGui::TextDisabled("%s", lastError.c_str());
-        ImGui::End();
-        return;
-    }
-
-    lastDecodedType = flattened.Type;
     bridge.Overlay = overlay;
     bridge.SelectedId = selected_id;
-    bridge.BaseDataJson = flattened.FlattenedDataJson;
+    bridge.BaseDataJson = cache->BaseDataJson;
 
     VerityProposalSink sink{ host.GetCommitter(), selected_id, ObjectId{ 0 }, EffectiveProposer(session) };
     sink.SetPreviewCallback(Delegate<void(const dd::ui::EditProposal&)>::Create<
@@ -389,14 +480,11 @@ void AssetInspectorPanel::Draw(VerityHost& host,
     sink.SetCommitCallback(Delegate<void(const CommitResult&)>::Create<
                            AssetInspectorPanel, &AssetInspectorPanel::handleCommit>(this));
 
-    const std::string headerLabel = asset->Document.Header.Name.empty()
-                                        ? flattened.Type
-                                        : asset->Document.Header.Name;
     inspector.DrawErased(0u,
-                         headerLabel,
-                         *regType->TypeInfo,
-                         value.Value,
-                         defaults.Value,
+                         cache->HeaderLabel,
+                         *cache->RegType->TypeInfo,
+                         cache->Value.Value,
+                         cache->Defaults.Value,
                          sink,
                          dd::ui::k_NoDecorator);
 

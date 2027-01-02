@@ -356,6 +356,25 @@ TEST(WorldUiTest, AllWorldPanelsRenderHeadlessOverLiveVerityHost)
     EXPECT_EQ(assetInspector.LastDecodedType(), std::string{ vy::k_WorldPlacedItemTypeName });
     EXPECT_TRUE(assetInspector.LastError().empty());
 
+    // PreviewOverlay::Generation() advances only on real mutations so viewport/inspector caches stay live.
+    const uint64_t genStart = session.Overlay().Generation();
+    session.UpdateTransformPreview(cube.ItemId, { 2.0, 1.0, 0.0 }, { 0.0f, 0.0f, 0.0f, 1.0f });
+    const uint64_t genAfterFirst = session.Overlay().Generation();
+    EXPECT_GT(genAfterFirst, genStart);
+    session.UpdateTransformPreview(cube.ItemId, { 2.0, 1.0, 0.0 }, { 0.0f, 0.0f, 0.0f, 1.0f });
+    EXPECT_EQ(session.Overlay().Generation(), genAfterFirst);
+    session.CancelPreview(cube.ItemId);
+    const uint64_t genAfterCancel = session.Overlay().Generation();
+    EXPECT_GT(genAfterCancel, genAfterFirst);
+    session.CancelPreview(cube.ItemId);
+    EXPECT_EQ(session.Overlay().Generation(), genAfterCancel);
+
+    // LevelOutlinerPanel caches across identical revisions and still clears non-placed selections.
+    outliner.SelectItem(seeded.LevelId);
+    outliner.RefreshFromHost(host, seeded.LevelId);
+    EXPECT_FALSE(outliner.SelectedItemId().IsValid());
+    outliner.SelectItem(cube.ItemId);
+
     EXPECT_TRUE(outliner.DeleteSelected(session).Succeeded());
     EXPECT_TRUE(outliner.Items().empty());
     EXPECT_FALSE(outliner.SelectedItemId().IsValid());

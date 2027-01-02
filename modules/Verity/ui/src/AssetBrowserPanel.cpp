@@ -2,6 +2,7 @@
 #include "UiControls.hpp"
 #include "UiFrame.hpp"
 #include "UiTheme.hpp"
+#include "containers/SmallVector.hpp"
 #include "imgui.h"
 #include "utility/Delegate.hpp"
 #include "verity/AssetIndex.hpp"
@@ -223,7 +224,7 @@ void AssetBrowserPanel::Draw(const AssetIndex& index, const dd::ui::UiTheme& the
 
 void AssetBrowserPanel::rebuildVisibleAssets(const AssetIndex& index)
 {
-    std::vector<std::string_view> tagViews;
+    foundation::SmallVector<std::string_view, 8> tagViews;
     tagViews.reserve(parsedTags.size());
 
     for (const std::string& tag : parsedTags)
@@ -232,7 +233,7 @@ void AssetBrowserPanel::rebuildVisibleAssets(const AssetIndex& index)
     }
 
     const std::string_view searchQuery{ searchBuffer.data() };
-    std::vector<IndexedAsset> matches = index.Search(searchQuery, tagViews);
+    std::vector<IndexedAsset> matches = index.Search(searchQuery, std::span<const std::string_view>{ tagViews });
 
     if (typeFilter.empty())
     {
@@ -619,7 +620,7 @@ namespace
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 0.35f);
         ImGui::TableHeadersRow();
 
-        for (int32_t rowIndex = 0; std::cmp_less(rowIndex,rows.size()); ++rowIndex)
+        for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(rows.size()); ++rowIndex)
         {
             const IndexedDependency& dep = rows[static_cast<size_t>(rowIndex)];
             ImGui::PushID(rowIndex);

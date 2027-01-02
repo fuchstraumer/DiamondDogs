@@ -12,7 +12,9 @@
 #include "world/WorldTypes.hpp"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,10 +46,7 @@ void PushError(std::vector<vy::VerityDiagnostic>& diagnostics,
 void AppendDiagnostics(std::vector<vy::VerityDiagnostic>& target,
                        const std::vector<vy::VerityDiagnostic>& source)
 {
-    for (const vy::VerityDiagnostic& diag : source)
-    {
-        target.push_back(diag);
-    }
+    target.append_range(source);
 }
 
 template<typename T>
@@ -72,8 +71,7 @@ template<typename T>
         PushError(diagnostics,
                   vy::VerityCode::InvalidHeader,
                   "type",
-                  "Expected asset type '" + std::string{ expected_type } + "' but got '" +
-                      flattened.Type + "'.");
+                  std::format("Expected asset type '{}' but got '{}'.", expected_type, flattened.Type));
         return vy::VerityCode::InvalidHeader;
     }
 
@@ -110,6 +108,15 @@ vy::AssetId WorldLoweringSideTable::LookupAsset(LoweredTableKind table, int32_t 
     if (table == LoweredTableKind::Invalid || row_index < 0)
     {
         return vy::AssetId{};
+    }
+
+    const size_t directIndex = static_cast<size_t>(row_index);
+
+    if (directIndex < Entries.size() &&
+        Entries[directIndex].Table == table &&
+        Entries[directIndex].RowIndex == row_index)
+    {
+        return Entries[directIndex].Asset;
     }
 
     for (const SideTableEntry& entry : Entries)
@@ -205,6 +212,7 @@ LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
     }
 
     std::ranges::sort(items, CompareSortedItemEntry);
+    result.SideTable.Entries.reserve(items.size());
 
     for (const SortedItemEntry& entry : items)
     {

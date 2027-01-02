@@ -2,6 +2,7 @@
 #include "ContentTypes.hpp"
 #include "Executor.hpp"
 #include "KindRegistry.hpp"
+#include "UiFrame.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
 #include <algorithm>
@@ -74,7 +75,7 @@ void CookHealthPanel::Draw(cc::Executor& executor, const cc::KindRegistry& regis
         return;
     }
 
-    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
+    const dd::ui::UiTheme& theme = dd::ui::CurrentTheme();
     const ImVec4 warningColor = ColorFromRgba(theme.Colors.Warning);
 
     ImGui::PushID("vy_cook_health_banner");

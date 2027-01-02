@@ -1,7 +1,9 @@
 #include "world/WorldTypes.hpp"
+#include "math/Math.hpp"
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string_view>
 
 namespace
 {
@@ -63,34 +65,26 @@ std::string_view ToString(PrimitiveShape shape) noexcept
 
 std::array<float, 4> CanonicalizeQuaternion(std::array<float, 4> q) noexcept
 {
-    for (const float component : q)
+    const math::Vector vec = math::Vector::Load(q.data());
+
+    if ((vec.IsNaN() | vec.IsInfinite()).AnyTrue<4>())
     {
-        if (!std::isfinite(component))
-        {
-            return k_IdentityQuaternion;
-        }
+        return k_IdentityQuaternion;
     }
 
-    const float lengthSq = (q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]);
+    const float lengthSq = vec.LengthSq<4>();
 
     if (!std::isfinite(lengthSq) || lengthSq <= k_MinLengthSq)
     {
         return k_IdentityQuaternion;
     }
 
-    const float invLength = 1.0f / std::sqrt(lengthSq);
-
-    for (float& component : q)
-    {
-        component *= invLength;
-    }
+    const math::Vector normalized = vec * math::Vector::Replicate(1.0f / std::sqrt(lengthSq));
+    normalized.Store(q.data());
 
     if (NeedsSignFlip(q))
     {
-        for (float& component : q)
-        {
-            component = -component;
-        }
+        (-normalized).Store(q.data());
     }
 
     // Avoid storing -0.0f in canonical output.
@@ -107,15 +101,14 @@ std::array<float, 4> CanonicalizeQuaternion(std::array<float, 4> q) noexcept
 
 bool IsUnitCanonicalQuaternion(const std::array<float, 4>& q) noexcept
 {
-    for (const float component : q)
+    const math::Vector vec = math::Vector::Load(q.data());
+
+    if ((vec.IsNaN() | vec.IsInfinite()).AnyTrue<4>())
     {
-        if (!std::isfinite(component))
-        {
-            return false;
-        }
+        return false;
     }
 
-    const float lengthSq = (q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]);
+    const float lengthSq = vec.LengthSq<4>();
 
     if (!std::isfinite(lengthSq))
     {

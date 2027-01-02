@@ -72,8 +72,12 @@ public:
     void Draw(const VerityHost& host, const AssetId& level_id, WorldEditSession* session);
 
 private:
+    void syncSelectionAgainstItems() noexcept;
+
     AssetId activeLevelId{};
     AssetId selectedItemId{};
+    Revision lastSyncedRevision{};
+    bool hasSynced{ false };
     std::vector<OutlinerItemEntry> items;
     Delegate<dd::ui::IconKind(const AssetId&)> iconProvider;
 };

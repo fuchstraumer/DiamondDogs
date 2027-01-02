@@ -1,7 +1,11 @@
 #include "verity/ui/LevelOutlinerPanel.hpp"
+#include "UiControls.hpp"
 #include "UiFrame.hpp"
 #include "UiLayout.hpp"
+#include "UiTheme.hpp"
 #include "imgui.h"
+#include "math/MathDouble.hpp"
+#include "utility/Delegate.hpp"
 #include "verity/AssetHeader.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/Snapshot.hpp"
@@ -65,6 +69,8 @@ std::string MakeSortKey(int32_t index)
 void LevelOutlinerPanel::Refresh(const Snapshot& snapshot, const AssetId& level_id)
 {
     activeLevelId = level_id;
+    lastSyncedRevision = snapshot.CommitRevision;
+    hasSynced = true;
     items.clear();
 
     if (!level_id.IsValid())
@@ -112,15 +118,42 @@ void LevelOutlinerPanel::Refresh(const Snapshot& snapshot, const AssetId& level_
 void LevelOutlinerPanel::RefreshFromHost(const VerityHost& host, const AssetId& level_id)
 {
     const SnapshotHandle handle = host.ReadSnapshot();
+
     if (!handle.IsValid())
     {
         activeLevelId = level_id;
+        lastSyncedRevision = Revision{};
+        hasSynced = false;
         items.clear();
         selectedItemId = AssetId{};
         return;
     }
 
+    if (hasSynced && activeLevelId == level_id && handle->CommitRevision == lastSyncedRevision)
+    {
+        syncSelectionAgainstItems();
+        return;
+    }
+
     Refresh(*handle, level_id);
+}
+
+void LevelOutlinerPanel::syncSelectionAgainstItems() noexcept
+{
+    if (!selectedItemId.IsValid())
+    {
+        return;
+    }
+
+    for (const OutlinerItemEntry& entry : items)
+    {
+        if (entry.Id == selectedItemId)
+        {
+            return;
+        }
+    }
+
+    selectedItemId = AssetId{};
 }
 
 std::span<const OutlinerItemEntry> LevelOutlinerPanel::Items() const noexcept
@@ -217,13 +250,15 @@ void LevelOutlinerPanel::Draw(const VerityHost& host, const AssetId& level_id, W
 
     (void)drawRow("##level", dd::ui::IconKind::Level, "Level", 0.0f, false);
 
-    for (const OutlinerItemEntry& entry : items)
+    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(items.size()); ++rowIndex)
     {
-        const std::string id = "##" + entry.Id.ToUuidString();
+        const OutlinerItemEntry& entry = items[static_cast<size_t>(rowIndex)];
         const char* name = entry.Name.empty() ? "(unnamed)" : entry.Name.c_str();
         const dd::ui::IconKind icon = iconProvider ? iconProvider(entry.Id) : dd::ui::IconKind::Box;
 
-        if (drawRow(id.c_str(), icon, name, dd::ui::Px(16.0f), entry.Id == selectedItemId))
+        ImGui::PushID(rowIndex);
+
+        if (drawRow("##item", icon, name, dd::ui::Px(16.0f), entry.Id == selectedItemId))
         {
             selectedItemId = entry.Id;
         }
@@ -239,6 +274,8 @@ void LevelOutlinerPanel::Draw(const VerityHost& host, const AssetId& level_id, W
 
             ImGui::EndPopup();
         }
+
+        ImGui::PopID();
     }
 
     // after the loop, because a delete rebuilds the list
