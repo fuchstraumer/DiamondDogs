@@ -110,7 +110,6 @@ class Engine:
         self.process = None
         self.connection = None
         self.log_lines = collections.deque(maxlen=LOG_LINES_KEPT)
-        self.port_found = threading.Event()
         self.port = None
 
     def launch(self, executable, arguments, timeout_seconds):
@@ -121,29 +120,44 @@ class Engine:
             raise ToolError(f"no executable at '{path}'. Pass executable, or start the sidecar with --executable.")
         self.disconnect()
         self.log_lines.clear()
-        self.port_found.clear()
         self.port = None
+        launch_done = threading.Event()
+        found_port = [None]
         # the demo looks for its assets and writes its captures relative to its own folder
-        self.process = subprocess.Popen([str(path), "--tool-port=0", *arguments], cwd=path.parent,
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, errors="replace", bufsize=1)
+        process = subprocess.Popen([str(path), "--tool-port=0", *arguments], cwd=path.parent,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors="replace", bufsize=1)
+        self.process = process
         # the engine blocks when its stdout pipe is full, so a thread always reads it
-        threading.Thread(target=self._read_output, args=(self.process,), daemon=True).start()
-        if not self.port_found.wait(timeout_seconds):
-            exit_code = self.process.poll()
-            state = f"it exited with code {exit_code}" if exit_code is not None else "it is still starting"
-            raise ToolError(f"the engine printed no tool port within {timeout_seconds} s, and {state}. "
-                            f"Last output:\n{self.tail(20)}")
+        threading.Thread(target=self._read_output, args=(process, launch_done, found_port), daemon=True).start()
+        finished = launch_done.wait(timeout_seconds)
+        self.port = found_port[0]
+        if self.port is None:
+            exit_code = process.poll()
+            if finished and exit_code is None:
+                # stdout closed just before process teardown finished; wait briefly to capture the exit code
+                try:
+                    exit_code = process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    exit_code = None
+            if exit_code is not None:
+                raise ToolError(f"the engine exited with code {exit_code} before printing a tool port. "
+                                f"Last output:\n{self.tail(20)}")
+            reason = "closed stdout" if finished else f"printed no tool port within {timeout_seconds} s"
+            raise ToolError(f"the engine {reason}, and it is still starting. Last output:\n{self.tail(20)}")
         self.connect(self.port)
-        return {"pid": self.process.pid, "port": self.port}
+        return {"pid": process.pid, "port": self.port}
 
-    def _read_output(self, process):
-        for line in process.stdout:
-            self.log_lines.append(line.rstrip("\n"))
-            match = PORT_LINE.search(line)
-            if match and not self.port_found.is_set():
-                self.port = int(match.group(1))
-                self.port_found.set()
+    def _read_output(self, process, launch_done, found_port):
+        try:
+            for line in process.stdout:
+                self.log_lines.append(line.rstrip("\n"))
+                match = PORT_LINE.search(line)
+                if match and found_port[0] is None:
+                    found_port[0] = int(match.group(1))
+                    launch_done.set()
+        finally:
+            launch_done.set()
 
     def connect(self, port):
         self.disconnect()
@@ -218,12 +232,104 @@ class Engine:
                 "stays queued, and it runs when frames start again.")
 
 
+def compact_json(value):
+    """Serializes JSON without pretty-print padding to keep MCP tool replies lean."""
+    return json.dumps(value, separators=(",", ":"))
+
+
 def format_engine_error(error):
     message = error.get("message", "unknown error")
     data = error.get("data")
     if data is None:
         return f"{message} (code {error.get('code')})"
-    return f"{message}\n{json.dumps(data, indent=2)}"
+    return f"{message}\n{compact_json(data)}"
+
+
+def _summarize_object_schema(path, schema):
+    """Keeps leaf fields in full and collapses nested sub-structs to field-name lists so a root describe stays small."""
+    if not isinstance(schema, dict) or schema.get("type") != "object" or not isinstance(schema.get("properties"), dict):
+        return schema
+
+    collapsed = {}
+    nested_count = 0
+
+    for name, prop in schema["properties"].items():
+        if isinstance(prop, dict) and prop.get("type") == "object" and isinstance(prop.get("properties"), dict):
+            nested_count += 1
+            summary = {"type": "object", "fields": list(prop["properties"].keys())}
+            if prop.get("description"):
+                summary["doc"] = prop["description"]
+            collapsed[name] = summary
+        else:
+            collapsed[name] = prop
+
+    if nested_count == 0:
+        return schema
+
+    result = {key: value for key, value in schema.items() if key != "properties"}
+    result["properties"] = collapsed
+    result["hint"] = f"Call describe(path='{path}.<Field>') for nested schemas, or describe(path='{path}', full=True)."
+    return result
+
+
+def summarize_describe(payload, path, full):
+    """Trims tool.describe output unless full=True: empty path returns a compact index, commands omit reply schemas, and
+    nested objects collapse child structs one level down."""
+    if full or not isinstance(payload, dict):
+        return payload
+
+    if not path and "objects" in payload and "commands" in payload:
+        objects = []
+        for obj in payload.get("objects", []):
+            schema = obj.get("schema", {})
+            entry = {"path": obj["path"]}
+            if schema.get("description"):
+                entry["doc"] = schema["description"]
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                entry["fields"] = list(props.keys())
+            objects.append(entry)
+
+        commands = []
+        for cmd in payload.get("commands", []):
+            params_schema = cmd.get("params", {})
+            props = params_schema.get("properties", {})
+            required = set(params_schema.get("required", ()))
+            entry = {"name": cmd["name"]}
+            if cmd.get("doc"):
+                entry["doc"] = cmd["doc"]
+            if props:
+                entry["params"] = [f"{name}*" if name in required else name for name in props]
+            commands.append(entry)
+
+        return {
+            "objects": objects,
+            "commands": commands,
+            "hint": "Call describe(path='<name>') for field types/limits/units, or describe(full=True) for all schemas.",
+        }
+
+    if path and "name" in payload and "params" in payload and "reply" in payload:
+        compact = {"name": payload["name"]}
+        if payload.get("doc"):
+            compact["doc"] = payload["doc"]
+        compact["params"] = payload["params"]
+        return compact
+
+    if path and "schema" in payload:
+        return {**payload, "schema": _summarize_object_schema(path, payload["schema"])}
+
+    return payload
+
+
+def _strip_schema_titles(schema):
+    """Removes redundant Pydantic 'title' keys from MCP tool input schemas without altering validation rules."""
+    if isinstance(schema, dict):
+        schema.pop("title", None)
+        for value in schema.values():
+            _strip_schema_titles(value)
+    elif isinstance(schema, list):
+        for item in schema:
+            _strip_schema_titles(item)
 
 
 def inline_image(path):
@@ -428,18 +534,16 @@ class EngineThread:
         self.executor.shutdown()
 
 
-INSTRUCTIONS = ("Call engine_launch, then describe. Change values with set or call, wait_frames for the change to show, "
-                "then capture_screen to see it. For an A/B comparison, call hold_time (or step_time) before each "
-                "capture, so that both captures show the same simulation time, then capture_diff. For exact values "
-                "(normals, depth, HDR color, the exposure), use capture_target. For GPU cost, use gpu_timings.")
+INSTRUCTIONS = ("Call engine_launch, then describe (compact index; pass path for full schema). Edit via set/call, "
+                "wait_frames, then capture_screen. For A/B diffs, call hold_time/step_time before capture_screen and "
+                "capture_diff. Use capture_target for raw buffers/HDR/depth/exposure and gpu_timings for GPU scopes.")
 
-HideUi = Annotated[bool, Field(description="Hides the panel on the captured frame only.")]
-CaptureName = Annotated[str | None, Field(description="The file name without .png: letters, digits, '_' and '-'. "
-                                                      "Empty: a new name.")]
-IncludeImage = Annotated[bool, Field(description="Returns the PNG as an image.")]
-PixelCoordinate = Annotated[int, Field(ge=0, description="Pixels from the left or top edge of the final image.")]
-PixelCount = Annotated[int, Field(ge=1, description="A size in pixels.")]
-SettleFrames = Annotated[int, Field(ge=0, le=1000, description="Frames to render at the time before the reply.")]
+HideUi = Annotated[bool, Field(description="Hide UI on captured frame.")]
+CaptureName = Annotated[str | None, Field(description="Filename stem ([A-Za-z0-9_-]); omit to auto-name.")]
+IncludeImage = Annotated[bool, Field(description="Include inline PNG.")]
+PixelCoordinate = Annotated[int, Field(ge=0, description="Pixel coord from top-left.")]
+PixelCount = Annotated[int, Field(ge=1, description="Size in pixels.")]
+SettleFrames = Annotated[int, Field(ge=0, le=1000, description="Frames to render before replying.")]
 
 
 def frames_timeout(frames):
@@ -455,15 +559,15 @@ def build_server(owner):
         # the engine replies are JSON text for the agent to read, so no tool declares structured output
         return server.tool(description=description, structured_output=False)
 
-    def request(method, params, timeout_seconds):
-        return owner.run(engine.request, method, params, timeout_seconds)
+    async def request_json(method, params, timeout_seconds):
+        return compact_json(await owner.run(engine.request, method, params, timeout_seconds))
 
     def capture(command, capture_arguments, name, include_image):
         if name:
             capture_arguments["Name"] = name
 
         result = engine.request("tool.call", {"name": command, "arguments": capture_arguments}, CAPTURE_TIMEOUT_SECONDS)
-        content = [result]
+        content = [compact_json(result)]
 
         if include_image:
             content.append(inline_image(result["Path"]))
@@ -475,17 +579,17 @@ def build_server(owner):
         engine.request("tool.call", {"name": "frame.repeatable", "arguments": {"Enabled": True}},
                        DEFAULT_TIMEOUT_SECONDS)
         params = {"name": "frame.time", "arguments": {"Time": time, "SettleFrames": settle_frames}}
-        return engine.request("tool.call", params, frames_timeout(settle_frames))
+        return compact_json(engine.request("tool.call", params, frames_timeout(settle_frames)))
 
     def step(frames, seconds, settle_frames):
         engine.request("tool.call", {"name": "frame.repeatable", "arguments": {"Enabled": True}},
                        DEFAULT_TIMEOUT_SECONDS)
         params = {"name": "frame.step", "arguments": {"Frames": frames, "Seconds": seconds, "SettleFrames": settle_frames}}
-        return engine.request("tool.call", params, frames_timeout(frames + settle_frames))
+        return compact_json(engine.request("tool.call", params, frames_timeout(frames + settle_frames)))
 
     def diff(path_a, path_b, include_image):
         report, heat_map = compare_pngs(path_a, path_b)
-        content = [report]
+        content = [compact_json(report)]
 
         if include_image and heat_map is not None:
             content.append(inline_image(heat_map))
@@ -504,101 +608,94 @@ def build_server(owner):
             report["frame"] = engine.request("tool.call", {"name": "frame.info"}, DEFAULT_TIMEOUT_SECONDS)
 
         report["log"] = engine.tail(log_lines)
-        return report
+        return compact_json(report)
 
-    @tool("Starts the engine with --tool-port=0, and connects to it. Useful arguments: --window=WxH, --borderless, "
-          "--size=128|256|512, --dt=SECONDS for a fixed simulation step, --script=FILE.")
+    @tool("Launch engine with --tool-port=0 and connect. Common args: --window=WxH, --borderless, --dt=SECONDS, "
+          "--validation=off, --paper-white=NITS.")
     async def engine_launch(
-            executable: Annotated[str | None, Field(description="The engine executable. Empty: the sidecar's "
-                                                                "--executable.")] = None,
-            arguments: Annotated[list[str] | None, Field(description="More command-line arguments.")] = None,
-            timeout_seconds: Annotated[float, Field(gt=0, description="Seconds to wait for startup.")]
+            executable: Annotated[str | None, Field(description="Executable path; omit for --executable.")] = None,
+            arguments: Annotated[list[str] | None, Field(description="Extra CLI args.")] = None,
+            timeout_seconds: Annotated[float, Field(gt=0, description="Startup timeout (s).")]
             = LAUNCH_TIMEOUT_SECONDS):
-        return await owner.run(engine.launch, executable, arguments or [], timeout_seconds)
+        return compact_json(await owner.run(engine.launch, executable, arguments or [], timeout_seconds))
 
-    @tool("Connects to an engine that already runs with --tool-port=PORT.")
+    @tool("Connect to a running engine on 127.0.0.1:port.")
     async def engine_connect(port: Annotated[int, Field(ge=1, le=65535)]):
-        return await owner.run(engine.connect, port)
+        return compact_json(await owner.run(engine.connect, port))
 
-    @tool("Returns whether an engine is connected, its frame and screen size, and its last output lines.")
-    async def engine_status(log_lines: Annotated[int, Field(ge=0, description="Output lines to return.")] = 20):
+    @tool("Return connection state, frame info, screen size, and recent log lines.")
+    async def engine_status(log_lines: Annotated[int, Field(ge=0, description="Trailing log lines.")] = 20):
         return await owner.run(status, log_lines)
 
-    @tool("Asks the engine to quit, so that it writes its captures, and waits for the process to exit.")
+    @tool("Call app.quit so captures flush, and wait for exit.")
     async def engine_stop():
-        return await owner.run(engine.stop)
+        return compact_json(await owner.run(engine.stop))
 
-    @tool("Returns the JSON Schema of every object and command, or of one path. Start here: names, units, limits and "
-          "docs all come from this.")
-    async def describe(path: Annotated[str, Field(description="An object, field or command. Empty: everything.")] = ""):
+    @tool("Inspect objects and commands. Empty path returns a compact name/param index; pass a path for its schema "
+          "(ranges, units, docs). Set full=true for uncollapsed nested or reply schemas.")
+    async def describe(
+            path: Annotated[str, Field(description="Object, field, or command path; empty for index.")] = "",
+            full: Annotated[bool, Field(description="Return full uncollapsed JSON Schema.")] = False):
         params = {"path": path} if path else {}
-        return await request("tool.describe", params, DEFAULT_TIMEOUT_SECONDS)
+        reply = await owner.run(engine.request, "tool.describe", params, DEFAULT_TIMEOUT_SECONDS)
+        return compact_json(summarize_describe(reply, path, full))
 
-    @tool("Returns the value at a path, for example ocean.sea or ocean.sea.WindForce.")
+    @tool("Read value at path (e.g. ocean.sea or ocean.sea.WindForce).")
     async def get(path: str):
-        return await request("tool.get", {"path": path}, DEFAULT_TIMEOUT_SECONDS)
+        return await request_json("tool.get", {"path": path}, DEFAULT_TIMEOUT_SECONDS)
 
-    @tool("Writes one value at a path, and returns the value that the field now contains. A value outside the field's "
-          "limits is refused, with the limits in the error.")
+    @tool("Write scalar at path and return stored value; out-of-range values fail with limits.")
     async def set(path: str, value: int | float | bool | str):
-        return await request("tool.set", {"path": path, "value": value}, DEFAULT_TIMEOUT_SECONDS)
+        return await request_json("tool.set", {"path": path, "value": value}, DEFAULT_TIMEOUT_SECONDS)
 
-    @tool("Runs a command with its arguments, for example camera.lookat with {\"Eye\": [0, 30, 80], \"Target\": [0, 0, "
-          "0]}. describe lists the commands.")
+    @tool("Invoke engine command by name with optional arguments object (see describe).")
     async def call(
             name: str,
-            arguments: Annotated[dict[str, Any] | None, Field(description="The command's arguments.")] = None,
-            timeout_seconds: Annotated[float, Field(gt=0, description="Seconds to wait for the reply.")]
+            arguments: Annotated[dict[str, Any] | None, Field(description="Command args object.")] = None,
+            timeout_seconds: Annotated[float, Field(gt=0, description="Timeout (s).")]
             = DEFAULT_TIMEOUT_SECONDS):
         params = {"name": name}
 
         if arguments:
             params["arguments"] = arguments
 
-        return await request("tool.call", params, timeout_seconds)
+        return await request_json("tool.call", params, timeout_seconds)
 
-    @tool("Returns after this many frames. Use it after a change, so that the simulation shows the change.")
+    @tool("Wait N frames for changes to take effect.")
     async def wait_frames(frames: Annotated[int, Field(ge=0)]):
         params = {"name": "frame.wait", "arguments": {"Frames": frames}}
-        return await request("tool.call", params, frames_timeout(frames))
+        return await request_json("tool.call", params, frames_timeout(frames))
 
-    @tool("Pauses the sea at this exact simulation time, in repeatable mode, so that a capture is the same byte for "
-          "byte each time. Repeatable mode turns TAA off, so edges alias. Use it before each capture of an A/B "
-          "comparison. frame.repeatable with Enabled false restores TAA.")
+    @tool("Pause at exact simulation time in repeatable mode (TAA off, instant exposure) for byte-identical captures.")
     async def hold_time(
-            time: Annotated[float, Field(ge=0, le=100000, description="Seconds of simulation time.")],
+            time: Annotated[float, Field(ge=0, le=100000, description="Simulation time (s).")],
             settle_frames: SettleFrames = 2):
         return await owner.run(hold, time, settle_frames)
 
-    @tool("Advances the paused sea by exactly `seconds` on each of `frames` frames, in repeatable mode, then holds. "
-          "N steps from a time that hold_time set reach the same time as hold_time with time + N x seconds. Use it to "
-          "watch a wave fold step by step.")
+    @tool("Advance paused simulation by `seconds` for `frames` steps in repeatable mode, then hold.")
     async def step_time(
             frames: Annotated[int, Field(ge=1, le=100000)],
-            seconds: Annotated[float, Field(ge=0.0001, le=10, description="Simulation seconds per step.")],
+            seconds: Annotated[float, Field(ge=0.0001, le=10, description="Step size (s).")],
             settle_frames: SettleFrames = 2):
         return await owner.run(step, frames, seconds, settle_frames)
 
-    @tool("Compares two PNG captures pixel by pixel: whether they are identical, the largest and mean difference in "
-          "8-bit code values, how many pixels changed, and the box around them. Returns a heat map when they differ: "
-          "black where they agree, and white at the largest difference.")
+    @tool("Pixel-diff two same-size PNG captures; returns stats, changed box, and diff heat map if different.")
     async def capture_diff(
-            path_a: Annotated[str, Field(description="The Path from a capture reply.")],
-            path_b: Annotated[str, Field(description="The Path from a second capture reply, the same size.")],
-            include_image: Annotated[bool, Field(description="Returns the heat map as an image.")] = True):
+            path_a: Annotated[str, Field(description="First PNG path.")],
+            path_b: Annotated[str, Field(description="Second PNG path.")],
+            include_image: Annotated[bool, Field(description="Include inline heat-map PNG.")] = True):
         return await anyio.to_thread.run_sync(diff, path_a, path_b, include_image)
 
-    @tool("Captures the whole final image, downsampled by averaging in linear light, and returns it.")
+    @tool("Capture full screen PNG (linear-light box downsample).")
     async def capture_screen(
-            downsample: Annotated[int, Field(ge=1, le=16, description="The factor for each axis.")] = 4,
+            downsample: Annotated[int, Field(ge=1, le=16, description="Per-axis factor.")] = 4,
             hide_ui: HideUi = True,
             name: CaptureName = None,
             include_image: IncludeImage = True):
         capture_arguments = {"Downsample": downsample, "HideUi": hide_ui}
         return await owner.run(capture, "capture.screen", capture_arguments, name, include_image)
 
-    @tool("Captures one rectangle of the final image at full resolution, and returns it. engine_status returns the "
-          "screen size.")
+    @tool("Capture full-res rectangle of final image.")
     async def capture_region(
             x: PixelCoordinate,
             y: PixelCoordinate,
@@ -610,18 +707,14 @@ def build_server(owner):
         capture_arguments = {"X": x, "Y": y, "Width": width, "Height": height, "HideUi": hide_ui}
         return await owner.run(capture, "capture.region", capture_arguments, name, include_image)
 
-    @tool("Copies one intermediate image or buffer of the frame unchanged, at the end of a frame: the HDR scene, the "
-          "G-buffer, depth, the opaque depth, or the auto exposure. Returns its type, shape, and the min, max, mean and NaN count "
-          "of each channel, and writes a .bin with a JSON header. With pixel_x and pixel_y, returns that texel's "
-          "values. The picture shows each channel as clamp(value x scale + bias), with the scale and bias that the "
-          "engine declares for the target. A wrong target name fails, and the error lists the targets.")
+    @tool("Dump raw intermediate image/buffer (.bin + .json + stats, optional texel and preview PNG). Invalid target "
+          "lists valid names.")
     async def capture_target(
-            target: Annotated[str, Field(description="The target name, for example scene, normal_sigma, ocean_depth, "
-                                                     "exposure_ev.")],
+            target: Annotated[str, Field(description="Target name (e.g. scene, normal_sigma, ocean_depth, exposure_ev).")],
             name: CaptureName = None,
-            pixel_x: Annotated[int | None, Field(ge=0, description="A texel to read, with pixel_y.")] = None,
-            pixel_y: Annotated[int | None, Field(ge=0, description="A texel to read, with pixel_x.")] = None,
-            include_image: Annotated[bool, Field(description="Returns the picture as an image.")] = True):
+            pixel_x: Annotated[int | None, Field(ge=0, description="Texel X (with pixel_y).")] = None,
+            pixel_y: Annotated[int | None, Field(ge=0, description="Texel Y (with pixel_x).")] = None,
+            include_image: IncludeImage = True):
         if (pixel_x is None) != (pixel_y is None):
             raise ToolError("give both pixel_x and pixel_y, or neither")
 
@@ -630,34 +723,34 @@ def build_server(owner):
         if name:
             arguments["Name"] = name
 
-        reply = await request("tool.call", {"name": "capture.target", "arguments": arguments}, CAPTURE_TIMEOUT_SECONDS)
+        reply = await owner.run(engine.request, "tool.call", {"name": "capture.target", "arguments": arguments},
+                                CAPTURE_TIMEOUT_SECONDS)
         pixel = (pixel_x, pixel_y) if pixel_x is not None else None
         report, picture = await anyio.to_thread.run_sync(read_target, reply, pixel)
-        content = [report]
+        content = [compact_json(report)]
 
         if include_image and picture is not None:
             content.append(inline_image(picture))
 
         return content
 
-    @tool("Measures the GPU time of every timer scope over the next `frames` frames: the median, mean, min and max in "
-          "microseconds, in a table indented by nesting. Only frames from this call on count, so a change made before "
-          "it is in every measured frame. For an A/B comparison, change one thing between two calls. Compare times "
-          "only from a RelWithDebInfo build launched with --validation=off: the warnings say when that is not so. "
-          "Release builds have no timers, and the call fails there.")
+    @tool("Measure GPU scope timings (median/mean/min/max us) over next `frames` frames. Use RelWithDebInfo with "
+          "--validation=off for comparisons; fails in Release.")
     async def gpu_timings(
             frames: Annotated[int, Field(ge=1, le=600, description="Frames to measure.")] = 120,
-            include_samples: Annotated[bool, Field(description="Adds the engine's whole reply, with one sample per "
-                                                               "frame for each scope.")] = False):
+            include_samples: Annotated[bool, Field(description="Include raw per-frame samples.")] = False):
         params = {"name": "frame.timings", "arguments": {"Frames": frames}}
         # the reply waits for the GPU to finish the last frame, a few frames after it is recorded
-        reply = await request("tool.call", params, frames_timeout(frames + TIMING_SETTLE_FRAMES))
-        return summarize_timings(reply, include_samples)
+        reply = await owner.run(engine.request, "tool.call", params, frames_timeout(frames + TIMING_SETTLE_FRAMES))
+        return compact_json(summarize_timings(reply, include_samples))
 
-    @tool("Returns one pixel of the final image: linear BT.709 (1.0 is paper white), 8-bit sRGB, and the stored bytes.")
+    @tool("Read one final-image pixel: linear BT.709, 8-bit sRGB, and raw bytes.")
     async def capture_pixel(x: PixelCoordinate, y: PixelCoordinate, hide_ui: HideUi = True):
         params = {"name": "capture.pixel", "arguments": {"X": x, "Y": y, "HideUi": hide_ui}}
-        return await request("tool.call", params, DEFAULT_TIMEOUT_SECONDS)
+        return await request_json("tool.call", params, DEFAULT_TIMEOUT_SECONDS)
+
+    for registered in server._tool_manager._tools.values():
+        _strip_schema_titles(registered.parameters)
 
     return server
 

@@ -38,7 +38,7 @@ claude mcp add diamond-dogs -- C:/Python315/python.exe C:/SoftwareDev/DiamondDog
 | `engine_connect` | Connects to an engine that already runs. |
 | `engine_status` | Returns the connection, the frame, the screen size, and the last lines of the engine's output. |
 | `engine_stop` | Calls `app.quit`, so that the engine writes its captures, and waits for the exit. |
-| `describe` | The JSON Schema of everything, or of one path. The names, units, limits and docs come from here. |
+| `describe` | Compact index of all objects and commands when `path` is empty, or the schema for one path (nested structs and command replies collapse unless `full=true`). |
 | `get`, `set` | Read or write a value by path, for example `ocean.sea.WindForce`. |
 | `call` | Runs an engine command with arguments, for example `camera.lookat` or `debug.view`. |
 | `wait_frames` | Returns after N frames, so that a change shows. |
@@ -52,14 +52,15 @@ claude mcp add diamond-dogs -- C:/Python315/python.exe C:/SoftwareDev/DiamondDog
 | `gpu_timings` | The GPU time of every timer scope over the next N frames: median, mean, min and max in microseconds, in a table indented by nesting, with warnings when the times are not fit to compare. `include_samples` adds one sample per frame. |
 
 The engine's own commands, which `call` runs: `camera.get`, `camera.set`, `camera.lookat`, `frame.info`, `frame.wait`,
-`frame.pause`, `frame.time`, `frame.step`, `frame.repeatable`, `frame.timings`, `debug.view`, `app.quit`, and the
-four captures. The
-objects, which `get` and `set` reach: `ocean.sea` (the sea state) and `ocean.exposure` (`Auto`, `Ev`, `Speed`).
-`describe` lists them with their schemas.
+`frame.pause`, `frame.time`, `frame.step`, `frame.repeatable`, `frame.timings`, `graph.explain`, `debug.view`,
+`audio.play`, `app.quit`, and the four captures. The objects, which `get` and `set` reach: `ocean.settings`,
+`ocean.sea` (the sea state), `ocean.exposure` (`Auto`, `Ev`, `Speed`), and `audio.settings`. `describe` returns a
+compact index first; pass `path` (e.g. `ocean.exposure` or `camera.lookat`) for detailed ranges, units, and docs.
 
-Useful engine arguments for `engine_launch`: `--window=WxH`, `--borderless` (the display's full size), `--size=128|256|512`,
+Useful engine arguments for `engine_launch`: `--window=WxH`, `--borderless` (the display's full size),
 `--dt=SECONDS` (a fixed simulation step, so that runs repeat), `--validation=off` (for times to compare), and
-`--script=FILE`.
+`--paper-white=NITS`. If the engine exits before printing a tool port (for example on an unknown flag), `engine_launch`
+fails immediately with the exit code and last log lines instead of waiting for the startup timeout.
 
 ## Behavior to know
 

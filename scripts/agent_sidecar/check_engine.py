@@ -14,7 +14,6 @@ import json
 import pathlib
 import shutil
 import sys
-import tempfile
 
 import numpy
 from PIL import Image
@@ -274,7 +273,7 @@ def run_timing_checks(client, timers_expected):
 def run_repeatable_checks(client, window_arguments):
     """A held time must give the same bytes whatever came before it, and a different time must not. This launch keeps
     TAA and auto exposure on, as the demo starts, because repeatable mode exists to remove their history."""
-    client.json_tool("engine_launch", {"arguments": [*window_arguments, "--size=128"]})
+    client.json_tool("engine_launch", {"arguments": list(window_arguments)})
     client.json_tool("wait_frames", {"frames": 60})
     held = client.json_tool("hold_time", {"time": 10.0})
     check(held["SimulationTime"] == 10.0 and held["Paused"] and held["Repeatable"],
@@ -350,74 +349,87 @@ def run_repeatable_checks(client, window_arguments):
 
 
 def run_checks(client, window_arguments):
-    with tempfile.TemporaryDirectory() as folder:
-        script = pathlib.Path(folder) / "taa_off.txt"
-        # TAA jitters the projection by up to a pixel each frame, and auto exposure keeps adapting, so a paused sea
-        # differs between frames with either on. The second launch checks them in repeatable mode
-        script.write_text("taa off\nauto_exposure off\n")
-        client.json_tool("engine_launch", {"arguments": [*window_arguments, "--size=128", f"--script={script}"]})
-        client.json_tool("wait_frames", {"frames": 60})
-        paused = client.json_tool("call", {"name": "frame.pause", "arguments": {"Paused": True}})
-        width, height = paused["ScreenWidth"], paused["ScreenHeight"]
-        print(f"screen {width}x{height}", flush=True)
-        client.json_tool("wait_frames", {"frames": 5})
+    client.json_tool("engine_launch", {"arguments": list(window_arguments)})
 
-        _, full = capture(client, "capture_screen", {"downsample": 1, "name": "check_full_a"})
-        _, again = capture(client, "capture_screen", {"downsample": 1, "name": "check_full_b"})
-        check(full.shape == (height, width, 3), f"the full capture is {full.shape}")
-        check(numpy.array_equal(full, again), "a paused sea with TAA off gives two identical captures")
+    # describe() without a path returns a compact index instead of the full multi-dozen-KB schema dump
+    is_err, index_text, _ = client.tool("describe", {})
+    check(not is_err and len(index_text) < 6000,
+          f"describe() default index is compact ({len(index_text)} bytes)")
+    index = json.loads(index_text)
+    check(any(obj["path"] == "ocean.exposure" for obj in index.get("objects", [])) and
+          any(cmd["name"] == "frame.pause" for cmd in index.get("commands", [])),
+          "describe() index lists objects and commands")
+    exposure_schema = client.json_tool("describe", {"path": "ocean.exposure"})
+    check("Auto" in exposure_schema.get("schema", {}).get("properties", {}),
+          "describe(path='ocean.exposure') returns full field schema")
 
-        region_x, region_y, region_w, region_h = width // 3, height // 4, 640, 360
-        _, crop = capture(client, "capture_region", {"x": region_x, "y": region_y, "width": region_w,
-                                                     "height": region_h, "name": "check_region"})
-        check(numpy.array_equal(crop, full[region_y:region_y + region_h, region_x:region_x + region_w]),
-              "the region equals the same crop of the full capture")
+    # TAA jitters the projection by up to a pixel each frame, and auto exposure keeps adapting, so a paused sea
+    # differs between frames with either on. The second launch checks them in repeatable mode
+    client.json_tool("set", {"path": "ocean.settings.Temporal.UseTaa", "value": False})
+    client.json_tool("set", {"path": "ocean.exposure.Auto", "value": False})
+    client.json_tool("wait_frames", {"frames": 60})
+    paused = client.json_tool("call", {"name": "frame.pause", "arguments": {"Paused": True}})
+    width, height = paused["ScreenWidth"], paused["ScreenHeight"]
+    print(f"screen {width}x{height}", flush=True)
+    client.json_tool("wait_frames", {"frames": 5})
 
-        _, reduced = capture(client, "capture_screen", {"downsample": 4, "name": "check_small"})
-        check(reduced.shape == ((height + 3) // 4, (width + 3) // 4, 3), f"the downsampled capture is {reduced.shape}")
-        whole_h, whole_w = (height // 4) * 4, (width // 4) * 4
-        blocks = to_linear(full[:whole_h, :whole_w]).reshape(whole_h // 4, 4, whole_w // 4, 4, 3).mean(axis=(1, 3))
-        difference = numpy.abs(to_srgb8(blocks) - reduced[: whole_h // 4, : whole_w // 4])
-        print(f"downsample against a box average of the 8-bit capture: max {difference.max()}, "
-              f"mean {difference.mean():.3f}", flush=True)
-        check(difference.max() <= 2 and difference.mean() < 0.2, "the downsample is a linear box average")
+    _, full = capture(client, "capture_screen", {"downsample": 1, "name": "check_full_a"})
+    _, again = capture(client, "capture_screen", {"downsample": 1, "name": "check_full_b"})
+    check(full.shape == (height, width, 3), f"the full capture is {full.shape}")
+    check(numpy.array_equal(full, again), "a paused sea with TAA off gives two identical captures")
 
-        for x, y in ((width // 2, height // 2), (0, 0), (width - 1, height - 1)):
-            pixel = client.json_tool("capture_pixel", {"x": x, "y": y})
-            check(pixel["Srgb8"] == [int(value) for value in full[y, x]],
-                  f"pixel ({x},{y}) {pixel['Srgb8']} matches the PNG; linear {pixel['LinearRgb']} {pixel['Encoding']}")
+    region_x, region_y = width // 3, height // 4
+    region_w, region_h = min(640, width - region_x), min(360, height - region_y)
+    _, crop = capture(client, "capture_region", {"x": region_x, "y": region_y, "width": region_w,
+                                                 "height": region_h, "name": "check_region"})
+    check(numpy.array_equal(crop, full[region_y:region_y + region_h, region_x:region_x + region_w]),
+          "the region equals the same crop of the full capture")
 
-        _, with_ui = capture(client, "capture_screen", {"downsample": 1, "hide_ui": False, "name": "check_with_ui"})
-        check(not numpy.array_equal(with_ui, full), "hide_ui false shows the panel")
+    _, reduced = capture(client, "capture_screen", {"downsample": 4, "name": "check_small"})
+    check(reduced.shape == ((height + 3) // 4, (width + 3) // 4, 3), f"the downsampled capture is {reduced.shape}")
+    whole_h, whole_w = (height // 4) * 4, (width // 4) * 4
+    blocks = to_linear(full[:whole_h, :whole_w]).reshape(whole_h // 4, 4, whole_w // 4, 4, 3).mean(axis=(1, 3))
+    difference = numpy.abs(to_srgb8(blocks) - reduced[: whole_h // 4, : whole_w // 4])
+    print(f"downsample against a box average of the 8-bit capture: max {difference.max()}, "
+          f"mean {difference.mean():.3f}", flush=True)
+    check(difference.max() <= 2 and difference.mean() < 0.2, "the downsample is a linear box average")
 
-        views = client.json_tool("call", {"name": "debug.view"})
-        print(f"debug views: {views['Choices']}", flush=True)
-        surface_names = views["Choices"].split("Surface: ")[1].split(". Atmosphere")[0].split(", ")
-        shown = client.json_tool("call", {"name": "debug.view", "arguments": {"Surface": surface_names[1]}})
-        check(shown["Surface"] == surface_names[1], f"debug.view selects {surface_names[1]}")
-        client.json_tool("wait_frames", {"frames": 2})
-        _, debug_image = capture(client, "capture_screen", {"downsample": 1, "name": "check_debug_view"})
-        check(not numpy.array_equal(debug_image, full), "a surface debug view changes the image")
-        client.json_tool("call", {"name": "debug.view", "arguments": {"Surface": surface_names[0]}})
-        client.json_tool("wait_frames", {"frames": 2})
-        _, restored = capture(client, "capture_screen", {"downsample": 1, "name": "check_debug_off"})
-        check(numpy.array_equal(restored, full), "turning the debug view off restores the image byte for byte")
+    for x, y in ((width // 2, height // 2), (0, 0), (width - 1, height - 1)):
+        pixel = client.json_tool("capture_pixel", {"x": x, "y": y})
+        check(pixel["Srgb8"] == [int(value) for value in full[y, x]],
+              f"pixel ({x},{y}) {pixel['Srgb8']} matches the PNG; linear {pixel['LinearRgb']} {pixel['Encoding']}")
 
-        for tool, arguments, label in (
-            ("capture_screen", {"name": "../escape"}, "a name with a path is refused"),
-            ("capture_region", {"x": width - 10, "y": 0, "width": 20, "height": 20}, "an area past the edge is refused"),
-            ("capture_pixel", {"x": -1, "y": 0}, "a negative pixel is refused"),
-            ("capture_screen", {"downsample": 0}, "a downsample of 0 is refused"),
-            ("set", {"path": "ocean.sea.WindForce", "value": 13}, "a wind force above 12 is refused"),
-            ("call", {"name": "debug.view", "arguments": {"Surface": "NoSuchView"}}, "an unknown debug view is refused"),
-        ):
-            is_error, text, _ = client.tool(tool, arguments)
-            check(is_error, f"{label}: {text.splitlines()[0] if text else ''}")
+    _, with_ui = capture(client, "capture_screen", {"downsample": 1, "hide_ui": False, "name": "check_with_ui"})
+    check(not numpy.array_equal(with_ui, full), "hide_ui false shows the panel")
 
-        lines = validation_lines(client)
-        stopped = client.json_tool("engine_stop", {})
-        check(stopped["exit_code"] == 0, f"the engine exited with {stopped['exit_code']}")
-        check(not lines, f"{len(lines)} validation lines")
+    views = client.json_tool("call", {"name": "debug.view"})
+    print(f"debug views: {views['Choices']}", flush=True)
+    surface_names = views["Choices"].split("Surface: ")[1].split(". Atmosphere")[0].split(", ")
+    shown = client.json_tool("call", {"name": "debug.view", "arguments": {"Surface": surface_names[1]}})
+    check(shown["Surface"] == surface_names[1], f"debug.view selects {surface_names[1]}")
+    client.json_tool("wait_frames", {"frames": 2})
+    _, debug_image = capture(client, "capture_screen", {"downsample": 1, "name": "check_debug_view"})
+    check(not numpy.array_equal(debug_image, full), "a surface debug view changes the image")
+    client.json_tool("call", {"name": "debug.view", "arguments": {"Surface": surface_names[0]}})
+    client.json_tool("wait_frames", {"frames": 2})
+    _, restored = capture(client, "capture_screen", {"downsample": 1, "name": "check_debug_off"})
+    check(numpy.array_equal(restored, full), "turning the debug view off restores the image byte for byte")
+
+    for tool, arguments, label in (
+        ("capture_screen", {"name": "../escape"}, "a name with a path is refused"),
+        ("capture_region", {"x": width - 10, "y": 0, "width": 20, "height": 20}, "an area past the edge is refused"),
+        ("capture_pixel", {"x": -1, "y": 0}, "a negative pixel is refused"),
+        ("capture_screen", {"downsample": 0}, "a downsample of 0 is refused"),
+        ("set", {"path": "ocean.sea.WindForce", "value": 13}, "a wind force above 12 is refused"),
+        ("call", {"name": "debug.view", "arguments": {"Surface": "NoSuchView"}}, "an unknown debug view is refused"),
+    ):
+        is_error, text, _ = client.tool(tool, arguments)
+        check(is_error, f"{label}: {text.splitlines()[0] if text else ''}")
+
+    lines = validation_lines(client)
+    stopped = client.json_tool("engine_stop", {})
+    check(stopped["exit_code"] == 0, f"the engine exited with {stopped['exit_code']}")
+    check(not lines, f"{len(lines)} validation lines")
 
     run_repeatable_checks(client, window_arguments)
 
@@ -454,7 +466,7 @@ def capture_debug_views(client, output, label):
 
 def run_demo(client, output):
     output.mkdir(parents=True, exist_ok=True)
-    client.json_tool("engine_launch", {"arguments": ["--borderless", "--size=512", "--dt=0.0166667"]})
+    client.json_tool("engine_launch", {"arguments": ["--borderless", "--dt=0.0166667"]})
     base = client.json_tool("get", {"path": "ocean.sea"})
     client.json_tool("call", {"name": "camera.lookat", "arguments": {"Eye": [-60, 18, 90], "Target": [40, 0, -150]}})
     shots = {}
