@@ -4,19 +4,7 @@
 #include "RhiDefines.hpp"
 #include <cstdint>
 #include <string_view>
-
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wmicrosoft-enum-forward-reference"
-#endif
-
-#ifdef RHI_SYSTEM_USE_VULKAN
-    typedef enum VkResult VkResult;
-#endif
-
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif
+#include <type_traits>
 
 namespace rhi
 {
@@ -66,7 +54,10 @@ namespace rhi
         constexpr Result(Code code) noexcept : nativeResult{ static_cast<int32_t>(code) } {}
         explicit constexpr Result(int32_t rawResult) noexcept : nativeResult{ rawResult } {}
 #ifdef RHI_SYSTEM_USE_VULKAN
-        constexpr Result(VkResult vkResult) noexcept : nativeResult{ static_cast<int32_t>(vkResult) } {}
+        template <typename NativeEnum>
+            requires(std::is_enum_v<NativeEnum> && !std::is_same_v<NativeEnum, Code> &&
+                     std::is_convertible_v<NativeEnum, int32_t>)
+        constexpr Result(NativeEnum nativeEnum) noexcept : nativeResult{ static_cast<int32_t>(nativeEnum) } {}
 #endif
 
         bool IsSuccess() const noexcept;

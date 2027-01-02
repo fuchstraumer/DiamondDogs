@@ -12,8 +12,8 @@ set(GRAPH_DOCUMENT_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RuntimePart.cpp"
 )
 
-# foundation's ProcessIdentity has only a Win32 source today
-if(WIN32)
+# foundation provides ProcessIdentity on Windows and Linux
+if(NOT EMSCRIPTEN)
     list(APPEND GRAPH_DOCUMENT_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/include/RecoveryFolder.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/RecoveryFolder.cpp")

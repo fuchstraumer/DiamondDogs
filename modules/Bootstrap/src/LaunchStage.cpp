@@ -21,12 +21,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
-#endif
+namespace bootstrap::detail
+{
+    [[nodiscard]] std::filesystem::path ExecutableDirectory();
+}
 
 namespace
 {
@@ -45,7 +43,6 @@ namespace
     [[nodiscard]] bootstrap::BootResult ReadFlagValue(std::string_view argument,
                                                       std::string_view flag,
                                                       std::string_view& value);
-    [[nodiscard]] std::filesystem::path ExecutableDirectory();
     [[nodiscard]] bootstrap::BootResult ReadProfileNames(const json& document,
                                                          std::string_view profile_name,
                                                          std::vector<std::string>& profile_modules);
@@ -81,7 +78,7 @@ namespace bootstrap
         profileName = std::string_view{};
         config = ConfigDocument{};
         selected.clear();
-        executableDirectory = ExecutableDirectory();
+        executableDirectory = bootstrap::detail::ExecutableDirectory();
         lastStage = last_stage;
         bootTimingsRequested = false;
 
@@ -211,25 +208,6 @@ namespace
 
         value = flagValue;
         return bootstrap::SuccessIn(bootstrap::Stage::Launch);
-    }
-
-    std::filesystem::path ExecutableDirectory()
-    {
-#ifdef _WIN32
-        std::array<wchar_t, 32768> modulePath{};
-        const DWORD length = GetModuleFileNameW(nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
-
-        if (length == 0u)
-        {
-            return std::filesystem::path{};
-        }
-
-        const std::wstring_view path{ modulePath.data(), length };
-
-        return std::filesystem::path{ path }.parent_path();
-#else
-        return std::filesystem::path{};
-#endif
     }
 
     bootstrap::BootResult ReadProfileNames(const json& document,

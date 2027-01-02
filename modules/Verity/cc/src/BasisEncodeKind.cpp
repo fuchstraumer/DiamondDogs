@@ -185,7 +185,6 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
     }
 
-#ifdef _WIN32
     cc::ToolRun run;
     run.Arguments = { "in.ddtx", "out.ktx2" };
 
@@ -238,9 +237,5 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
 
     context.SetOutput(0, std::move(result.Outputs[0]));
     co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
-#else
-    (void)context;
-    co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-#endif
 }
 } // namespace vy::cook
