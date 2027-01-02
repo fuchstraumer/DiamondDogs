@@ -26,6 +26,18 @@ class AuditDiffTests(unittest.TestCase):
                 True,
             ),
             (
+                "modules/Verity/cc/src/BadHost.cpp",
+                "#include \"stb_image.h\"\n",
+                "DD-HOST-UNTRUSTED-DECODE",
+                False,
+            ),
+            (
+                "modules/Verity/cc/include/verity/cook/BadKind.hpp",
+                "struct BadParams { bool SimulateCrash{ false }; };\n",
+                "DD-SCHEMA-TEST-SWITCH",
+                False,
+            ),
+            (
                 "modules/World/src/Bad.cpp",
                 "auto x = result.value();\n",
                 "DD-NO-EXCEPTIONS",
@@ -79,6 +91,8 @@ class AuditDiffTests(unittest.TestCase):
             ("applications/Svarog/src/Flag.cpp", "float len = std::sqrt(dx * dx + dy * dy + dz * dz);\n", "DD-SCALAR-MATH"),
             ("applications/Svarog/src/Flag.cpp", "ImGui::GetIO().MousePos;\n", "DD-IMGUI-BYPASS"),
             ("modules/Verity/assets/src/Flag.cpp", "spec.SchemaHash = 0x123456789abcdef0ULL;\n", "DD-LITERAL-SCHEMA-HASH"),
+            ("modules/Verity/cc/src/AssetCookRules.cpp", "int x = data.value(\"MaxResolution\", 4096);\n", "DD-SCHEMA-MANUAL-JSON"),
+            ("modules/Verity/cc/src/CanonicalMesh.cpp", "if ((part.VertexOffset + part.VertexCount) > vertexCount) {}\n", "DD-BINARY-BOUNDS-OVERFLOW"),
         ]
 
         for path, code, expected_rule in cases:
@@ -86,6 +100,108 @@ class AuditDiffTests(unittest.TestCase):
                 findings = audit_diff.audit_file_text(path, code, changed_lines=None, check_guard=False)
                 rule_ids = {f.rule_id for f in findings if f.severity == "FLAG"}
                 self.assertIn(expected_rule, rule_ids, f"Expected {expected_rule} in {findings}")
+
+    def test_cc_kind_contract_and_enum_ladder_flags(self) -> None:
+        bad_kind_hdr = (
+            "#pragma once\n"
+            "#ifndef DD_BAD_KIND_HPP\n"
+            "#define DD_BAD_KIND_HPP\n"
+            "struct MeshBadKind\n"
+            "{\n"
+            "    static constexpr std::array Slots { cc::Slot{} };\n"
+            "    static constexpr std::array Outputs { cc::Output{} };\n"
+            "    static Task Run();\n"
+            "};\n"
+            "#endif // !DD_BAD_KIND_HPP\n"
+        )
+        hdr_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/include/verity/cook/MeshBadKind.hpp",
+            bad_kind_hdr,
+            changed_lines=None,
+            check_guard=True,
+        )
+        hdr_rules = {f.rule_id for f in hdr_findings}
+        self.assertIn("DD-CC-DISK-CACHE", hdr_rules)
+        self.assertIn("DD-CC-PARAMS-SCHEMA", hdr_rules)
+        self.assertIn("DD-CC-RAM-BYTES", hdr_rules)
+
+        sync_run_cpp = (
+            "Task MeshBadKind::Run(const Params&, cc::Inputs, cc::Context&)\n"
+            "{\n"
+            + ("    int step = 0;\n" * 40)
+            + "    co_return cc::KindResult{};\n"
+            "}\n"
+        )
+        run_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/src/MeshBadKind.cpp",
+            sync_run_cpp,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertIn("DD-CC-WORKER-OFFLOAD", {f.rule_id for f in run_findings})
+
+        enum_ladder_cpp = (
+            "MyEnum ParseMyEnum(std::string_view text)\n"
+            "{\n"
+            "    if (text == \"A\") { return MyEnum::A; }\n"
+            "    if (text == \"B\") { return MyEnum::B; }\n"
+            "    if (text == \"C\") { return MyEnum::C; }\n"
+            "    if (text == \"D\") { return MyEnum::D; }\n"
+            "    return MyEnum::Invalid;\n"
+            "}\n"
+        )
+        enum_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/src/BadEnums.cpp",
+            enum_ladder_cpp,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertIn("DD-HAND-ENUM-LADDER", {f.rule_id for f in enum_findings})
+
+    def test_ir_clone_clustering_detects_renamed_clones_and_skips_stl(self) -> None:
+        sample_body = (
+            "  %1 = load i32, ptr %a\n"
+            "  %2 = lshr i32 %1, 8\n"
+            "  %3 = trunc i32 %2 to i8\n"
+            "  store i8 %3, ptr %b\n"
+            "  %4 = lshr i32 %1, 16\n"
+            "  %5 = trunc i32 %4 to i8\n"
+            "  store i8 %5, ptr %c\n"
+            "  %6 = lshr i32 %1, 24\n"
+            "  %7 = trunc i32 %6 to i8\n"
+            "  store i8 %7, ptr %d\n"
+            "  %8 = add i32 %1, 4\n"
+            "  ret i32 %8\n"
+        )
+        ll_a = (
+            'define internal fastcc i32 @"?AppendU32@?A0x11111111@@YAHPEAEI@Z"(ptr %a) {\n'
+            + sample_body
+            + "}\n"
+            'define linkonce_odr void @"?IgnoredTemplate@std@@YAXXZ"() {\n'
+            + sample_body
+            + "}\n"
+        )
+        ll_b = (
+            'define internal fastcc i32 @"?WriteWord@?A0x22222222@@YAHPEAEI@Z"(ptr %x) {\n'
+            + sample_body
+            + "}\n"
+        )
+        fps = {
+            "modules/Verity/cc/src/FileA.cpp": [
+                {"name": n, "instrs": c, "shingles": sorted(s)}
+                for n, c, s in audit_diff.extract_ir_function_shingles(ll_a)
+            ],
+            "modules/Verity/cc/src/FileB.cpp": [
+                {"name": n, "instrs": c, "shingles": sorted(s)}
+                for n, c, s in audit_diff.extract_ir_function_shingles(ll_b)
+            ],
+        }
+        self.assertEqual(len(fps["modules/Verity/cc/src/FileA.cpp"]), 1)
+        clones = audit_diff.find_ir_clones(fps)
+        self.assertEqual(len(clones), 1)
+        self.assertEqual(clones[0].rule_id, "DD-IR-CLONE")
+        self.assertIn("AppendU32", clones[0].message)
+        self.assertIn("WriteWord", clones[0].message)
 
     def test_clean_code_and_comments_do_not_false_positive(self) -> None:
         clean_header = (
@@ -105,6 +221,16 @@ class AuditDiffTests(unittest.TestCase):
             check_guard=True,
         )
         self.assertEqual(findings, [])
+
+        # Child-process tools under /tools/ are allowed to include stb_image.h and ufbx.h.
+        tool_cpp = "#include \"ufbx.h\"\nbool SimulateCrash = false;\n"
+        tool_findings = audit_diff.audit_file_text(
+            "modules/Verity/cc/tools/VerityMeshImporter.cpp",
+            tool_cpp,
+            changed_lines=None,
+            check_guard=False,
+        )
+        self.assertEqual(tool_findings, [])
 
     def test_diff_hunk_filtering_ignores_untouched_legacy_lines(self) -> None:
         text = "int m_legacy = 0;\nint clean = 1;\n"
