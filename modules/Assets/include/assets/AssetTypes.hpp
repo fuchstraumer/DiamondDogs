@@ -125,21 +125,11 @@ enum class MaterialAlphaMode : uint8_t
     Mask = 2,
 };
 
-/** @brief Describes how AO, roughness, metalness, and displacement maps are supplied on an asset::Material. */
-enum class MaterialSurfacePacking : uint8_t
-{
-    Invalid = 0,
-    Separate = 1,
-    MegascansOrd = 2,
-    GltfOrm = 3,
-};
-
 /** @brief Authored PBR material asset. Supports Verity prototypes to form material instance chains. */
 struct Material
 {
     MaterialShadingModel ShadingModel{ MaterialShadingModel::Standard };
     MaterialAlphaMode AlphaMode{ MaterialAlphaMode::Opaque };
-    MaterialSurfacePacking SurfacePacking{ MaterialSurfacePacking::Separate };
     float AlphaCutoff{ 0.5f };
     bool DoubleSided{ false };
 
@@ -347,21 +337,6 @@ struct foundation::reflect::Describe<asset::MaterialAlphaMode>
 };
 
 template<>
-struct foundation::reflect::Describe<asset::MaterialSurfacePacking>
-{
-    using T = asset::MaterialSurfacePacking;
-
-    static constexpr std::string_view Name{ "asset.MaterialSurfacePacking" };
-    static constexpr std::array Cases
-    {
-        EnumCase<T>{ "Invalid", T::Invalid, "Unset surface map packing." },
-        EnumCase<T>{ "Separate", T::Separate, "Separate RoughnessMap, MetalnessMap, and AoMap refs." },
-        EnumCase<T>{ "MegascansOrd", T::MegascansOrd, "SurfaceMap packs AO, Roughness, Displacement, Cavity." },
-        EnumCase<T>{ "GltfOrm", T::GltfOrm, "SurfaceMap packs AO, Roughness, Metalness." },
-    };
-};
-
-template<>
 struct foundation::reflect::Describe<asset::Material>
 {
     using T = asset::Material;
@@ -372,7 +347,6 @@ struct foundation::reflect::Describe<asset::Material>
     {
         Field<T, asset::MaterialShadingModel>{ "ShadingModel", &T::ShadingModel },
         Field<T, asset::MaterialAlphaMode>{ "AlphaMode", &T::AlphaMode },
-        Field<T, asset::MaterialSurfacePacking>{ "SurfacePacking", &T::SurfacePacking },
         Field<T, float>{ "AlphaCutoff", &T::AlphaCutoff, { .Range = FieldRange{ 0.0, 1.0 } } },
         Field<T, bool>{ "DoubleSided", &T::DoubleSided },
         Field<T, math::Float3>

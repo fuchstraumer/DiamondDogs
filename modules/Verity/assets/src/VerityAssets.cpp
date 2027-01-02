@@ -198,12 +198,6 @@ namespace
                      "Material AlphaMode must not be Invalid.");
         }
 
-        if (material.SurfacePacking == asset::MaterialSurfacePacking::Invalid)
-        {
-            AddError(diagnostics, VerityCode::FieldOutOfRange, "SurfacePacking",
-                     "Material SurfacePacking must not be Invalid.");
-        }
-
         if (!IsUnitRangeFloat3(material.BaseColorFactor))
         {
             AddError(diagnostics, VerityCode::FieldOutOfRange, "BaseColorFactor",
@@ -371,6 +365,21 @@ namespace
     }
 
     // Version 2 replaced the ChannelLayout enum with named R/G/B/A Channels.
+    bool MigrateMaterialSurfacePacking(std::string& json_data, std::string& error_message)
+    {
+        Json data = Json::parse(json_data, nullptr, false);
+
+        if (!data.is_object())
+        {
+            error_message = "asset.Material data is not a JSON object";
+            return false;
+        }
+
+        data.erase("SurfacePacking");
+        json_data = data.dump();
+        return true;
+    }
+
     bool MigrateTexture2DChannelLayout(std::string& json_data, std::string& error_message)
     {
         Json data = Json::parse(json_data, nullptr, false);
@@ -719,7 +728,12 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     TypeRegistrationSpec materialSpec;
     materialSpec.Name = std::string{ k_AssetMaterialTypeName };
     materialSpec.ShortType = std::string{ k_AssetMaterialShortType };
-    materialSpec.SchemaVersion = 1;
+    materialSpec.SchemaVersion = 2;
+    materialSpec.Migrations.push_back(JsonMigrationStep{
+        .FromVersion = 1,
+        .ToVersion = 2,
+        .Migrate = &MigrateMaterialSurfacePacking,
+    });
     materialSpec.Storage = StorageKind::Leaf;
     materialSpec.AllowPrototype = true;
     materialSpec.Validator = &ValidateAssetMaterialHook;

@@ -32,7 +32,18 @@ namespace vy::cook
 struct CookedMesh;
 
 inline constexpr std::string_view k_CookedMaterialPayload{ "Material/Cooked" };
-inline constexpr uint32_t k_CookedMaterialVersion = 1u;
+inline constexpr uint32_t k_CookedMaterialVersion = 2u;
+
+/** @brief Selects the channel layout stored in a cooked material Surface texture. */
+enum class MaterialSurfaceLayout : uint8_t
+{
+    Invalid = 0,
+    SurfaceOrd = 1,
+    SurfaceOrm = 2,
+};
+
+/** @brief Returns a stable text name for a MaterialSurfaceLayout value. */
+[[nodiscard]] std::string_view ToString(MaterialSurfaceLayout layout) noexcept;
 
 /** @brief Bitmask indicating which texture map slots are bound on a CookedMaterialData payload. */
 enum class CookedMaterialTextureBit : uint32_t
@@ -80,7 +91,7 @@ struct CookedMaterialData
 {
     asset::MaterialShadingModel ShadingModel{ asset::MaterialShadingModel::Standard };
     asset::MaterialAlphaMode AlphaMode{ asset::MaterialAlphaMode::Opaque };
-    asset::MaterialSurfacePacking SurfacePacking{ asset::MaterialSurfacePacking::Separate };
+    MaterialSurfaceLayout SurfaceLayout{ MaterialSurfaceLayout::SurfaceOrd };
     bool DoubleSided{ false };
     float AlphaCutoff{ 0.5f };
     math::Float3 BaseColorFactor{ 1.0f, 1.0f, 1.0f };
@@ -106,15 +117,30 @@ struct CookedMaterialData
 [[nodiscard]] std::expected<CookedMaterialData, CookedMaterialError> ReadCookedMaterial(
     std::span<const std::byte> bytes);
 
-/** @brief Parameters for vy.MaterialPack carrying the ref-derived bound texture slot mask. */
+/** @brief Parameters for vy.MaterialPack carrying the ref-derived bound texture slot mask and surface layout. */
 struct MaterialPackParams
 {
     uint32_t BoundTexturesMask{ 0u };
+    MaterialSurfaceLayout SurfaceLayout{ MaterialSurfaceLayout::SurfaceOrd };
 };
 } // namespace vy::cook
 
 namespace foundation::reflect
 {
+template<>
+struct Describe<vy::cook::MaterialSurfaceLayout>
+{
+    using T = vy::cook::MaterialSurfaceLayout;
+
+    static constexpr std::string_view Name = "vy.cook.MaterialSurfaceLayout";
+    static constexpr std::array Cases
+    {
+        EnumCase<T>{ "Invalid", T::Invalid },
+        EnumCase<T>{ "SurfaceOrd", T::SurfaceOrd },
+        EnumCase<T>{ "SurfaceOrm", T::SurfaceOrm },
+    };
+};
+
 template<>
 struct Describe<vy::cook::MaterialPackParams>
 {
@@ -124,6 +150,7 @@ struct Describe<vy::cook::MaterialPackParams>
     static constexpr std::tuple Fields
     {
         Field<T, uint32_t>{ "BoundTexturesMask", &T::BoundTexturesMask },
+        Field<T, vy::cook::MaterialSurfaceLayout>{ "SurfaceLayout", &T::SurfaceLayout },
     };
 };
 } // namespace foundation::reflect
@@ -134,7 +161,7 @@ namespace vy::cook
 struct MaterialPackKind
 {
     static constexpr std::string_view Name{ "vy.MaterialPack" };
-    static constexpr uint32_t Version{ 2 };
+    static constexpr uint32_t Version{ 3 };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<MaterialPackParams>() };
     using Params = MaterialPackParams;

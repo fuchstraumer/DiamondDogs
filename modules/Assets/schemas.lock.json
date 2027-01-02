@@ -3,8 +3,8 @@
   "schemas": [
     {
       "name": "asset.Material",
-      "schema_hash": "0x36d5fa82b5a00867",
-      "schema_version": 1
+      "schema_hash": "0x4ade81521ece05f3",
+      "schema_version": 2
     },
     {
       "name": "asset.MaterialAlphaMode",
@@ -14,11 +14,6 @@
     {
       "name": "asset.MaterialShadingModel",
       "schema_hash": "0xa8470d8337d2fc9a",
-      "schema_version": 1
-    },
-    {
-      "name": "asset.MaterialSurfacePacking",
-      "schema_hash": "0x790274043bc9cc33",
       "schema_version": 1
     },
     {

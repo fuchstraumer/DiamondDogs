@@ -4,8 +4,8 @@
     {
       "allow_prototype": true,
       "name": "asset.Material",
-      "schema_hash": "0x36d5fa82b5a00867",
-      "schema_version": 1,
+      "schema_hash": "0x4ade81521ece05f3",
+      "schema_version": 2,
       "storage": "leaf"
     },
     {

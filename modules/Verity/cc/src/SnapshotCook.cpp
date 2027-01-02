@@ -469,6 +469,8 @@ LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
             {
                 lowered.Output = std::move(ruleResult.Output);
             }
+
+            lowered.DerivedOutputs = std::move(ruleResult.DerivedOutputs);
         }
     }
 

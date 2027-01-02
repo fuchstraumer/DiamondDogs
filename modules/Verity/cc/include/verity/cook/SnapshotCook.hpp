@@ -70,6 +70,14 @@ struct LoweredBlobBinding
     uint32_t SourceNodeIndex{ 0 };
 };
 
+/** @brief Identifies a rule-emitted node output associated with a lowered asset. */
+struct DerivedNodeBinding
+{
+    std::string Name;
+    AssetId SourceAsset{};
+    CookNodeOutput Output;
+};
+
 /** @brief Summary of an asset after lowering into a cc::AuthoredGraph. */
 struct LoweredAsset
 {
@@ -79,6 +87,7 @@ struct LoweredAsset
     CookNodeOutput Output;
     std::vector<LoweredRefBinding> Refs;
     std::vector<LoweredBlobBinding> Blobs;
+    std::vector<DerivedNodeBinding> DerivedOutputs;
 };
 
 /** @brief Result returned by SnapshotCookBuilder::LowerAsset and CookRuleFn callbacks. */
@@ -86,6 +95,7 @@ struct LowerAssetResult
 {
     VerityCode Code{ VerityCode::Invalid };
     CookNodeOutput Output;
+    std::vector<DerivedNodeBinding> DerivedOutputs;
     std::vector<VerityDiagnostic> Diagnostics;
 
     /** @brief Returns true when lowering completed with VerityCode::Success. */

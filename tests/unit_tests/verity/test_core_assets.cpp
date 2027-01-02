@@ -122,7 +122,6 @@ TEST_F(CoreAssetsTest, RoundTripsTextureMaterialAndStaticMeshWithTypedRefs)
     asset::Material material{};
     material.ShadingModel = asset::MaterialShadingModel::Standard;
     material.AlphaMode = asset::MaterialAlphaMode::Opaque;
-    material.SurfacePacking = asset::MaterialSurfacePacking::MegascansOrd;
     material.RoughnessFactor = 0.85f;
     material.NormalStrength = 1.15f;
     material.BaseColorMap = vy::Ref<asset::Texture2D>{ .Id = baseColorHeader.Id, .PathHint = "textures/basecolor", .Object = {} };
@@ -170,7 +169,6 @@ TEST_F(CoreAssetsTest, MaterialPrototypeChainSupportsMaterialInstancesAndPreview
 
     asset::Material master{};
     master.ShadingModel = asset::MaterialShadingModel::Standard;
-    master.SurfacePacking = asset::MaterialSurfacePacking::MegascansOrd;
     master.RoughnessFactor = 0.9f;
     master.NormalStrength = 1.25f;
     master.BaseColorFactor = { 0.8f, 0.78f, 0.75f };
@@ -215,7 +213,6 @@ TEST_F(CoreAssetsTest, MaterialPrototypeChainSupportsMaterialInstancesAndPreview
                                         blobs,
                                         diagnostics),
               vy::VerityCode::Success);
-    EXPECT_EQ(resolved.SurfacePacking, asset::MaterialSurfacePacking::MegascansOrd);
     EXPECT_FLOAT_EQ(resolved.NormalStrength, 1.25f);
     EXPECT_FLOAT_EQ(resolved.RoughnessFactor, 0.35f);
     EXPECT_EQ(resolved.BaseColorMap.Id, texHeader.Id);
@@ -239,6 +236,23 @@ TEST_F(CoreAssetsTest, MaterialPrototypeChainSupportsMaterialInstancesAndPreview
               vy::VerityCode::Success);
     EXPECT_FLOAT_EQ(scrubbedResolved.NormalStrength, 2.0f);
     EXPECT_FLOAT_EQ(scrubbedResolved.RoughnessFactor, 0.35f);
+}
+
+TEST_F(CoreAssetsTest, MaterialV1MigratesToV2RemovingSurfacePacking)
+{
+    const vy::AssetId id = vy::GenerateAssetId();
+    const std::string v1Json =
+        std::string{ R"({"vy":1,"type":"asset.Material","schema":1,"id":")" } +
+        id.ToUuidString() +
+        R"(","name":"LegacyMat","tags":[],"prototype":null,"data":{"AlphaCutoff":0.5,"AlphaMode":"Opaque","AoMap":null,"AoStrength":1,"BaseColorFactor":{"x":1,"y":1,"z":1},"BaseColorMap":null,"CavityStrength":1,"DoubleSided":false,"EmissiveColor":{"x":0,"y":0,"z":0},"EmissiveIntensity":0,"EmissiveMap":null,"FxMap":null,"HeightMap":null,"MetalnessFactor":0,"MetalnessMap":null,"NormalMap":null,"NormalStrength":1,"Opacity":1,"RoughnessFactor":0.75,"RoughnessMap":null,"ShadingModel":"Standard","SurfaceMap":null,"SurfacePacking":"MegascansOrd","UvOffset":{"x":0,"y":0},"UvScale":{"x":1,"y":1}}})";
+
+    const vy::TypedAssetReadResult<asset::Material> read =
+        vy::ReadTypedAsset<asset::Material>(v1Json, registry);
+    ASSERT_TRUE(read.Succeeded())
+        << (read.Read.Diagnostics.empty() ? std::string{} : read.Read.Diagnostics[0].Message);
+    EXPECT_TRUE(read.Read.Document.WasMigrated);
+    EXPECT_EQ(read.Read.Document.Header.SchemaVersion, 2);
+    EXPECT_FLOAT_EQ(read.Value.RoughnessFactor, 0.75f);
 }
 
 TEST_F(CoreAssetsTest, RenameAndPathHintChangeKeepCookCanonicalBytesIdentical)

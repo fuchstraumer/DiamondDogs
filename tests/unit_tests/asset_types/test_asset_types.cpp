@@ -35,7 +35,6 @@ static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::TextureAddre
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::NormalYConvention>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialShadingModel>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialAlphaMode>());
-static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MaterialSurfacePacking>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSourceFormat>());
 static_assert(foundation::reflect::EnumCasesCoverEnumerators<asset::MeshSubObjectLayout>());
 template<typename EnumT>
@@ -59,7 +58,6 @@ TEST(AssetTypesTests, ReflectedEnumCasesCoverValuesAndInvalid)
     EXPECT_EQ(ReflectedEnumName(asset::NormalYConvention::DirectXNegativeY), "DirectXNegativeY");
     EXPECT_EQ(ReflectedEnumName(asset::MaterialShadingModel::Foliage), "Foliage");
     EXPECT_EQ(ReflectedEnumName(asset::MaterialAlphaMode::Mask), "Mask");
-    EXPECT_EQ(ReflectedEnumName(asset::MaterialSurfacePacking::MegascansOrd), "MegascansOrd");
     EXPECT_EQ(ReflectedEnumName(asset::MeshSourceFormat::MegapackMeshV3), "MegapackMeshV3");
     EXPECT_EQ(ReflectedEnumName(asset::MeshSubObjectLayout::Variants), "Variants");
 }
@@ -107,12 +105,11 @@ TEST(SchemaLock, DumpSchemas)
         int32_t Version{ 1 };
     };
 
-    const std::array<SchemaEntry, 14> entries
+    const std::array<SchemaEntry, 13> entries
     {
-        SchemaEntry{ "asset.Material", foundation::reflect::SchemaHash<asset::Material>(), 1 },
+        SchemaEntry{ "asset.Material", foundation::reflect::SchemaHash<asset::Material>(), 2 },
         SchemaEntry{ "asset.MaterialAlphaMode", foundation::reflect::SchemaHash<asset::MaterialAlphaMode>(), 1 },
         SchemaEntry{ "asset.MaterialShadingModel", foundation::reflect::SchemaHash<asset::MaterialShadingModel>(), 1 },
-        SchemaEntry{ "asset.MaterialSurfacePacking", foundation::reflect::SchemaHash<asset::MaterialSurfacePacking>(), 1 },
         SchemaEntry{ "asset.MeshSourceFormat", foundation::reflect::SchemaHash<asset::MeshSourceFormat>(), 1 },
         SchemaEntry{ "asset.MeshSubObjectLayout", foundation::reflect::SchemaHash<asset::MeshSubObjectLayout>(), 1 },
         SchemaEntry{ "asset.NormalYConvention", foundation::reflect::SchemaHash<asset::NormalYConvention>(), 1 },

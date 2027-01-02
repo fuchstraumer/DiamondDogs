@@ -1950,12 +1950,6 @@ bool MutateMaterialField(std::string_view name,
         return true;
     }
 
-    if (name == "SurfacePacking")
-    {
-        mutated.SurfacePacking = asset::MaterialSurfacePacking::MegascansOrd;
-        return true;
-    }
-
     if (name == "AlphaCutoff")
     {
         mutated.AlphaCutoff = 0.25f;
