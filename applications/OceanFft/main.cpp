@@ -4,7 +4,10 @@
 #include "ArcballController.hpp"
 #include "ArcballInputAdapter.hpp"
 #include "AudioPanel.hpp"
+#include "AudioSystem.hpp"
+#include "ImageDataFormats.hpp"
 #include "InputFrame.hpp"
+#include "OutputLog.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -63,13 +66,14 @@
 #include "UiTickPolicy.hpp"
 #include "WindowedBoot.hpp"
 #include "math/MathStorage.hpp"
+#include "math/ShaderHostTypes.hpp"
 #include "timing/FramePacer.hpp"
 #include "utility/Delegate.hpp"
 #include "cli/CommandLine.hpp"
 #include <imgui.h>
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
-#include <charconv>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -84,7 +88,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -411,6 +414,12 @@ namespace
             hideUi = hidden;
         }
 
+        // True once the UI image for this frame matches hideUi; an in-flight imgui_loom draw can defer the update by a frame
+        [[nodiscard]] bool ReadyForCapture() const noexcept
+        {
+            return backend == UiBackend::Official || (hiddenDrawn == hideUi && !retry);
+        }
+
         [[nodiscard]] ocean_loom::PanelChanges ConsumeChanges() noexcept
         {
             const ocean_loom::PanelChanges consumed = changes;
@@ -479,10 +488,14 @@ namespace
             {
                 const bool changed = runImGui();
                 animating = changed || imgui->IsInteracting();
-                hiddenDrawn = hideUi;
                 // a set that grew drops this draw: the next frame ticks again
                 retry = !renderer->Update(graph, imgui->EndFrame());
                 dropped += retry ? 1 : 0;
+
+                if (!retry)
+                {
+                    hiddenDrawn = hideUi;
+                }
             }
 
             policy.MarkFrame(reason, now);
@@ -1145,7 +1158,8 @@ namespace
             graph.Enable(ocean::OceanTemporalGraph::ExposureReducePassKey(), exposure.Auto);
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
             graph.Enable(ocean_loom::ManualExposurePassKey(), true);
-            graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(), tools.HasQueuedCapture());
+            graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(),
+                         tools.HasQueuedCapture() && ui.ReadyForCapture());
 
             const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ clampedDelta });
             ui.EndTick(graph);
