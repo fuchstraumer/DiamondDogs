@@ -534,36 +534,6 @@ void PopulateReadSetFromSnapshot(const Snapshot& snapshot,
     return arr.dump();
 }
 
-[[nodiscard]] std::vector<std::string> ParseTagsCsv(std::string_view text)
-{
-    std::vector<std::string> tags;
-    size_t pos = 0u;
-
-    while (pos < text.size())
-    {
-        while (pos < text.size() &&
-               (text[pos] == ',' || text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n'))
-        {
-            ++pos;
-        }
-
-        const size_t start = pos;
-
-        while (pos < text.size() &&
-               text[pos] != ',' && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n')
-        {
-            ++pos;
-        }
-
-        if (pos > start)
-        {
-            tags.emplace_back(text.substr(start, pos - start));
-        }
-    }
-
-    return tags;
-}
-
 [[nodiscard]] bool IsWatchSetChanged(const Snapshot& snapshot,
                                      std::span<const ReadSetEntry> watch_set) noexcept
 {
@@ -1012,7 +982,7 @@ void VerityToolSet::runQuery(const QueryParams& params, agent::ReplyToken<QueryR
 
     if (params.Kind == "search")
     {
-        const std::vector<std::string> tags = ParseTagsCsv(params.TagsCsv);
+        const std::vector<std::string> tags = vy::SplitTags(params.TagsCsv);
         std::vector<std::string_view> tagViews;
         tagViews.reserve(tags.size());
 

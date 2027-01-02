@@ -147,6 +147,9 @@ public:
 private:
     sqlite3* db{ nullptr };
 };
+
+/** @brief Splits tag text on commas, spaces, tabs, and newlines, omitting empty tokens. */
+[[nodiscard]] std::vector<std::string> SplitTags(std::string_view text);
 } // namespace vy
 
 #endif // !DIAMOND_DOGS_VERITY_ASSET_INDEX_HPP

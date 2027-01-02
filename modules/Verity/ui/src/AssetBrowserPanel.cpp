@@ -27,7 +27,6 @@ namespace vy::ui
 namespace
 {
     void CopyIntoBuffer(std::string_view text, std::array<char, 256>& buffer) noexcept;
-    std::vector<std::string> ParseTagList(std::string_view text);
     const char* SeverityLabel(DiagnosticSeverity severity) noexcept;
     ImVec4 ColorFromRgba(uint32_t color) noexcept;
     dd::ui::IconKind IconOfType(std::string_view type_name) noexcept;
@@ -108,7 +107,7 @@ void AssetBrowserPanel::SetTypeFilter(std::string_view type_name, const AssetInd
 void AssetBrowserPanel::SetTagFilter(std::string_view tags_csv, const AssetIndex& index)
 {
     CopyIntoBuffer(tags_csv, tagBuffer);
-    parsedTags = ParseTagList(std::string_view{ tagBuffer.data() });
+    parsedTags = vy::SplitTags(std::string_view{ tagBuffer.data() });
     hasLoaded = true;
     rebuildVisibleAssets(index);
 }
@@ -330,7 +329,7 @@ void AssetBrowserPanel::drawFilterBar(const AssetIndex& index, const dd::ui::UiT
 
     if (ImGui::InputTextWithHint("##vy_tags", "Tags (a, b)...", tagBuffer.data(), tagBuffer.size()))
     {
-        parsedTags = ParseTagList(std::string_view{ tagBuffer.data() });
+        parsedTags = vy::SplitTags(std::string_view{ tagBuffer.data() });
         rebuildVisibleAssets(index);
     }
 
@@ -525,36 +524,6 @@ namespace
         const size_t copyLen = std::min(text.size(), buffer.size() - 1);
         std::memcpy(buffer.data(), text.data(), copyLen);
         buffer[copyLen] = '\0';
-    }
-
-    std::vector<std::string> ParseTagList(std::string_view text)
-    {
-        std::vector<std::string> tags;
-        size_t pos = 0;
-
-        while (pos < text.size())
-        {
-            while (pos < text.size() &&
-                   (text[pos] == ',' || text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n'))
-            {
-                ++pos;
-            }
-
-            const size_t start = pos;
-
-            while (pos < text.size() &&
-                   text[pos] != ',' && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n')
-            {
-                ++pos;
-            }
-
-            if (pos > start)
-            {
-                tags.emplace_back(text.substr(start, pos - start));
-            }
-        }
-
-        return tags;
     }
 
     const char* SeverityLabel(DiagnosticSeverity severity) noexcept
