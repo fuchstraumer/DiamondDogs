@@ -38,26 +38,6 @@ namespace foundation::reflect
             std::memcpy(value, &stored, sizeof(Integer));
         }
 
-        // memcpy, not a typed store, because an Enum object cannot alias its underlying type
-        void WriteIntegerBits(const TypeInfo& type, void* value, int64_t bits) noexcept
-        {
-            switch (type.IntegerWidthBytes)
-            {
-            case 1:
-                WriteStored<uint8_t>(value, bits);
-                break;
-            case 2:
-                WriteStored<uint16_t>(value, bits);
-                break;
-            case 4:
-                WriteStored<uint32_t>(value, bits);
-                break;
-            default:
-                WriteStored<uint64_t>(value, bits);
-                break;
-            }
-        }
-
         [[nodiscard]] PathResult UnwrapActiveValue(ResolvedValue& resolved, int32_t offset) noexcept
         {
             if (!UnwrapActive(resolved))
@@ -425,6 +405,26 @@ namespace foundation::reflect
             return type.IntegerIsSigned ? ReadStored<int32_t>(value) : ReadStored<uint32_t>(value);
         default:
             return ReadStored<int64_t>(value);
+        }
+    }
+
+    // memcpy, not a typed store, because an Enum object cannot alias its underlying type
+    void WriteIntegerBits(const TypeInfo& type, void* value, int64_t bits) noexcept
+    {
+        switch (type.IntegerWidthBytes)
+        {
+        case 1:
+            WriteStored<uint8_t>(value, bits);
+            break;
+        case 2:
+            WriteStored<uint16_t>(value, bits);
+            break;
+        case 4:
+            WriteStored<uint32_t>(value, bits);
+            break;
+        default:
+            WriteStored<uint64_t>(value, bits);
+            break;
         }
     }
 

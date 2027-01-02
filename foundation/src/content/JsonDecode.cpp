@@ -4,12 +4,12 @@
 #include "content/JsonWriter.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/TypeInfo.hpp"
+#include "reflect/ValueAccess.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <limits>
 #include <optional>
@@ -42,11 +42,6 @@ namespace
     [[nodiscard]] std::string JoinFieldPath(std::string_view prefix, std::string_view name);
 
     [[nodiscard]] std::string JoinElementPath(std::string_view prefix, int64_t index);
-
-    template<typename Integer>
-    void WriteStored(void* value, int64_t bits) noexcept;
-
-    void WriteIntegerBits(const foundation::reflect::TypeInfo& type, void* value, int64_t bits) noexcept;
 
     [[nodiscard]] float NarrowFloatLimit(double limit) noexcept;
 
@@ -448,33 +443,6 @@ namespace
         return std::format("{}[{}]", prefix, index);
     }
 
-    template<typename Integer>
-    void WriteStored(void* value, int64_t bits) noexcept
-    {
-        const Integer stored = static_cast<Integer>(bits);
-
-        std::memcpy(value, &stored, sizeof(Integer));
-    }
-
-    void WriteIntegerBits(const foundation::reflect::TypeInfo& type, void* value, int64_t bits) noexcept
-    {
-        switch (type.IntegerWidthBytes)
-        {
-        case 1:
-            WriteStored<uint8_t>(value, bits);
-            break;
-        case 2:
-            WriteStored<uint16_t>(value, bits);
-            break;
-        case 4:
-            WriteStored<uint32_t>(value, bits);
-            break;
-        default:
-            WriteStored<uint64_t>(value, bits);
-            break;
-        }
-    }
-
     float NarrowFloatLimit(double limit) noexcept
     {
         constexpr double k_FloatMax = std::numeric_limits<float>::max();
@@ -617,7 +585,7 @@ namespace
         {
             if (options.ClampOutOfRange)
             {
-                WriteIntegerBits(type, object, decoded);
+                foundation::reflect::WriteIntegerBits(type, object, decoded);
                 AddWarning(result,
                            foundation::content::DecodeIssueKind::OutOfRange,
                            std::string{ path },
@@ -632,7 +600,7 @@ namespace
             return;
         }
 
-        WriteIntegerBits(type, object, decoded);
+        foundation::reflect::WriteIntegerBits(type, object, decoded);
     }
 
     void DecodeUnsignedInt(const foundation::reflect::TypeInfo& type,
@@ -760,7 +728,7 @@ namespace
         {
             if (options.ClampOutOfRange)
             {
-                WriteIntegerBits(type, object, static_cast<int64_t>(decoded));
+                foundation::reflect::WriteIntegerBits(type, object, static_cast<int64_t>(decoded));
                 AddWarning(result,
                            foundation::content::DecodeIssueKind::OutOfRange,
                            std::string{ path },
@@ -775,7 +743,7 @@ namespace
             return;
         }
 
-        WriteIntegerBits(type, object, static_cast<int64_t>(decoded));
+        foundation::reflect::WriteIntegerBits(type, object, static_cast<int64_t>(decoded));
     }
 
     void DecodeInt(const foundation::reflect::TypeInfo& type,
@@ -1092,7 +1060,7 @@ namespace
             return;
         }
 
-        WriteIntegerBits(type, object, enumCase->Value);
+        foundation::reflect::WriteIntegerBits(type, object, enumCase->Value);
     }
 
     void DecodeStruct(const foundation::reflect::TypeInfo& type,
