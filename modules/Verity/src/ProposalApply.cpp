@@ -1,6 +1,6 @@
 #include "verity/ProposalApply.hpp"
 #include "AssetJson.hpp"
-#include "AssetPath.hpp"
+#include "verity/AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "reflect/ValueAccess.hpp"
 #include "verity/AssetFile.hpp"

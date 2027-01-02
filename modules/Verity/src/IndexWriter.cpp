@@ -1,5 +1,5 @@
 #include "verity/IndexWriter.hpp"
-#include "AssetPath.hpp"
+#include "verity/AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "verity/Snapshot.hpp"
 #include <cassert>

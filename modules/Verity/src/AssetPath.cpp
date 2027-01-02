@@ -1,8 +1,7 @@
-#pragma once
-#ifndef DIAMOND_DOGS_VERITY_ASSET_PATH_HPP
-#define DIAMOND_DOGS_VERITY_ASSET_PATH_HPP
+#include "verity/AssetPath.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -11,22 +10,15 @@
 #include <utility>
 #include <vector>
 
-// Private to the verity module. Do not include from a public header.
 namespace vy::detail
 {
-struct ParsedAssetFilePath
-{
-    std::string LogicalPath;
-    std::string Slug;
-};
-
-[[nodiscard]] inline bool EndsWithVyJson(std::string_view path) noexcept
+bool EndsWithVyJson(std::string_view path) noexcept
 {
     constexpr std::string_view k_Suffix = ".vy.json";
     return path.size() > k_Suffix.size() && path.ends_with(k_Suffix);
 }
 
-[[nodiscard]] inline bool IsHexString(std::string_view text) noexcept
+bool IsHexString(std::string_view text) noexcept
 {
     for (const char ch : text)
     {
@@ -43,12 +35,12 @@ struct ParsedAssetFilePath
     return !text.empty();
 }
 
-[[nodiscard]] inline std::string NormalizeSlashes(const std::filesystem::path& path)
+std::string NormalizeSlashes(const std::filesystem::path& path)
 {
     return path.generic_string();
 }
 
-[[nodiscard]] inline ParsedAssetFilePath ComputeLogicalPathAndSlug(std::string_view relative_path)
+ParsedAssetFilePath ComputeLogicalPathAndSlug(std::string_view relative_path)
 {
     std::string_view withoutExt = relative_path;
 
@@ -96,7 +88,7 @@ struct ParsedAssetFilePath
     };
 }
 
-[[nodiscard]] inline std::vector<std::filesystem::path> CollectAssetFiles(const std::filesystem::path& assets_root)
+std::vector<std::filesystem::path> CollectAssetFiles(const std::filesystem::path& assets_root)
 {
     std::vector<std::filesystem::path> files;
     std::error_code rootEc;
@@ -142,7 +134,7 @@ struct ParsedAssetFilePath
     return files;
 }
 
-[[nodiscard]] inline bool TryParseObjectKey(std::string_view key, uint64_t& out_object_num) noexcept
+bool TryParseObjectKey(std::string_view key, uint64_t& out_object_num) noexcept
 {
     if (key.empty())
     {
@@ -163,5 +155,3 @@ struct ParsedAssetFilePath
     return true;
 }
 } // namespace vy::detail
-
-#endif // !DIAMOND_DOGS_VERITY_ASSET_PATH_HPP
