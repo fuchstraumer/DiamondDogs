@@ -80,7 +80,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
 | C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
 | C-PERF-05 | Perf | Fixed | The mantle pass walked through all sources in each cell, the solver read 16 bytes to learn one bit, and the GPU stood still 7 ms per slow update for the CPU's copies: 22.6 → 18.8 ms/step | `MantleAwakeCS`, `LandBits`, `SurfaceReadback` |
-| C-PERF-06 | Perf | Fixed | The frame weights of the V-cycle took 50 MB at level 0 → two 16-bit numbers each: 18.3 → 17.5 ms/step. Independent passes never overlap, because each waits at a barrier | `PackTurn`, `GalBottomCS`, `RestrictList`, `GalInvertCS` |
+| C-PERF-06 | Perf | Fixed | The frame weights of the V-cycle took 50 MB at level 0 → two 16-bit numbers each: 18.4 → 17.8 ms/step. Independent passes never overlap, because each waits at a barrier | `PackTurn`, `GalBottomCS`, `RestrictList`, `GalInvertCS` |
+| C-PERF-07 | Perf | Fixed | Independent passes of the solver set-up run in parallel scopes: set-up 3.39 → 3.24 ms per step, same bits. The one-workgroup inversion slows down when it shares its SM | `OpenParallel`, `BuildMgSetupGroup`, `k_SmootherLevelsBesideInversion` |
 | C-STAB-01 | Stability | Fixed, budget accepted | Checks before the lock: seed 202 and 110 random planets solve; the crust budget is off by rounding; `worn_km` without wear, `--dump-groups` and two MSVC tests | `WearStepCS`, `ledger_rel_err`, C40, C41 |
 
 ---
@@ -1063,7 +1064,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 ### [C-PERF-06] Packed Frame Weights, and What Does Not Overlap (`Fixed` · 2027-01-01)
 - **Case:** As C-PERF-05. Traces of five programs (`tools/tr.sh`, `trace_cycle.py`).
 - **Where a V-cycle goes (order 8, 726 us in the trace):** level 0 425, level 1 143, levels 2 to 6 151, direct solve 8.
-- **Fix, packed weights (`PackTurn`):** `GalFrameW` had a 2x2 matrix for each of four targets, 64 bytes per cell. A frame change is almost a pure turn, so (cos, sin) times the weight in two 16-bit numbers is enough: 16 bytes. Transfers and R A P read the same numbers, so the coarse operator stays exactly P^T A P. Transfers of level 0: 115 → 59 us per V-cycle. VRAM 7.7 → 6.9 GB per step. **18.3 → 17.5 ms per step.**
+- **Fix, packed weights (`PackTurn`):** `GalFrameW` had a 2x2 matrix for each of four targets, 64 bytes per cell. A frame change is almost a pure turn, so (cos, sin) times the weight in two 16-bit numbers is enough: 16 bytes. Transfers and R A P read the same numbers, so the coarse operator stays exactly P^T A P. Transfers of level 0: 115 → 59 us per V-cycle. VRAM 7.7 → 6.9 GB per step. **18.4 → 17.8 ms per step** in the clean run of the final program (17.5 to 17.8 across runs).
 - **Evidence:** It changes the preconditioner, not the equations. V-cycles on 8 seeds, order 6, 60 My: mean 13.485 with both, the same most on each seed (`tools/cycles.py`). Drift as with Argand nudged by 1e-6 (`tools/nudge.py`).
 - **Kept, same bits, gain inside the noise:** restriction entries in 4 bytes, not 8, and read eight at a time; `GalBottomCS`, one dispatch in place of nine (37 → 31 us per V-cycle).
 - **Tried and taken out:**
@@ -1071,11 +1072,28 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   - Idle waves of `GalBottomCS` that load the matrices early: no change.
   - `GalInvertCS` with 1,024 threads and half the barriers: no faster (about 0.3 ms).
   - `GalInvertCS` first in the set-up, to hide it behind other work: 885 → 950 us, because the next pass waits for it at a barrier.
-- **Open, needs Loom:** at the end of the set-up one workgroup (`GalInvertCS`) runs for 0.29 ms per step while the other SMs wait. About 0.56 ms of passes before it (`GalSmoothInvCS`, `GalPackHalfCS` of all levels) do not depend on it. They cannot overlap: a sequence chains its passes, one level each, and each read of an earlier write gets a barrier of its own (`NeedsOf`).
+- **Open then, done in C-PERF-07:** at the end of the set-up one workgroup (`GalInvertCS`) runs for 0.29 ms per step while the other SMs wait. About 0.56 ms of passes before it (`GalSmoothInvCS`, `GalPackHalfCS` of all levels) do not depend on it. They cannot overlap: a sequence chains its passes, one level each, and each read of an earlier write gets a barrier of its own (`NeedsOf`).
 - **Traps:**
   - The GPU launches the waves of the next dispatches early and parks them at their first instruction. The stall reason is `THDBAR`, and they count in the occupancy. `action_profile` named small dispatches after them; it now leaves them out.
   - Counters of dispatches under about 5 us are those of the neighbours.
   - Do not add up durations to find idle time. `trace_gaps.py` and `trace_slices.py` show what runs in a stretch.
+
+### [C-PERF-07] Parallel Scopes in the Solver Set-Up (`Fixed` · 2027-01-01)
+- **Case:** As C-PERF-05. Times from traces, from the end of `MantleDriveCS` to the first `CornerForceCS`, two steps each (`tools/setup_sum.py`).
+- **Before:** 3,404 and 3,379 us.
+- **First version:** `GalInvertCS`, then the smoothers and 16-bit copies of all levels in one scope: 3,262 and 3,301 us.
+- **Now:** 3,243 and 3,235 us.
+  - Land bits of a level beside the coarsening to the next one. Then all norms and clears in one scope.
+  - Frame weights of all levels beside the level 0 assembly.
+  - Smoothers of level 2 and smaller beside the A P of their level. Those of levels 0 and 1 beside the inversion.
+- **Whole step:** 18.2 → 17.9 ms (`loop606.py`), inside the noise of that tool. The trace is the evidence.
+- **Checks:** Same bits over 20 My (order 7), 75 unit, 41/41 physics, no validation messages.
+- **Why not the full 0.29 ms of the inversion:** it takes 290 us alone and about 650 us beside the large smoothers. It is one workgroup, and waves of the other passes fill the rest of its SM. It still runs alone for about 180 us at the end.
+- **Traps:**
+  - Workgroups start in declaration order. A scope removes the wait for the last waves of a pass. It does not mix two full passes.
+  - In the first version, the passes of level 2 and smaller started only after the inversion ended, although no barrier was between them. Cause not known.
+  - A scope is one level: a long pass cannot run beside a chain of short ones (`ArcPropagateCS`, the small A P and R A P).
+- **Not done:** `OceanStepCS`, `SeaMudStepCS` and `SlabStepCS` follow each other, but each already reads at the limit of the VRAM (840 to 875 GB/s). Overlap has little to gain there.
 
 ### [C-STAB-01] Stability Checks Before the Lock (`Fixed` · 2027-01-01)
 - **Symbols / Files:** `WearStepCS`, `GpuMgDebugPoint`, `Batch.inl`, `MathDoubleBackendAVX.inl`, C40, C41; tools `volc202.py`, `safe_controls.py`, `ledger_parts.py`, `flow_rounding.py`

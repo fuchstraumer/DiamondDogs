@@ -9,6 +9,7 @@
 #include "SphereGraphCommon.hpp"
 #include "SphereMgGmres.hpp"
 #include "SphereTypes.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,9 @@ namespace continuum::sphere::detail
 {
     namespace
     {
+        // Levels whose smoothers are long enough to fill the time of the inversion
+        constexpr int32_t k_SmootherLevelsBesideInversion = 2;
+
         [[nodiscard]] constexpr int64_t LandWords(int64_t cells) noexcept
         {
             return (cells + 31) / 32;
@@ -199,16 +203,48 @@ namespace continuum::sphere::detail
         loom::PassGroupScope scope = ctx.Seq.OpenGroup(MgSetupGroup);
         ctx.SetLevel(0);
 
-        const auto addLandMasks = [&ctx](int32_t level)
+        const auto addLandBits = [&ctx](int32_t level)
         {
             const int32_t words = static_cast<int32_t>(LandWords(ctx.CellsOf(level)));
+            ctx.SetLevel(level);
             AddSphereDispatch(ctx.Seq, ctx.RuntimePassKey(std::format("Sphere.MgSetupLandL{}", level)), "MgLandBitsCS", sc::MgLandBitsCS::Bindings, words);
+        };
 
-            // the coarsest level has no sweeps, and GalDirectCS writes its zeros
-            if (level + 1 == ctx.Cfg.LevelCount)
+        const auto addCoarsen = [&ctx](int32_t level)
+        {
+            const auto coarsen = [&ctx, level](loom::DispatchBuilder& pass)
             {
-                return;
+                pass.Shader("ContinuumSphere", "MgCoarsenCS");
+                pass.BindByName(sc::MgCoarsenCS::Bindings);
+                BindOtherLevel(ctx, pass, sc::MgCoarsenCS::Bindings, "Fine", ctx.Level(level - 1));
+                pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
+            };
+            ctx.SetLevel(level);
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupCoarsenL{}", level)), k_Trigger, k_Queue, coarsen);
+        };
+
+        // The land bits of a level and the coarsening to the next level read the same cells
+        for (int32_t level = 0; level < ctx.Cfg.LevelCount; ++level)
+        {
+            loom::ParallelScope parallel = ctx.Seq.OpenParallel();
+            addLandBits(level);
+
+            if (level + 1 < ctx.Cfg.LevelCount)
+            {
+                addCoarsen(level + 1);
             }
+        }
+
+        // the coarsest level has no sweeps and no prolongation, and GalDirectCS writes its zeros
+        const auto addClearAndNorm = [&ctx](int32_t level)
+        {
+            const auto norm = [&ctx, level](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "MgProlongNormCS");
+                pass.BindByName(sc::MgProlongNormCS::Bindings);
+                BindOtherLevel(ctx, pass, sc::MgProlongNormCS::Bindings, "Coarse", ctx.Level(level + 1));
+                pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
+            };
 
             const auto clear = [&ctx, level](loom::DispatchBuilder& pass)
             {
@@ -217,36 +253,18 @@ namespace continuum::sphere::detail
                 pass.Bind("SweepXOut", ctx.Level(level).MgXMid, loom::AccessModifier::WriteOnly);
                 pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
             };
+            ctx.SetLevel(level);
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupNormL{}", level)), k_Trigger, k_Queue, norm);
             ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupOceanL{}", level)), k_Trigger, k_Queue, clear);
         };
-        addLandMasks(0);
 
-        for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
         {
-            const MgLevelKeys& fine = ctx.Level(level - 1);
-            ctx.SetLevel(level);
-            const int32_t cells = ctx.CellsOf(level);
-            const auto coarsen = [&](loom::DispatchBuilder& pass)
-            {
-                pass.Shader("ContinuumSphere", "MgCoarsenCS");
-                pass.BindByName(sc::MgCoarsenCS::Bindings);
-                BindOtherLevel(ctx, pass, sc::MgCoarsenCS::Bindings, "Fine", fine);
-                pass.DispatchThreads(cells, 1, 1);
-            };
-            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupCoarsenL{}", level)), k_Trigger, k_Queue, coarsen);
-            addLandMasks(level);
+            loom::ParallelScope parallel = ctx.Seq.OpenParallel();
 
-            const MgLevelKeys& coarse = ctx.Level(level);
-            ctx.SetLevel(level - 1);
-            const int32_t fineCells = ctx.CellsOf(level - 1);
-            const auto norm = [&](loom::DispatchBuilder& pass)
+            for (int32_t level = 0; level + 1 < ctx.Cfg.LevelCount; ++level)
             {
-                pass.Shader("ContinuumSphere", "MgProlongNormCS");
-                pass.BindByName(sc::MgProlongNormCS::Bindings);
-                BindOtherLevel(ctx, pass, sc::MgProlongNormCS::Bindings, "Coarse", coarse);
-                pass.DispatchThreads(fineCells, 1, 1);
-            };
-            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupNormL{}", level - 1)), k_Trigger, k_Queue, norm);
+                addClearAndNorm(level);
+            }
         }
 
         // Probe the level 0 operator: per colour and frame axis, set the probe vector, apply the operator,
@@ -291,66 +309,92 @@ namespace continuum::sphere::detail
         {
             ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 4u, k_Trigger, k_Queue, probe);
         }
-        else
-        {
-            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
-        }
 
-        for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
+        // the frame and weight factors of a fine level, one thread per fine cell
+        const auto addFrameWeights = [&ctx](int32_t level)
         {
-            const MgLevelKeys& fine = ctx.Level(level - 1);
-            const MgLevelKeys& coarse = ctx.Level(level);
-
-            // the frame and weight factors of the fine level, one thread per fine cell
-            ctx.SetLevel(level - 1);
-            const int32_t fineCells = ctx.CellsOf(level - 1);
-            const auto frameWeights = [&](loom::DispatchBuilder& pass)
+            const auto frameWeights = [&ctx, level](loom::DispatchBuilder& pass)
             {
                 pass.Shader("ContinuumSphere", "GalFrameWeightsCS");
                 pass.BindByName(sc::GalFrameWeightsCS::Bindings);
-                BindOtherLevel(ctx, pass, sc::GalFrameWeightsCS::Bindings, "Fine", fine);
-                BindOtherLevel(ctx, pass, sc::GalFrameWeightsCS::Bindings, "Coarse", coarse);
-                pass.DispatchThreads(fineCells, 1, 1);
+                BindOtherLevel(ctx, pass, sc::GalFrameWeightsCS::Bindings, "Fine", ctx.Level(level));
+                BindOtherLevel(ctx, pass, sc::GalFrameWeightsCS::Bindings, "Coarse", ctx.Level(level + 1));
+                pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
             };
-            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupFrameWL{}", level - 1)), k_Trigger, k_Queue, frameWeights);
+            ctx.SetLevel(level);
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupFrameWL{}", level)), k_Trigger, k_Queue, frameWeights);
+        };
 
-            // A P on the fine level, one thread per block
-            const int32_t apEntries = ctx.Cfg.LevelApEntries[static_cast<size_t>(level - 1)];
+        {
+            loom::ParallelScope parallel = ctx.Seq.OpenParallel();
+            ctx.SetLevel(0);
+
+            if (ctx.Cfg.GalAssemble != GalAssembleKind::Probe)
+            {
+                AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
+            }
+
+            for (int32_t level = 0; level + 1 < ctx.Cfg.LevelCount; ++level)
+            {
+                addFrameWeights(level);
+            }
+        }
+
+        // the l1 smoother block of a level, and the 16-bit copy of its matrix that GalResidualCS streams
+        const auto addSmoother = [&ctx](int32_t level)
+        {
+            const int32_t cells = ctx.CellsOf(level);
+            ctx.SetLevel(level);
             AddSphereDispatch(ctx.Seq,
-                              ctx.RuntimePassKey(std::format("Sphere.MgSetupApL{}", level - 1)),
-                              "GalApCS", sc::GalApCS::Bindings, apEntries);
+                              ctx.RuntimePassKey(std::format("Sphere.MgSetupSmoothL{}", level)),
+                              "GalSmoothInvCS", sc::GalSmoothInvCS::Bindings, cells);
+            AddSphereDispatch(ctx.Seq,
+                              ctx.RuntimePassKey(std::format("Sphere.MgSetupPackL{}", level)),
+                              "GalPackHalfCS", sc::GalPackHalfCS::Bindings, cells);
+        };
+
+        const int32_t largeLevels = std::min(k_SmootherLevelsBesideInversion, ctx.Cfg.LevelCount - 1);
+
+        for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
+        {
+            // A P on the fine level, one thread per block
+            {
+                loom::ParallelScope parallel = ctx.Seq.OpenParallel();
+                const int32_t apEntries = ctx.Cfg.LevelApEntries[static_cast<size_t>(level - 1)];
+                ctx.SetLevel(level - 1);
+                AddSphereDispatch(ctx.Seq,
+                                  ctx.RuntimePassKey(std::format("Sphere.MgSetupApL{}", level - 1)),
+                                  "GalApCS", sc::GalApCS::Bindings, apEntries);
+
+                if (level - 1 >= largeLevels)
+                {
+                    addSmoother(level - 1);
+                }
+            }
 
             // R (A P), one thread per block of the coarse operator
-            ctx.SetLevel(level);
             const int32_t entries = ctx.Cfg.LevelGalEntries[static_cast<size_t>(level)];
-            const auto rap = [&](loom::DispatchBuilder& pass)
+            const auto rap = [&ctx, level, entries](loom::DispatchBuilder& pass)
             {
                 pass.Shader("ContinuumSphere", "GalRapCS");
                 pass.BindByName(sc::GalRapCS::Bindings);
-                BindOtherLevel(ctx, pass, sc::GalRapCS::Bindings, "Fine", fine);
+                BindOtherLevel(ctx, pass, sc::GalRapCS::Bindings, "Fine", ctx.Level(level - 1));
                 pass.DispatchThreads(entries, 1, 1);
             };
+            ctx.SetLevel(level);
             ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupRapL{}", level)), k_Trigger, k_Queue, rap);
         }
 
-        // the l1 smoother block of every level that smooths (all but the coarsest)
-        for (int32_t level = 0; level + 1 < ctx.Cfg.LevelCount; ++level)
-        {
-            ctx.SetLevel(level);
-            const int32_t smoothCells = ctx.CellsOf(level);
-            AddSphereDispatch(ctx.Seq,
-                              ctx.RuntimePassKey(std::format("Sphere.MgSetupSmoothL{}", level)),
-                              "GalSmoothInvCS", sc::GalSmoothInvCS::Bindings, smoothCells);
-
-            // the 16-bit copy that GalResidualCS streams
-            AddSphereDispatch(ctx.Seq,
-                              ctx.RuntimePassKey(std::format("Sphere.MgSetupPackL{}", level)),
-                              "GalPackHalfCS", sc::GalPackHalfCS::Bindings, smoothCells);
-        }
-
-        // the coarsest matrix, inverted once; each V-cycle applies it (GalBottomCS)
+        // The coarsest matrix, inverted once; each V-cycle applies it (GalBottomCS). One workgroup that takes long: it
+        // goes first, and the smoothers of the large levels fill the other SMs.
+        loom::ParallelScope parallel = ctx.Seq.OpenParallel();
         ctx.SetLevel(ctx.Cfg.LevelCount - 1);
         AddSphereDispatch(ctx.Seq, MgSetupInvertPassKey, "GalInvertCS", sc::GalInvertCS::Bindings, k_GalDirectThreads);
+
+        for (int32_t level = 0; level < largeLevels; ++level)
+        {
+            addSmoother(level);
+        }
 
         ctx.SetLevel(0);
     }

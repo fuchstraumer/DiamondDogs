@@ -31,9 +31,18 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: step B, fast, waits for Loom (2027-01-01, 15:40)
+### START HERE: step B, fast, parallel scopes are in (2027-01-01, 17:29)
 
-- **Steps:** A (stable) is done. B (fast): 22.6 → 17.5 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Steps:** A (stable) is done. B (fast): 22.6 → about 17.8 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Done, not staged:** card C-PERF-07, `SphereMgSetup.cpp`. `bin/par2` = the tree: same bits, 75 unit, 41/41 physics, validation clean. Set-up 3.39 → 3.24 ms per step.
+- **Next, my pick, waits for her word:** A P and R A P (`GalApCS`, `GalRapCS`), 1.9 ms per step. Each output block searches its whole row again. Guess: 0.5 to 1 ms.
+- **After that:** waits for the solver's readback, GPU idle 0.3 to 0.5 ms per step in the traces, not proven in a normal run (the batch times of Nsight Systems do not add up). Idea: `RunIf` on the done flag, so that the CPU sends the next groups without waiting. Level 0 sweeps, 2.8 ms (guess: 0.5 ms).
+- **New tools:** `setup_sum.py`, `setup_list.py`, `step_list.py`, `gap_sum.py` (all take the json of `tr.sh`). `nsys_idle.py` is not reliable.
+- Rules, other tools and test runs to delete: the next section. Add `runs/perf/valid_par2`, `bin/par1` and the traces `tpar1`, `tpar2`, `tfast6` to that list.
+
+### Before: step B, fast, waits for Loom (2027-01-01, 15:40)
+
+- **Steps:** A (stable) is done. B (fast): 22.6 → 17.8 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
 - **Committed by her:** land bits, mapped buffers. **Not staged, mine:** card C-PERF-06 (packed frame weights, `GalBottomCS`, shorter restriction lists) and the naming fix in `scripts/profiler/action_profile.py`. New file `Sphere/Bottom.slang`. `bin/fast6` = the tree.
 - **Loom is the next step.** She goes to the Loom agent herself: independent passes of a sequence must be able to overlap (no barrier between them). Our part after it lands: in `BuildMgSetupGroup`, put `GalInvertCS`, `GalSmoothInvCS` and `GalPackHalfCS` of all levels in one parallel scope. Known gain: 0.29 ms per step for the inversion alone. Then look for more with `trace_slices.py` (parked waves = a barrier).
 - **Her word on the order:** side thread later, "let's run into the wall that makes us need it to go faster first". It needs 71 ms, and an update comes about every 85.
