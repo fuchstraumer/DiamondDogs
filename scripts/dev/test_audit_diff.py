@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -241,6 +245,68 @@ class AuditDiffTests(unittest.TestCase):
             check_guard=False,
         )
         self.assertEqual(findings, [])
+
+    def test_missing_compile_commands_fails_loudly_with_last_line_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            src_file = tmp_path / "Sample.cpp"
+            src_file.write_text("int clean = 1;\n", encoding="utf-8")
+            missing_build = tmp_path / "missing_build"
+
+            buf = io.StringIO()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
+                code = audit_diff.main(
+                    [str(src_file), "--no-tidy", "--build-dir", str(missing_build)]
+                )
+
+            self.assertNotEqual(code, 0)
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+            self.assertTrue(lines, "Expected stdout output")
+            last_line = lines[-1]
+            self.assertIn("compile_commands.json", last_line)
+
+    def test_failed_ir_compile_fails_loudly_with_last_line_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            src_file = tmp_path / "Broken.cpp"
+            src_file.write_text("int broken = 1;\n", encoding="utf-8")
+            fake_compiler = tmp_path / "fake_fail_cc.py"
+            fake_compiler.write_text(
+                "import sys\nsys.stderr.write('simulated ir compile error\\n')\nsys.exit(1)\n",
+                encoding="utf-8",
+            )
+            build_dir = tmp_path / "build"
+            build_dir.mkdir()
+            cmd = f'"{sys.executable}" "{fake_compiler}" /c "{src_file}"'
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "directory": str(tmp_path),
+                            "command": cmd,
+                            "file": str(src_file),
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            buf = io.StringIO()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
+                code = audit_diff.main(
+                    [str(src_file), "--no-tidy", "--build-dir", str(build_dir)]
+                )
+
+            self.assertNotEqual(code, 0)
+            output = buf.getvalue()
+            self.assertIn("Broken.cpp", output)
+            lines = [ln for ln in output.splitlines() if ln.strip()]
+            self.assertTrue(lines, "Expected stdout output")
+            last_line = lines[-1]
+            self.assertIn("Broken.cpp", last_line)
+            self.assertIn("IR", last_line)
 
 
 if __name__ == "__main__":

@@ -875,8 +875,8 @@ def compute_ir_fingerprints_for_sources(
     sources: list[str],
     debug_db_dir: pathlib.Path,
     root: pathlib.Path,
-) -> dict[str, list[dict[str, object]]]:
-    """Emits LLVM IR for each source TU (cached by file content hash) and returns function shingles."""
+) -> tuple[dict[str, list[dict[str, object]]], list[tuple[str, str]]]:
+    """Emits LLVM IR for each source TU (cached by file content hash) and returns (fingerprints, failures)."""
     db_map = load_compile_db_map(debug_db_dir)
     cache_path = debug_db_dir / "ir_fingerprints.json"
     cache: dict[str, dict[str, object]] = {}
@@ -888,6 +888,7 @@ def compute_ir_fingerprints_for_sources(
 
     updated = False
     out: dict[str, list[dict[str, object]]] = {}
+    failures: list[tuple[str, str]] = []
     to_compile: list[tuple[str, str, dict[str, object]]] = []
 
     for src in sources:
@@ -906,40 +907,50 @@ def compute_ir_fingerprints_for_sources(
         key = os.path.normcase(os.path.normpath(src))
         entry = db_map.get(key)
         if entry is None:
+            failures.append((rel, "missing entry in compile_commands.json"))
             continue
         to_compile.append((rel, content_hash, entry))
 
-    def _emit_one(item: tuple[str, str, dict[str, object]]) -> tuple[str, str, list[dict[str, object]] | None]:
+    def _emit_one(
+        item: tuple[str, str, dict[str, object]],
+    ) -> tuple[str, str, list[dict[str, object]] | None, str | None]:
         rel, content_hash, entry = item
         with tempfile.NamedTemporaryFile(suffix=".ll", delete=False) as tf:
             out_ll = tf.name
         try:
             cmd = build_ir_command(entry, out_ll)
-            proc = subprocess.run(
-                cmd,
-                cwd=str(entry["directory"]),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(entry["directory"]),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+            except OSError as exc:
+                return rel, content_hash, None, str(exc)
             if proc.returncode != 0:
-                return rel, content_hash, None
+                diag_text = (proc.stderr or proc.stdout).strip()
+                first_line = next((ln.strip() for ln in diag_text.splitlines() if ln.strip()), "")
+                detail = f"exit {proc.returncode}: {first_line}" if first_line else f"exit {proc.returncode}"
+                return rel, content_hash, None, detail
             ll_text = pathlib.Path(out_ll).read_text(encoding="utf-8", errors="replace")
             funcs = [
                 {"name": name, "instrs": instrs, "shingles": sorted(shingles)}
                 for name, instrs, shingles in extract_ir_function_shingles(ll_text)
             ]
-            return rel, content_hash, funcs
+            return rel, content_hash, funcs, None
         finally:
             pathlib.Path(out_ll).unlink(missing_ok=True)
 
     if to_compile:
         workers = min(4, len(to_compile))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            for rel, content_hash, funcs in pool.map(_emit_one, to_compile):
+            for rel, content_hash, funcs, err in pool.map(_emit_one, to_compile):
                 if funcs is None:
+                    failures.append((rel, err or "unknown error"))
                     continue
                 cache[rel] = {"hash": content_hash, "functions": funcs}
                 out[rel] = funcs
@@ -948,7 +959,7 @@ def compute_ir_fingerprints_for_sources(
     if updated:
         cache_path.write_text(json.dumps(cache), encoding="utf-8")
 
-    return out
+    return out, failures
 
 
 def find_ir_clones(
@@ -1081,13 +1092,38 @@ def main(argv: list[str] | None = None) -> int:
 
     tidy_diags: list[str] = []
     tidy_sources: list[str] = []
+    not_run: list[str] = []
     if debug_db_dir is not None:
         tidy_sources = resolve_tidy_sources(targets.keys(), root, debug_db_dir)
 
+    needed_for_db: list[str] = []
     if not args.no_tidy:
-        if debug_db_dir is None:
-            print(f"warning: {build_dir / 'compile_commands.json'} not found; skipping clang-tidy.", file=sys.stderr)
-        else:
+        needed_for_db.append("clang-tidy")
+    if not args.no_ir_clones:
+        needed_for_db.append("IR clone detection")
+
+    if args.no_tidy:
+        not_run.append("clang-tidy (--no-tidy)")
+    if args.no_ir_clones:
+        not_run.append("IR clone detection (--no-ir-clones)")
+
+    if debug_db_dir is None:
+        if needed_for_db:
+            missing_db_path = build_dir / "compile_commands.json"
+            needed_text = ", ".join(needed_for_db)
+            all_findings.append(
+                Finding(
+                    severity="FAIL",
+                    rule_id="DD-MISSING-COMPILE-DB",
+                    path=str(missing_db_path),
+                    line=1,
+                    message=f"compile_commands.json not found; cannot run {needed_text}.",
+                )
+            )
+            print(f"error: {missing_db_path} not found; cannot run {needed_text}.", file=sys.stderr)
+            not_run.append(f"missing compile_commands.json ({needed_text})")
+    else:
+        if not args.no_tidy:
             if args.repo_tidy:
                 config_file = None
                 checks = None if args.full_tidy else (args.tidy_checks or REPO_DEFAULT_TIDY_CHECKS)
@@ -1095,10 +1131,23 @@ def main(argv: list[str] | None = None) -> int:
                 config_file = AGENT_TIDY_CONFIG if AGENT_TIDY_CONFIG.is_file() else None
                 checks = args.tidy_checks  # None -> use full check list in clang-tidy-agent.yaml
             _, tidy_diags = run_clang_tidy(tidy_sources, debug_db_dir, checks, config_file, root)
+            if any("clang-tidy not found on PATH" in d for d in tidy_diags):
+                not_run.append("clang-tidy (not found on PATH)")
 
-    if not args.no_ir_clones and debug_db_dir is not None and tidy_sources:
-        ir_fps = compute_ir_fingerprints_for_sources(tidy_sources, debug_db_dir, root)
-        all_findings.extend(find_ir_clones(ir_fps))
+        if not args.no_ir_clones and tidy_sources:
+            ir_fps, ir_failures = compute_ir_fingerprints_for_sources(tidy_sources, debug_db_dir, root)
+            for rel, detail in ir_failures:
+                all_findings.append(
+                    Finding(
+                        severity="FAIL",
+                        rule_id="DD-IR-COMPILE-FAILED",
+                        path=rel,
+                        line=1,
+                        message=f"LLVM IR compile failed: {detail}",
+                    )
+                )
+                not_run.append(f"IR compile failed: {rel}")
+            all_findings.extend(find_ir_clones(ir_fps))
 
     fails = [f for f in all_findings if f.severity == "FAIL"]
     flags = [f for f in all_findings if f.severity == "FLAG"]
@@ -1116,9 +1165,11 @@ def main(argv: list[str] | None = None) -> int:
         status = "FAIL"
         exit_code = 1
 
+    not_run_text = "; ".join(not_run) if not_run else "none"
     print(
         f"audit_diff: {status} — {len(targets)} file(s) scanned, {len(tidy_sources)} TU(s) tidied | "
-        f"{len(fails)} fail(s), {len(flags)} review flag(s), {len(tidy_diags)} clang-tidy diagnostic(s)."
+        f"{len(fails)} fail(s), {len(flags)} review flag(s), {len(tidy_diags)} clang-tidy diagnostic(s) | "
+        f"not run: {not_run_text}."
     )
     return exit_code
 
