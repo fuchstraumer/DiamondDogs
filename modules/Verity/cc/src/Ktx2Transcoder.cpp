@@ -1,5 +1,6 @@
 #include "verity/cook/Ktx2Transcoder.hpp"
 #include "ImageDataFormats.hpp"
+#include "content/BinaryIo.hpp"
 #if defined(__clang__)
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"
@@ -42,12 +43,20 @@ struct TranscodeFormatSpec
     bool IsBlockCompressed{ false };
 };
 
+struct R16Ktx2Header
+{
+    uint32_t Width{ 0u };
+    uint32_t Height{ 0u };
+    uint32_t LevelCount{ 0u };
+    uint32_t Supercompression{ 0u };
+};
+
 [[nodiscard]] bool ResolveTranscodeFormat(vy::cook::TranscodeTargetFormat target_format,
                                           TranscodeFormatSpec& out_spec) noexcept;
 void EnsureTranscoderInitialized() noexcept;
-[[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept;
-[[nodiscard]] uint64_t ReadU64LE(std::span<const std::byte> bytes, size_t offset) noexcept;
 [[nodiscard]] bool HasKtx2Magic(std::span<const std::byte> bytes) noexcept;
+[[nodiscard]] vy::cook::Ktx2TranscodeError ParseRawR16Header(const foundation::content::BinaryReader& reader,
+                                                             R16Ktx2Header& out_header) noexcept;
 [[nodiscard]] std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeRawR16Ktx2(
     std::span<const std::byte> ktx2_bytes);
 } // namespace
@@ -119,7 +128,13 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
         return std::unexpected(Ktx2TranscodeError::InvalidKtx2Header);
     }
 
-    const uint32_t vkFormat = ReadU32LE(ktx2_bytes, 12u);
+    uint32_t vkFormat = 0u;
+    const foundation::content::BinaryReader reader{ ktx2_bytes };
+
+    if (!reader.ReadU32At(12u, vkFormat))
+    {
+        return std::unexpected(Ktx2TranscodeError::InvalidKtx2Header);
+    }
 
     if (target_format == TranscodeTargetFormat::R16Unorm)
     {
@@ -251,20 +266,6 @@ void EnsureTranscoderInitialized() noexcept
     (void)initialized;
 }
 
-uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
-{
-    return static_cast<uint32_t>(bytes[offset]) |
-           (static_cast<uint32_t>(bytes[offset + 1u]) << 8u) |
-           (static_cast<uint32_t>(bytes[offset + 2u]) << 16u) |
-           (static_cast<uint32_t>(bytes[offset + 3u]) << 24u);
-}
-
-uint64_t ReadU64LE(std::span<const std::byte> bytes, size_t offset) noexcept
-{
-    return static_cast<uint64_t>(ReadU32LE(bytes, offset)) |
-           (static_cast<uint64_t>(ReadU32LE(bytes, offset + 4u)) << 32u);
-}
-
 bool HasKtx2Magic(std::span<const std::byte> bytes) noexcept
 {
     if (bytes.size() < k_Ktx2HeaderBytes)
@@ -272,48 +273,68 @@ bool HasKtx2Magic(std::span<const std::byte> bytes) noexcept
         return false;
     }
 
-    for (size_t i = 0u; i < k_Ktx2Identifier.size(); ++i)
+    foundation::content::BinaryReader reader{ bytes };
+    return reader.MatchMagicBytes(k_Ktx2Identifier);
+}
+
+vy::cook::Ktx2TranscodeError ParseRawR16Header(const foundation::content::BinaryReader& reader,
+                                               R16Ktx2Header& out_header) noexcept
+{
+    uint32_t levelCountRaw = 0u;
+
+    if (!reader.ReadU32At(20u, out_header.Width) ||
+        !reader.ReadU32At(24u, out_header.Height) ||
+        !reader.ReadU32At(40u, levelCountRaw) ||
+        !reader.ReadU32At(44u, out_header.Supercompression))
     {
-        if (static_cast<uint8_t>(bytes[i]) != k_Ktx2Identifier[i])
-        {
-            return false;
-        }
+        return vy::cook::Ktx2TranscodeError::InvalidKtx2Header;
     }
 
-    return true;
+    out_header.LevelCount = std::max(1u, levelCountRaw);
+    const int maxMipLevels = std::bit_width(std::max(out_header.Width, out_header.Height));
+
+    if (out_header.Width == 0u ||
+        out_header.Height == 0u ||
+        out_header.Width > k_MaxR16Edge ||
+        out_header.Height > k_MaxR16Edge ||
+        std::cmp_greater(out_header.LevelCount, maxMipLevels))
+    {
+        return vy::cook::Ktx2TranscodeError::InvalidKtx2Header;
+    }
+
+    if (out_header.Supercompression != k_Ktx2SupercompressionNone &&
+        out_header.Supercompression != k_Ktx2SupercompressionZstd)
+    {
+        return vy::cook::Ktx2TranscodeError::UnsupportedFormat;
+    }
+
+    const size_t levelIndexEnd =
+        k_Ktx2HeaderBytes + (static_cast<size_t>(out_header.LevelCount) * k_Ktx2LevelEntryBytes);
+
+    if (reader.Size() < levelIndexEnd)
+    {
+        return vy::cook::Ktx2TranscodeError::InvalidKtx2Header;
+    }
+
+    return vy::cook::Ktx2TranscodeError::Success;
 }
 
 std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeRawR16Ktx2(
     std::span<const std::byte> ktx2_bytes)
 {
-    const uint32_t pixelWidth = ReadU32LE(ktx2_bytes, 20u);
-    const uint32_t pixelHeight = ReadU32LE(ktx2_bytes, 24u);
-    const uint32_t levelCountRaw = ReadU32LE(ktx2_bytes, 40u);
-    const uint32_t supercompression = ReadU32LE(ktx2_bytes, 44u);
-    const uint32_t levelCount = std::max(1u, levelCountRaw);
+    const foundation::content::BinaryReader reader{ ktx2_bytes };
+    R16Ktx2Header header{};
+    const vy::cook::Ktx2TranscodeError headerErr = ParseRawR16Header(reader, header);
 
-    const int maxMipLevels = std::bit_width(std::max(pixelWidth, pixelHeight));
-
-    if (pixelWidth == 0u ||
-        pixelHeight == 0u ||
-        pixelWidth > k_MaxR16Edge ||
-        pixelHeight > k_MaxR16Edge ||
-        std::cmp_greater(levelCount, maxMipLevels))
+    if (headerErr != vy::cook::Ktx2TranscodeError::Success)
     {
-        return std::unexpected(vy::cook::Ktx2TranscodeError::InvalidKtx2Header);
+        return std::unexpected(headerErr);
     }
 
-    if (supercompression != k_Ktx2SupercompressionNone && supercompression != k_Ktx2SupercompressionZstd)
-    {
-        return std::unexpected(vy::cook::Ktx2TranscodeError::UnsupportedFormat);
-    }
-
-    const size_t levelIndexEnd = k_Ktx2HeaderBytes + (static_cast<size_t>(levelCount) * k_Ktx2LevelEntryBytes);
-
-    if (ktx2_bytes.size() < levelIndexEnd)
-    {
-        return std::unexpected(vy::cook::Ktx2TranscodeError::InvalidKtx2Header);
-    }
+    const uint32_t pixelWidth = header.Width;
+    const uint32_t pixelHeight = header.Height;
+    const uint32_t levelCount = header.LevelCount;
+    const uint32_t supercompression = header.Supercompression;
 
     vy::cook::TranscodedTexture output{};
     output.Width = static_cast<int32_t>(pixelWidth);
@@ -327,9 +348,16 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
     for (uint32_t level = 0u; level < levelCount; ++level)
     {
         const size_t entryOffset = k_Ktx2HeaderBytes + (static_cast<size_t>(level) * k_Ktx2LevelEntryBytes);
-        const uint64_t byteOffset = ReadU64LE(ktx2_bytes, entryOffset);
-        const uint64_t byteLength = ReadU64LE(ktx2_bytes, entryOffset + 8u);
-        const uint64_t uncompressedLength = ReadU64LE(ktx2_bytes, entryOffset + 16u);
+        uint64_t byteOffset = 0u;
+        uint64_t byteLength = 0u;
+        uint64_t uncompressedLength = 0u;
+
+        if (!reader.ReadU64At(entryOffset, byteOffset) ||
+            !reader.ReadU64At(entryOffset + 8u, byteLength) ||
+            !reader.ReadU64At(entryOffset + 16u, uncompressedLength))
+        {
+            return std::unexpected(vy::cook::Ktx2TranscodeError::InvalidKtx2Header);
+        }
 
         if (byteOffset > ktx2_bytes.size() || byteLength > (ktx2_bytes.size() - byteOffset))
         {

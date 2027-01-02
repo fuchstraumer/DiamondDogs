@@ -23,7 +23,6 @@ struct FbxMeshExtractParams
     std::string SourceNodeFilter;
     float UnitScaleMeters{ 1.0f };
     bool KeepTangents{ true };
-    bool SimulateCrash{ false };
 };
 } // namespace vy::cook
 
@@ -42,7 +41,6 @@ struct Describe<vy::cook::FbxMeshExtractParams>
                          &T::UnitScaleMeters,
                          FieldMetadata{ .Range = FieldRange{ 1.0e-4, 1.0e4 } } },
         Field<T, bool>{ "KeepTangents", &T::KeepTangents },
-        Field<T, bool>{ "SimulateCrash", &T::SimulateCrash },
     };
 };
 } // namespace foundation::reflect
@@ -53,7 +51,7 @@ namespace vy::cook
 struct FbxMeshExtractKind
 {
     static constexpr std::string_view Name{ "vy.FbxMeshExtract" };
-    static constexpr uint32_t Version{ (k_UfbxVersionPin * 100u) + 2u };
+    static constexpr uint32_t Version{ (k_UfbxVersionPin * 100u) + 3u };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<FbxMeshExtractParams>() };
     static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };

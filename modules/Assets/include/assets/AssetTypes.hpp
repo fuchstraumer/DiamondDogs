@@ -25,8 +25,6 @@ enum class TextureSourceFormat : uint8_t
     Exr = 5,
 };
 
-[[nodiscard]] std::string_view ToString(TextureSourceFormat format) noexcept;
-
 /** @brief Transfer function of an asset::Texture2D source payload. */
 enum class TextureColorSpace : uint8_t
 {
@@ -34,8 +32,6 @@ enum class TextureColorSpace : uint8_t
     Linear = 1,
     Srgb = 2,
 };
-
-[[nodiscard]] std::string_view ToString(TextureColorSpace color_space) noexcept;
 
 /** @brief Channel semantics of an asset::Texture2D source payload. */
 enum class TextureChannelLayout : uint8_t
@@ -49,8 +45,6 @@ enum class TextureChannelLayout : uint8_t
     SingleChannel = 6,
 };
 
-[[nodiscard]] std::string_view ToString(TextureChannelLayout layout) noexcept;
-
 /** @brief Mipmap and sampler wrap policy for an asset::Texture2D. */
 enum class TextureAddressMode : uint8_t
 {
@@ -59,8 +53,6 @@ enum class TextureAddressMode : uint8_t
     Clamp = 2,
 };
 
-[[nodiscard]] std::string_view ToString(TextureAddressMode mode) noexcept;
-
 /** @brief Tangent-space green-channel convention for normal maps. */
 enum class NormalYConvention : uint8_t
 {
@@ -68,8 +60,6 @@ enum class NormalYConvention : uint8_t
     OpenGlPositiveY = 1,
     DirectXNegativeY = 2,
 };
-
-[[nodiscard]] std::string_view ToString(NormalYConvention convention) noexcept;
 
 /** @brief Authored 2D texture asset referencing an immutable source image or pre-packed KTX2 blob. */
 struct Texture2D
@@ -98,8 +88,6 @@ enum class MaterialShadingModel : uint8_t
     Unlit = 3,
 };
 
-[[nodiscard]] std::string_view ToString(MaterialShadingModel model) noexcept;
-
 /** @brief Surface opacity handling for an asset::Material. */
 enum class MaterialAlphaMode : uint8_t
 {
@@ -107,8 +95,6 @@ enum class MaterialAlphaMode : uint8_t
     Opaque = 1,
     Mask = 2,
 };
-
-[[nodiscard]] std::string_view ToString(MaterialAlphaMode mode) noexcept;
 
 /** @brief Describes how AO, roughness, metalness, and displacement maps are supplied on an asset::Material. */
 enum class MaterialSurfacePacking : uint8_t
@@ -118,8 +104,6 @@ enum class MaterialSurfacePacking : uint8_t
     MegascansOrd = 2,
     GltfOrm = 3,
 };
-
-[[nodiscard]] std::string_view ToString(MaterialSurfacePacking packing) noexcept;
 
 /** @brief Authored PBR material asset. Supports Verity prototypes to form material instance chains. */
 struct Material
@@ -164,8 +148,6 @@ enum class MeshSourceFormat : uint8_t
     MegapackMeshV3 = 3,
 };
 
-[[nodiscard]] std::string_view ToString(MeshSourceFormat format) noexcept;
-
 /** @brief Hint describing how sub-nodes in a source mesh are arranged. */
 enum class MeshSubObjectLayout : uint8_t
 {
@@ -174,8 +156,6 @@ enum class MeshSubObjectLayout : uint8_t
     Variants = 2,
     Assembly = 3,
 };
-
-[[nodiscard]] std::string_view ToString(MeshSubObjectLayout layout) noexcept;
 
 /** @brief Maps one named material slot of an asset::StaticMesh to its default asset::Material. */
 struct StaticMeshSlot

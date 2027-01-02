@@ -63,7 +63,6 @@ struct BasisEncodeParams
     int32_t MaxResolution{ 4096 };
     bool WrapMips{ true };
     bool FlipNormalY{ false };
-    bool SimulateCrash{ false };
 };
 } // namespace vy::cook
 
@@ -117,7 +116,6 @@ struct Describe<vy::cook::BasisEncodeParams>
                            FieldMetadata{ .Range = FieldRange{ 16.0, 4096.0 } } },
         Field<T, bool>{ "WrapMips", &T::WrapMips },
         Field<T, bool>{ "FlipNormalY", &T::FlipNormalY },
-        Field<T, bool>{ "SimulateCrash", &T::SimulateCrash },
     };
 };
 } // namespace foundation::reflect
@@ -128,7 +126,7 @@ namespace vy::cook
 struct BasisEncodeKind
 {
     static constexpr std::string_view Name{ "vy.BasisTextureEncode" };
-    static constexpr uint32_t Version{ (k_BasisEncoderLibVersionPin * 100u) + 2u };
+    static constexpr uint32_t Version{ (k_BasisEncoderLibVersionPin * 100u) + 3u };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<BasisEncodeParams>() };
     static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };

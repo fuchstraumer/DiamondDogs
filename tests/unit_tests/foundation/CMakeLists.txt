@@ -12,6 +12,7 @@ set(FOUNDATION_TEST_SOURCES
     cli/test_command_line.cpp
 
     # Content key tests
+    content/test_binary_io.cpp
     content/test_bytes_sink.cpp
     content/test_encode.cpp
     content/test_encode_erased.cpp

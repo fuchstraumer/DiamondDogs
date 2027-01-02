@@ -4,11 +4,11 @@
 #include "KindRegistry.hpp"
 #include "ToolRun.hpp"
 #include "async/Task.hpp"
+#include "content/BinaryIo.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -33,8 +33,6 @@ constexpr size_t k_MaxEncodedSourceBytes = 256ull * 1024ull * 1024ull;
 constexpr uint64_t k_BaseRamBytes = 128ull * 1024ull * 1024ull;
 constexpr uint64_t k_MaxRamEstimateBytes = 2048ull * 1024ull * 1024ull;
 
-void WriteU32LE(std::vector<std::byte>& out, uint32_t value);
-[[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept;
 [[nodiscard]] std::string_view InputFormatCliArg(vy::cook::BasisInputFormat format) noexcept;
 [[nodiscard]] std::string_view InputFileName(vy::cook::BasisInputFormat format) noexcept;
 [[nodiscard]] bool ValidateBasisInputs(const vy::cook::BasisEncodeParams& params,
@@ -61,40 +59,35 @@ std::vector<std::byte> MakeRawRgbaImageBytes(int32_t width,
         return {};
     }
 
-    std::vector<std::byte> result;
-    result.reserve(k_DdtxHeaderBytes + expectedBytes);
-    result.insert(result.end(), k_DdtxMagic.begin(), k_DdtxMagic.end());
-    WriteU32LE(result, static_cast<uint32_t>(width));
-    WriteU32LE(result, static_cast<uint32_t>(height));
-    WriteU32LE(result, 0u);
-
-    const size_t headerEnd = result.size();
-    result.resize(headerEnd + expectedBytes);
-    std::memcpy(result.data() + headerEnd, rgba.data(), expectedBytes);
-    return result;
+    foundation::content::BinaryWriter writer;
+    writer.Reserve(k_DdtxHeaderBytes + expectedBytes);
+    writer.WriteBytes(k_DdtxMagic);
+    writer.WriteU32(static_cast<uint32_t>(width));
+    writer.WriteU32(static_cast<uint32_t>(height));
+    writer.WriteU32(0u);
+    writer.WriteTrivialSpan<uint8_t>(rgba);
+    return writer.TakeBytes();
 }
 
 bool ReadRawRgbaImageHeader(std::span<const std::byte> bytes,
                             RawRgbaImageHeader& out_header) noexcept
 {
     out_header = {};
+    foundation::content::BinaryReader reader{ bytes };
 
-    if (bytes.size() < k_DdtxHeaderBytes)
+    if (bytes.size() < k_DdtxHeaderBytes || !reader.MatchMagic(k_DdtxMagic))
     {
         return false;
     }
 
-    for (size_t i = 0; i < k_DdtxMagic.size(); ++i)
-    {
-        if (bytes[i] != k_DdtxMagic[i])
-        {
-            return false;
-        }
-    }
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t reserved = 0u;
 
-    const uint32_t width = ReadU32LE(bytes, 4);
-    const uint32_t height = ReadU32LE(bytes, 8);
-    const uint32_t reserved = ReadU32LE(bytes, 12);
+    if (!reader.ReadU32(width) || !reader.ReadU32(height) || !reader.ReadU32(reserved))
+    {
+        return false;
+    }
 
     if (reserved != 0u ||
         width < static_cast<uint32_t>(k_MinDimension) ||
@@ -191,11 +184,6 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
     run.Arguments.push_back("--pack-level=" + std::to_string(params.PackLevel));
     run.Arguments.emplace_back("--threads=2");
 
-    if (params.SimulateCrash)
-    {
-        run.Arguments.emplace_back("--crash");
-    }
-
     run.InputFiles.push_back(cc::ToolInputFile{
         .Name = inputName,
         .Bytes = sourceBytes,
@@ -211,18 +199,14 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
 
     if (result.Outputs.size() != 1u)
     {
-        context.Report(cc::Diagnostic{
-            .Level = cc::Severity::Error,
-            .Code = cc::DiagnosticCode::ToolFailed,
-            .Nodes = {},
-            .FieldPath = {},
-            .Message = "VerityBasisEncoder did not return the expected KTX2 output file",
-        });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::ToolFailed,
+                              {},
+                              "VerityBasisEncoder did not return the expected KTX2 output file");
     }
 
     context.SetOutput(0, std::move(result.Outputs[0]));
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return cc::SucceedRun();
 #else
     (void)context;
     co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
@@ -232,22 +216,6 @@ foundation::Task<cc::KindResult> BasisEncodeKind::Run(const Params& params,
 
 namespace
 {
-void WriteU32LE(std::vector<std::byte>& out, uint32_t value)
-{
-    out.push_back(static_cast<std::byte>(value & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
-}
-
-uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
-{
-    return static_cast<uint32_t>(bytes[offset]) |
-           (static_cast<uint32_t>(bytes[offset + 1u]) << 8u) |
-           (static_cast<uint32_t>(bytes[offset + 2u]) << 16u) |
-           (static_cast<uint32_t>(bytes[offset + 3u]) << 24u);
-}
-
 std::string_view InputFormatCliArg(vy::cook::BasisInputFormat format) noexcept
 {
     switch (format)

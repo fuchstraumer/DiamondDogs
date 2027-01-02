@@ -1,5 +1,6 @@
 #include "FieldKinds.hpp"
 #include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
@@ -18,10 +19,6 @@
 namespace
 {
     constexpr size_t k_HeaderBytes{ 2 * sizeof(uint32_t) };
-
-    [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
-
-    [[nodiscard]] cc::KindResult SucceedRun() noexcept;
 }
 
 static_assert(cc::Kind<cc::field::ConstKind>);
@@ -37,7 +34,7 @@ namespace cc::field
 
         Artifact artifact;
         artifact.Kind = ArtifactKind::CpuBytes;
-        artifact.Bytes.resize(k_HeaderBytes + sampleCount * sizeof(float));
+        artifact.Bytes.resize(k_HeaderBytes + (sampleCount * sizeof(float)));
 
         std::byte* bytes = artifact.Bytes.data();
         std::memcpy(bytes, &field.Width, sizeof(uint32_t));
@@ -70,7 +67,7 @@ namespace cc::field
                                                "samples", field.Width, field.Height, k_MaxSampleCount));
         }
 
-        const uint64_t expectedBytes = k_HeaderBytes + sampleCount * sizeof(float);
+        const uint64_t expectedBytes = k_HeaderBytes + (sampleCount * sizeof(float));
 
         if (stored.size() != expectedBytes)
         {
@@ -117,7 +114,7 @@ namespace cc::field
 
         for (float& sample : source->Samples)
         {
-            sample = sample * params.Scale + params.Bias;
+            sample = (sample * params.Scale) + params.Bias;
         }
 
         context.SetOutput(0, MakeFieldArtifact(*source));
@@ -193,24 +190,5 @@ namespace cc::field
         }
 
         return diagnostics;
-    }
-}
-
-namespace
-{
-    cc::KindResult FailRun(cc::Context& context, std::string message)
-    {
-        context.Report(cc::Diagnostic
-        {
-            .Level = cc::Severity::Error,
-            .Message = std::move(message),
-        });
-
-        return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    cc::KindResult SucceedRun() noexcept
-    {
-        return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
     }
 }

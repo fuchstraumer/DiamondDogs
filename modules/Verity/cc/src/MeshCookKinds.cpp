@@ -5,6 +5,7 @@
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
 #include "async/WorkerThreads.hpp"
+#include "content/BinaryIo.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "meshoptimizer.h"
@@ -12,7 +13,6 @@
 #include "verity/cook/CanonicalMesh.hpp"
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -20,6 +20,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -55,32 +56,13 @@ struct WorkerCookOutcome
     std::string ErrorMessage;
 };
 
-void AppendU32(std::vector<std::byte>& out, uint32_t value);
-void AppendFloat(std::vector<std::byte>& out, float value);
-void AppendFloat3(std::vector<std::byte>& out, const math::Float3& value);
-void AppendBounds(std::vector<std::byte>& out, const vy::cook::CanonicalBounds& bounds);
-void AppendString(std::vector<std::byte>& out, std::string_view text);
-
-[[nodiscard]] bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept;
-[[nodiscard]] bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept;
-[[nodiscard]] bool ReadFloat3(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              math::Float3& out_value) noexcept;
-[[nodiscard]] bool ReadBounds(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              vy::cook::CanonicalBounds& out_bounds) noexcept;
-[[nodiscard]] bool ReadString(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              std::string& out_text);
-
+[[nodiscard]] cc::KindResult FinishWorkerOutcome(WorkerCookOutcome&& outcome, cc::Context& context);
 [[nodiscard]] vy::cook::CookedMeshError ValidateCookedMeshlets(const vy::cook::CookedMesh& mesh) noexcept;
 [[nodiscard]] vy::cook::CookedMeshError ValidateCookedParts(const vy::cook::CookedMesh& mesh) noexcept;
-[[nodiscard]] bool ReadCookedParts(std::span<const std::byte> bytes,
-                                   size_t& cursor,
+[[nodiscard]] bool ReadCookedParts(foundation::content::BinaryReader& reader,
                                    uint32_t part_count,
                                    std::vector<vy::cook::CookedMeshPart>& out_parts);
-[[nodiscard]] bool ReadCookedPayloadArrays(std::span<const std::byte> bytes,
-                                           size_t& cursor,
+[[nodiscard]] bool ReadCookedPayloadArrays(foundation::content::BinaryReader& reader,
                                            uint32_t vertex_count,
                                            uint32_t index_count,
                                            uint32_t meshlet_count,
@@ -211,83 +193,58 @@ std::vector<std::byte> WriteCookedMesh(const CookedMesh& mesh)
         return {};
     }
 
-    std::vector<std::byte> out;
-    out.reserve(k_DdmkHeaderBytes +
-                (mesh.Vertices.size() * 48u) +
-                (mesh.Indices.size() * sizeof(uint32_t)) +
-                (mesh.Meshlets.size() * 60u) +
-                (mesh.MeshletVertices.size() * sizeof(uint32_t)) +
-                mesh.MeshletTriangles.size());
+    static_assert(sizeof(CanonicalBounds) == 40u);
+    static_assert(std::is_trivially_copyable_v<CanonicalBounds>);
+    static_assert(sizeof(CanonicalVertex) == 48u);
+    static_assert(std::is_trivially_copyable_v<CanonicalVertex>);
+    static_assert(sizeof(CookedMeshlet) == 60u);
+    static_assert(std::is_trivially_copyable_v<CookedMeshlet>);
 
-    out.insert(out.end(), k_DdmkMagic.begin(), k_DdmkMagic.end());
-    AppendU32(out, k_CookedMeshVersion);
-    AppendU32(out, static_cast<uint32_t>(mesh.Parts.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.Vertices.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.Indices.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.Meshlets.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.MeshletVertices.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.MeshletTriangles.size()));
-    AppendU32(out, 0u);
-    AppendBounds(out, mesh.Bounds);
+    foundation::content::BinaryWriter writer;
+    writer.Reserve(k_DdmkHeaderBytes +
+                   (mesh.Vertices.size() * sizeof(CanonicalVertex)) +
+                   (mesh.Indices.size() * sizeof(uint32_t)) +
+                   (mesh.Meshlets.size() * sizeof(CookedMeshlet)) +
+                   (mesh.MeshletVertices.size() * sizeof(uint32_t)) +
+                   mesh.MeshletTriangles.size());
+
+    writer.WriteBytes(k_DdmkMagic);
+    writer.WriteU32(k_CookedMeshVersion);
+    writer.WriteU32(static_cast<uint32_t>(mesh.Parts.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.Vertices.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.Indices.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.Meshlets.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.MeshletVertices.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.MeshletTriangles.size()));
+    writer.WriteU32(0u);
+    writer.WriteTrivial(mesh.Bounds);
 
     for (const CookedMeshPart& part : mesh.Parts)
     {
-        AppendU32(out, static_cast<uint32_t>(part.MaterialSlotIndex));
-        AppendU32(out, static_cast<uint32_t>(part.VertexOffset));
-        AppendU32(out, static_cast<uint32_t>(part.VertexCount));
-        AppendU32(out, static_cast<uint32_t>(part.Lods.size()));
-        AppendBounds(out, part.Bounds);
-        AppendString(out, part.NodeName);
-        AppendString(out, part.MaterialSlotName);
+        writer.WriteU32(static_cast<uint32_t>(part.MaterialSlotIndex));
+        writer.WriteU32(static_cast<uint32_t>(part.VertexOffset));
+        writer.WriteU32(static_cast<uint32_t>(part.VertexCount));
+        writer.WriteU32(static_cast<uint32_t>(part.Lods.size()));
+        writer.WriteTrivial(part.Bounds);
+        writer.WriteStringU32(part.NodeName);
+        writer.WriteStringU32(part.MaterialSlotName);
 
         for (const CookedLod& lod : part.Lods)
         {
-            AppendU32(out, static_cast<uint32_t>(lod.IndexOffset));
-            AppendU32(out, static_cast<uint32_t>(lod.IndexCount));
-            AppendFloat(out, lod.SimplificationError);
-            AppendU32(out, static_cast<uint32_t>(lod.MeshletOffset));
-            AppendU32(out, static_cast<uint32_t>(lod.MeshletCount));
+            writer.WriteU32(static_cast<uint32_t>(lod.IndexOffset));
+            writer.WriteU32(static_cast<uint32_t>(lod.IndexCount));
+            writer.WriteFloat(lod.SimplificationError);
+            writer.WriteU32(static_cast<uint32_t>(lod.MeshletOffset));
+            writer.WriteU32(static_cast<uint32_t>(lod.MeshletCount));
         }
     }
 
-    for (const CanonicalVertex& vertex : mesh.Vertices)
-    {
-        AppendFloat3(out, vertex.Position);
-        AppendFloat3(out, vertex.Normal);
-        AppendFloat(out, vertex.Tangent.x);
-        AppendFloat(out, vertex.Tangent.y);
-        AppendFloat(out, vertex.Tangent.z);
-        AppendFloat(out, vertex.Tangent.w);
-        AppendFloat(out, vertex.Uv0.x);
-        AppendFloat(out, vertex.Uv0.y);
-    }
-
-    for (const uint32_t index : mesh.Indices)
-    {
-        AppendU32(out, index);
-    }
-
-    for (const CookedMeshlet& meshlet : mesh.Meshlets)
-    {
-        AppendU32(out, meshlet.VertexOffset);
-        AppendU32(out, meshlet.TriangleOffset);
-        AppendU32(out, meshlet.VertexCount);
-        AppendU32(out, meshlet.TriangleCount);
-        AppendFloat3(out, meshlet.SphereCenter);
-        AppendFloat(out, meshlet.SphereRadius);
-        AppendFloat3(out, meshlet.ConeApex);
-        AppendFloat3(out, meshlet.ConeAxis);
-        AppendFloat(out, meshlet.ConeCutoff);
-    }
-
-    for (const uint32_t v : mesh.MeshletVertices)
-    {
-        AppendU32(out, v);
-    }
-
-    const auto* triBytes = reinterpret_cast<const std::byte*>(mesh.MeshletTriangles.data());
-    out.insert(out.end(), triBytes, triBytes + mesh.MeshletTriangles.size());
-    return out;
+    writer.WriteTrivialSpan<CanonicalVertex>(mesh.Vertices);
+    writer.WriteTrivialSpan<uint32_t>(mesh.Indices);
+    writer.WriteTrivialSpan<CookedMeshlet>(mesh.Meshlets);
+    writer.WriteTrivialSpan<uint32_t>(mesh.MeshletVertices);
+    writer.WriteTrivialSpan<uint8_t>(mesh.MeshletTriangles);
+    return writer.TakeBytes();
 }
 
 std::expected<CookedMesh, CookedMeshError> ReadCookedMesh(std::span<const std::byte> bytes)
@@ -297,15 +254,13 @@ std::expected<CookedMesh, CookedMeshError> ReadCookedMesh(std::span<const std::b
         return std::unexpected(CookedMeshError::Truncated);
     }
 
-    for (size_t i = 0u; i < k_DdmkMagic.size(); ++i)
+    foundation::content::BinaryReader reader{ bytes };
+
+    if (!reader.MatchMagic(k_DdmkMagic))
     {
-        if (bytes[i] != k_DdmkMagic[i])
-        {
-            return std::unexpected(CookedMeshError::InvalidMagic);
-        }
+        return std::unexpected(CookedMeshError::InvalidMagic);
     }
 
-    size_t cursor = 4u;
     uint32_t version = 0u;
     uint32_t partCount = 0u;
     uint32_t vertexCount = 0u;
@@ -316,15 +271,15 @@ std::expected<CookedMesh, CookedMeshError> ReadCookedMesh(std::span<const std::b
     uint32_t reserved = 0u;
     CookedMesh mesh{};
 
-    if (!ReadU32(bytes, cursor, version) ||
-        !ReadU32(bytes, cursor, partCount) ||
-        !ReadU32(bytes, cursor, vertexCount) ||
-        !ReadU32(bytes, cursor, indexCount) ||
-        !ReadU32(bytes, cursor, meshletCount) ||
-        !ReadU32(bytes, cursor, meshletVertCount) ||
-        !ReadU32(bytes, cursor, meshletTriCount) ||
-        !ReadU32(bytes, cursor, reserved) ||
-        !ReadBounds(bytes, cursor, mesh.Bounds))
+    if (!reader.ReadU32(version) ||
+        !reader.ReadU32(partCount) ||
+        !reader.ReadU32(vertexCount) ||
+        !reader.ReadU32(indexCount) ||
+        !reader.ReadU32(meshletCount) ||
+        !reader.ReadU32(meshletVertCount) ||
+        !reader.ReadU32(meshletTriCount) ||
+        !reader.ReadU32(reserved) ||
+        !reader.ReadTrivial(mesh.Bounds))
     {
         return std::unexpected(CookedMeshError::Truncated);
     }
@@ -347,9 +302,8 @@ std::expected<CookedMesh, CookedMeshError> ReadCookedMesh(std::span<const std::b
         return std::unexpected(CookedMeshError::InvalidCounts);
     }
 
-    if (!ReadCookedParts(bytes, cursor, partCount, mesh.Parts) ||
-        !ReadCookedPayloadArrays(bytes,
-                                 cursor,
+    if (!ReadCookedParts(reader, partCount, mesh.Parts) ||
+        !ReadCookedPayloadArrays(reader,
                                  vertexCount,
                                  indexCount,
                                  meshletCount,
@@ -389,28 +343,18 @@ foundation::Task<cc::KindResult> MeshOptimizeKind::Run(const Params& params,
         params.DebrisRelativeSize < 0.0f ||
         params.DebrisRelativeSize > 0.25f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "DebrisRelativeSize",
-                           .Message = "MeshOptimizeKind DebrisRelativeSize must be in [0, 0.25]",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "DebrisRelativeSize",
+                              "MeshOptimizeKind DebrisRelativeSize must be in [0, 0.25]");
     }
 
     if (params.OverdrawThreshold < 1.0f || params.OverdrawThreshold > 3.0f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "OverdrawThreshold",
-                           .Message = "MeshOptimizeKind OverdrawThreshold must be in [1.0, 3.0]",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "OverdrawThreshold",
+                              "MeshOptimizeKind OverdrawThreshold must be in [1.0, 3.0]");
     }
 
     const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
@@ -467,22 +411,7 @@ foundation::Task<cc::KindResult> MeshOptimizeKind::Run(const Params& params,
     };
 
     WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
-
-    if (!outcome.ErrorMessage.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = outcome.ErrorCode,
-                           .Nodes = {},
-                           .FieldPath = std::move(outcome.FieldPath),
-                           .Message = std::move(outcome.ErrorMessage),
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return FinishWorkerOutcome(std::move(outcome), context);
 }
 
 uint64_t MeshBuildLodsKind::RamBytes(const Params&, const cc::Inputs& inputs)
@@ -508,15 +437,10 @@ foundation::Task<cc::KindResult> MeshBuildLodsKind::Run(const Params& params,
         params.MaxError < 1.0e-5f ||
         params.MaxError > 1.0f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MeshBuildLodsKind parameters are out of valid range",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              {},
+                              "MeshBuildLodsKind parameters are out of valid range");
     }
 
     const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
@@ -558,22 +482,7 @@ foundation::Task<cc::KindResult> MeshBuildLodsKind::Run(const Params& params,
     };
 
     WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
-
-    if (!outcome.ErrorMessage.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = outcome.ErrorCode,
-                           .Nodes = {},
-                           .FieldPath = std::move(outcome.FieldPath),
-                           .Message = std::move(outcome.ErrorMessage),
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return FinishWorkerOutcome(std::move(outcome), context);
 }
 
 uint64_t MeshBuildMeshletsKind::RamBytes(const Params&, const cc::Inputs& inputs)
@@ -599,15 +508,10 @@ foundation::Task<cc::KindResult> MeshBuildMeshletsKind::Run(const Params& params
         params.ConeWeight < 0.0f ||
         params.ConeWeight > 1.0f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "MeshBuildMeshletsKind parameters are out of valid range",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              {},
+                              "MeshBuildMeshletsKind parameters are out of valid range");
     }
 
     const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
@@ -657,124 +561,24 @@ foundation::Task<cc::KindResult> MeshBuildMeshletsKind::Run(const Params& params
     };
 
     WorkerCookOutcome outcome = (context.Workers() != nullptr) ? (co_await context.Workers()->Run(work)) : work();
-
-    if (!outcome.ErrorMessage.empty())
-    {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = outcome.ErrorCode,
-                           .Nodes = {},
-                           .FieldPath = std::move(outcome.FieldPath),
-                           .Message = std::move(outcome.ErrorMessage),
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return FinishWorkerOutcome(std::move(outcome), context);
 }
 } // namespace vy::cook
 
 namespace
 {
-void AppendU32(std::vector<std::byte>& out, uint32_t value)
+cc::KindResult FinishWorkerOutcome(WorkerCookOutcome&& outcome, cc::Context& context)
 {
-    out.push_back(static_cast<std::byte>(value & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
-}
-
-void AppendFloat(std::vector<std::byte>& out, float value)
-{
-    AppendU32(out, std::bit_cast<uint32_t>(value));
-}
-
-void AppendFloat3(std::vector<std::byte>& out, const math::Float3& value)
-{
-    AppendFloat(out, value.x);
-    AppendFloat(out, value.y);
-    AppendFloat(out, value.z);
-}
-
-void AppendBounds(std::vector<std::byte>& out, const vy::cook::CanonicalBounds& bounds)
-{
-    AppendFloat3(out, bounds.Min);
-    AppendFloat3(out, bounds.Max);
-    AppendFloat3(out, bounds.SphereCenter);
-    AppendFloat(out, bounds.SphereRadius);
-}
-
-void AppendString(std::vector<std::byte>& out, std::string_view text)
-{
-    AppendU32(out, static_cast<uint32_t>(text.size()));
-    const auto* raw = reinterpret_cast<const std::byte*>(text.data());
-    out.insert(out.end(), raw, raw + text.size());
-}
-
-bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept
-{
-    if ((bytes.size() - cursor) < 4u)
+    if (!outcome.ErrorMessage.empty())
     {
-        return false;
+        return cc::FailRun(context,
+                           outcome.ErrorCode,
+                           std::move(outcome.FieldPath),
+                           std::move(outcome.ErrorMessage));
     }
 
-    out_value = static_cast<uint32_t>(bytes[cursor]) |
-                (static_cast<uint32_t>(bytes[cursor + 1u]) << 8u) |
-                (static_cast<uint32_t>(bytes[cursor + 2u]) << 16u) |
-                (static_cast<uint32_t>(bytes[cursor + 3u]) << 24u);
-    cursor += 4u;
-    return true;
-}
-
-bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept
-{
-    uint32_t bits = 0u;
-
-    if (!ReadU32(bytes, cursor, bits))
-    {
-        return false;
-    }
-
-    out_value = std::bit_cast<float>(bits);
-    return true;
-}
-
-bool ReadFloat3(std::span<const std::byte> bytes, size_t& cursor, math::Float3& out_value) noexcept
-{
-    return ReadFloat(bytes, cursor, out_value.x) &&
-           ReadFloat(bytes, cursor, out_value.y) &&
-           ReadFloat(bytes, cursor, out_value.z);
-}
-
-bool ReadBounds(std::span<const std::byte> bytes,
-                size_t& cursor,
-                vy::cook::CanonicalBounds& out_bounds) noexcept
-{
-    return ReadFloat3(bytes, cursor, out_bounds.Min) &&
-           ReadFloat3(bytes, cursor, out_bounds.Max) &&
-           ReadFloat3(bytes, cursor, out_bounds.SphereCenter) &&
-           ReadFloat(bytes, cursor, out_bounds.SphereRadius);
-}
-
-bool ReadString(std::span<const std::byte> bytes, size_t& cursor, std::string& out_text)
-{
-    uint32_t len = 0u;
-
-    if (!ReadU32(bytes, cursor, len) || len > static_cast<uint32_t>(k_MaxNameBytes))
-    {
-        return false;
-    }
-
-    if ((bytes.size() - cursor) < static_cast<size_t>(len))
-    {
-        return false;
-    }
-
-    out_text.assign(reinterpret_cast<const char*>(bytes.data() + cursor), static_cast<size_t>(len));
-    cursor += static_cast<size_t>(len);
-    return true;
+    context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
+    return cc::SucceedRun();
 }
 
 vy::cook::CookedMeshError ValidateCookedMeshlets(const vy::cook::CookedMesh& mesh) noexcept
@@ -883,8 +687,7 @@ vy::cook::CookedMeshError ValidateCookedParts(const vy::cook::CookedMesh& mesh) 
     return vy::cook::CookedMeshError::Success;
 }
 
-bool ReadCookedParts(std::span<const std::byte> bytes,
-                     size_t& cursor,
+bool ReadCookedParts(foundation::content::BinaryReader& reader,
                      uint32_t part_count,
                      std::vector<vy::cook::CookedMeshPart>& out_parts)
 {
@@ -898,13 +701,13 @@ bool ReadCookedParts(std::span<const std::byte> bytes,
         uint32_t vertCount = 0u;
         uint32_t lodCount = 0u;
 
-        if (!ReadU32(bytes, cursor, slotIndex) ||
-            !ReadU32(bytes, cursor, vertOffset) ||
-            !ReadU32(bytes, cursor, vertCount) ||
-            !ReadU32(bytes, cursor, lodCount) ||
-            !ReadBounds(bytes, cursor, part.Bounds) ||
-            !ReadString(bytes, cursor, part.NodeName) ||
-            !ReadString(bytes, cursor, part.MaterialSlotName) ||
+        if (!reader.ReadU32(slotIndex) ||
+            !reader.ReadU32(vertOffset) ||
+            !reader.ReadU32(vertCount) ||
+            !reader.ReadU32(lodCount) ||
+            !reader.ReadTrivial(part.Bounds) ||
+            !reader.ReadStringU32(static_cast<size_t>(k_MaxNameBytes), part.NodeName) ||
+            !reader.ReadStringU32(static_cast<size_t>(k_MaxNameBytes), part.MaterialSlotName) ||
             lodCount == 0u ||
             lodCount > 16u)
         {
@@ -924,11 +727,11 @@ bool ReadCookedParts(std::span<const std::byte> bytes,
             uint32_t mlOff = 0u;
             uint32_t mlCnt = 0u;
 
-            if (!ReadU32(bytes, cursor, idxOff) ||
-                !ReadU32(bytes, cursor, idxCnt) ||
-                !ReadFloat(bytes, cursor, lod.SimplificationError) ||
-                !ReadU32(bytes, cursor, mlOff) ||
-                !ReadU32(bytes, cursor, mlCnt))
+            if (!reader.ReadU32(idxOff) ||
+                !reader.ReadU32(idxCnt) ||
+                !reader.ReadFloat(lod.SimplificationError) ||
+                !reader.ReadU32(mlOff) ||
+                !reader.ReadU32(mlCnt))
             {
                 return false;
             }
@@ -943,8 +746,7 @@ bool ReadCookedParts(std::span<const std::byte> bytes,
     return true;
 }
 
-bool ReadCookedPayloadArrays(std::span<const std::byte> bytes,
-                             size_t& cursor,
+bool ReadCookedPayloadArrays(foundation::content::BinaryReader& reader,
                              uint32_t vertex_count,
                              uint32_t index_count,
                              uint32_t meshlet_count,
@@ -952,85 +754,12 @@ bool ReadCookedPayloadArrays(std::span<const std::byte> bytes,
                              uint32_t meshlet_tri_count,
                              vy::cook::CookedMesh& out_mesh)
 {
-    const size_t tailNeeded =
-        (static_cast<size_t>(vertex_count) * 48u) +
-        (static_cast<size_t>(index_count) * sizeof(uint32_t)) +
-        (static_cast<size_t>(meshlet_count) * 60u) +
-        (static_cast<size_t>(meshlet_vert_count) * sizeof(uint32_t)) +
-        static_cast<size_t>(meshlet_tri_count);
-
-    if ((bytes.size() - cursor) != tailNeeded)
-    {
-        return false;
-    }
-
-    out_mesh.Vertices.resize(vertex_count);
-
-    for (uint32_t i = 0u; i < vertex_count; ++i)
-    {
-        vy::cook::CanonicalVertex& vertex = out_mesh.Vertices[i];
-
-        if (!ReadFloat3(bytes, cursor, vertex.Position) ||
-            !ReadFloat3(bytes, cursor, vertex.Normal) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.x) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.y) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.z) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.w) ||
-            !ReadFloat(bytes, cursor, vertex.Uv0.x) ||
-            !ReadFloat(bytes, cursor, vertex.Uv0.y))
-        {
-            return false;
-        }
-    }
-
-    out_mesh.Indices.resize(index_count);
-
-    for (uint32_t i = 0u; i < index_count; ++i)
-    {
-        if (!ReadU32(bytes, cursor, out_mesh.Indices[i]))
-        {
-            return false;
-        }
-    }
-
-    out_mesh.Meshlets.resize(meshlet_count);
-
-    for (uint32_t i = 0u; i < meshlet_count; ++i)
-    {
-        vy::cook::CookedMeshlet& meshlet = out_mesh.Meshlets[i];
-
-        if (!ReadU32(bytes, cursor, meshlet.VertexOffset) ||
-            !ReadU32(bytes, cursor, meshlet.TriangleOffset) ||
-            !ReadU32(bytes, cursor, meshlet.VertexCount) ||
-            !ReadU32(bytes, cursor, meshlet.TriangleCount) ||
-            !ReadFloat3(bytes, cursor, meshlet.SphereCenter) ||
-            !ReadFloat(bytes, cursor, meshlet.SphereRadius) ||
-            !ReadFloat3(bytes, cursor, meshlet.ConeApex) ||
-            !ReadFloat3(bytes, cursor, meshlet.ConeAxis) ||
-            !ReadFloat(bytes, cursor, meshlet.ConeCutoff))
-        {
-            return false;
-        }
-    }
-
-    out_mesh.MeshletVertices.resize(meshlet_vert_count);
-
-    for (uint32_t i = 0u; i < meshlet_vert_count; ++i)
-    {
-        if (!ReadU32(bytes, cursor, out_mesh.MeshletVertices[i]))
-        {
-            return false;
-        }
-    }
-
-    out_mesh.MeshletTriangles.resize(meshlet_tri_count);
-
-    for (uint32_t i = 0u; i < meshlet_tri_count; ++i)
-    {
-        out_mesh.MeshletTriangles[i] = static_cast<uint8_t>(bytes[cursor + i]);
-    }
-
-    return true;
+    return reader.ReadTrivialArray<vy::cook::CanonicalVertex>(vertex_count, out_mesh.Vertices) &&
+           reader.ReadTrivialArray<uint32_t>(index_count, out_mesh.Indices) &&
+           reader.ReadTrivialArray<vy::cook::CookedMeshlet>(meshlet_count, out_mesh.Meshlets) &&
+           reader.ReadTrivialArray<uint32_t>(meshlet_vert_count, out_mesh.MeshletVertices) &&
+           reader.ReadTrivialArray<uint8_t>(meshlet_tri_count, out_mesh.MeshletTriangles) &&
+           reader.AtEnd();
 }
 
 int32_t FindRoot(std::vector<int32_t>& parent, int32_t x) noexcept

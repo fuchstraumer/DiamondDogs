@@ -12,14 +12,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace
 {
-    [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
-    [[nodiscard]] cc::KindResult SucceedRun() noexcept;
     [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
 }
 
@@ -36,7 +35,7 @@ namespace planet::patch
 
         if (!heightRes.has_value())
         {
-            co_return FailRun(context, std::format("planet.ConnectedOceanPatch: Height: {}", heightRes.error()));
+            co_return cc::FailRun(context, std::format("planet.ConnectedOceanPatch: Height: {}", heightRes.error()));
         }
 
         const int32_t width = static_cast<int32_t>(heightRes->Width);
@@ -87,7 +86,7 @@ namespace planet::patch
 
         context.SetOutput(0, PackField2D(width, height, connected));
         context.SetOutput(1, PackField2D(width, height, enclosed));
-        co_return SucceedRun();
+        co_return cc::SucceedRun();
     }
 
     foundation::Task<cc::KindResult> ExtractContinuumPatchKind::Run(const Params& params,
@@ -96,7 +95,7 @@ namespace planet::patch
     {
         if (params.RunDir.empty())
         {
-            co_return FailRun(context, "planet.ExtractContinuumPatch: RunDir is empty");
+            co_return cc::FailRun(context, "planet.ExtractContinuumPatch: RunDir is empty");
         }
 
         PatchGridSpec spec{};
@@ -114,7 +113,7 @@ namespace planet::patch
 
         if (!patchRes.has_value())
         {
-            co_return FailRun(context, std::format("planet.ExtractContinuumPatch: failed ({})", ToString(patchRes.error())));
+            co_return cc::FailRun(context, std::format("planet.ExtractContinuumPatch: failed ({})", ToString(patchRes.error())));
         }
 
         const PatchGrid2D& patch = *patchRes;
@@ -127,7 +126,7 @@ namespace planet::patch
         context.SetOutput(3, PackField2D(patch.Width, patch.Height, patch.Ocean));
         context.SetOutput(4, PackField2D(patch.Width, patch.Height, patch.EdgeInflowM2));
         context.SetOutput(5, PackField2D(patch.Width, patch.Height, patch.BasinFillKm.empty() ? emptyFill : patch.BasinFillKm));
-        co_return SucceedRun();
+        co_return cc::SucceedRun();
     }
 
     std::vector<cc::Diagnostic> RegisterPatchKinds(cc::KindRegistry& registry)
@@ -153,21 +152,6 @@ namespace planet::patch
 
 namespace
 {
-    cc::KindResult FailRun(cc::Context& context, std::string message)
-    {
-        context.Report(cc::Diagnostic
-        {
-            .Level = cc::Severity::Error,
-            .Message = std::move(message),
-        });
-        return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    cc::KindResult SucceedRun() noexcept
-    {
-        return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
-    }
-
     cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
     {
         cc::field::FieldSamples samples{};

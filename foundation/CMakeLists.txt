@@ -44,6 +44,7 @@ set(foundation_cli_source_files
     "src/cli/CommandLine.cpp")
 
 set(foundation_content_source_files
+    "include/content/BinaryIo.hpp"
     "include/content/ByteStreamSink.hpp"
     "include/content/BytesSink.hpp"
     "include/content/CanonicalSink.hpp"
@@ -56,6 +57,7 @@ set(foundation_content_source_files
     "include/content/Key.hpp"
     "include/content/RecipeKey.hpp"
     "include/content/TextSink.hpp"
+    "src/content/BinaryIo.cpp"
     "src/content/ByteStreamSink.cpp"
     "src/content/BytesSink.cpp"
     "src/content/EncodeErased.cpp"

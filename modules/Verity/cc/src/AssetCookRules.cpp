@@ -8,11 +8,14 @@
 #include "ParamsBox.hpp"
 #include "assets/AssetTypes.hpp"
 #include "async/Task.hpp"
+#include "content/BinaryIo.hpp"
+#include "content/JsonDecode.hpp"
 #include "content/Key.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "reflect/MathReflect.hpp"
+#include "reflect/TypeInfo.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
 #include "verity/cook/BasisEncodeKind.hpp"
@@ -23,11 +26,9 @@
 #include "verity/cook/SnapshotCook.hpp"
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <nlohmann/json.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -122,13 +123,8 @@ constexpr std::array<MaterialTextureSlotEntry, 9> k_MaterialTextureSlots
     MaterialTextureSlotEntry{ "HeightMap", vy::cook::CookedMaterialTextureBit::Height },
 };
 
-void AppendU32(std::vector<std::byte>& out, uint32_t value);
-void AppendFloat(std::vector<std::byte>& out, float value);
-[[nodiscard]] bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept;
-[[nodiscard]] bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept;
-[[nodiscard]] bool ParseAssetJson(const vy::cook::SnapshotCookBuilder& builder,
-                                  const vy::cook::LoweredAsset& asset,
-                                  nlohmann::json& out_json);
+[[nodiscard]] const std::string* FindAssetCookJson(const vy::cook::SnapshotCookBuilder& builder,
+                                                   const vy::cook::LoweredAsset& asset) noexcept;
 [[nodiscard]] const vy::cook::LoweredBlobBinding* FindBlobBinding(const vy::cook::LoweredAsset& asset,
                                                                   std::string_view field_path) noexcept;
 [[nodiscard]] vy::cook::CookedMaterialTextureBit FindMaterialTextureBit(std::string_view field_path) noexcept;
@@ -139,35 +135,38 @@ void AppendWarning(std::vector<vy::VerityDiagnostic>& diagnostics,
                    vy::VerityCode code,
                    std::string path,
                    std::string message);
+[[nodiscard]] vy::cook::LowerAssetResult DecodeErrorToRuleError(
+    const foundation::content::DecodeResult& decode_result,
+    std::string_view fallback_path);
 
-[[nodiscard]] asset::TextureSourceFormat ParseTextureSourceFormat(std::string_view text) noexcept;
-[[nodiscard]] asset::TextureColorSpace ParseTextureColorSpace(std::string_view text) noexcept;
-[[nodiscard]] asset::TextureChannelLayout ParseTextureChannelLayout(std::string_view text) noexcept;
-[[nodiscard]] asset::TextureAddressMode ParseTextureAddressMode(std::string_view text) noexcept;
-[[nodiscard]] asset::NormalYConvention ParseNormalYConvention(std::string_view text) noexcept;
-[[nodiscard]] asset::MeshSourceFormat ParseMeshSourceFormat(std::string_view text) noexcept;
-[[nodiscard]] asset::MeshSubObjectLayout ParseMeshSubObjectLayout(std::string_view text) noexcept;
-
-struct ParsedTexture2DOptions
+template<typename T>
+[[nodiscard]] vy::cook::LowerAssetResult DecodeCookAssetStruct(
+    const vy::cook::SnapshotCookBuilder& builder,
+    const vy::cook::LoweredAsset& asset,
+    T& out_value)
 {
-    asset::TextureSourceFormat SourceFormat{ asset::TextureSourceFormat::Invalid };
-    asset::TextureColorSpace ColorSpace{ asset::TextureColorSpace::Invalid };
-    asset::TextureChannelLayout ChannelLayout{ asset::TextureChannelLayout::Invalid };
-    asset::TextureAddressMode AddressMode{ asset::TextureAddressMode::Invalid };
-    asset::NormalYConvention NormalY{ asset::NormalYConvention::Invalid };
-    int32_t MaxResolution{ 4096 };
-};
+    const std::string* jsonText = FindAssetCookJson(builder, asset);
 
-struct ParsedStaticMeshOptions
-{
-    asset::MeshSourceFormat SourceFormat{ asset::MeshSourceFormat::Invalid };
-    std::string SourceNodeFilter;
-    float UnitScaleMeters{ 1.0f };
-    bool GenerateTangents{ true };
-    bool BuildClusters{ true };
-    int32_t MaxClusterTriangles{ 124 };
-    float DebrisRelativeSize{ 0.001f };
-};
+    if (jsonText == nullptr)
+    {
+        return MakeRuleError(vy::VerityCode::InvalidOperation,
+                             asset.Asset.ToUuidString(),
+                             "Cook asset node has no JSON payload.");
+    }
+
+    const foundation::content::DecodeResult decoded = foundation::content::DecodeJsonErased(
+        foundation::reflect::GetTypeInfo<T>(),
+        &out_value,
+        *jsonText,
+        foundation::content::k_StrictDecodeOptions);
+
+    if (!decoded.Succeeded())
+    {
+        return DecodeErrorToRuleError(decoded, asset.Asset.ToUuidString());
+    }
+
+    return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
+}
 
 [[nodiscard]] vy::cook::CookedMaterialData BuildCookedMaterialFromScalars(
     const MaterialCookScalars& decoded,
@@ -178,15 +177,11 @@ struct ParsedStaticMeshOptions
                                      std::vector<std::byte>& out_bytes);
 [[nodiscard]] std::vector<vy::cook::LoweredMaterialTextureBinding> CollectMaterialTextureBindings(
     const vy::cook::LoweredAsset& material_asset);
-[[nodiscard]] vy::cook::LowerAssetResult ParseAndValidateTexture2DOptions(
-    const nlohmann::json& data,
-    ParsedTexture2DOptions& out_opts);
-[[nodiscard]] vy::cook::LowerAssetResult ParseAndValidateStaticMeshOptions(
-    const nlohmann::json& data,
-    ParsedStaticMeshOptions& out_opts);
+[[nodiscard]] vy::cook::LowerAssetResult ValidateTexture2DCookOptions(const asset::Texture2D& texture);
+[[nodiscard]] vy::cook::LowerAssetResult ValidateStaticMeshCookOptions(const asset::StaticMesh& mesh);
 [[nodiscard]] vy::cook::LowerAssetResult AddStaticMeshExtractNode(
     vy::cook::SnapshotCookBuilder& builder,
-    const ParsedStaticMeshOptions& opts,
+    const asset::StaticMesh& mesh,
     uint32_t source_node_index,
     const vy::cook::CoreAssetCookTools* tools,
     uint32_t& out_extract_node);
@@ -234,37 +229,37 @@ std::vector<std::byte> WriteCookedMaterial(const CookedMaterialData& material)
         return {};
     }
 
-    std::vector<std::byte> out;
-    out.reserve(k_DdmtBytes);
+    foundation::content::BinaryWriter writer;
+    writer.Reserve(k_DdmtBytes);
 
-    out.insert(out.end(), k_DdmtMagic.begin(), k_DdmtMagic.end());
-    AppendU32(out, k_CookedMaterialVersion);
+    writer.WriteBytes(k_DdmtMagic);
+    writer.WriteU32(k_CookedMaterialVersion);
     const uint32_t packedFlags =
         static_cast<uint32_t>(material.ShadingModel) |
         (static_cast<uint32_t>(material.AlphaMode) << 8u) |
         (static_cast<uint32_t>(material.SurfacePacking) << 16u) |
         (material.DoubleSided ? (1u << 24u) : 0u);
-    AppendU32(out, packedFlags);
-    AppendU32(out, material.BoundTexturesMask);
-    AppendFloat(out, material.AlphaCutoff);
-    AppendFloat(out, material.BaseColorFactor.x);
-    AppendFloat(out, material.BaseColorFactor.y);
-    AppendFloat(out, material.BaseColorFactor.z);
-    AppendFloat(out, material.Opacity);
-    AppendFloat(out, material.RoughnessFactor);
-    AppendFloat(out, material.MetalnessFactor);
-    AppendFloat(out, material.AoStrength);
-    AppendFloat(out, material.NormalStrength);
-    AppendFloat(out, material.CavityStrength);
-    AppendFloat(out, material.EmissiveColor.x);
-    AppendFloat(out, material.EmissiveColor.y);
-    AppendFloat(out, material.EmissiveColor.z);
-    AppendFloat(out, material.EmissiveIntensity);
-    AppendFloat(out, material.UvScale.x);
-    AppendFloat(out, material.UvScale.y);
-    AppendFloat(out, material.UvOffset.x);
-    AppendFloat(out, material.UvOffset.y);
-    return out;
+    writer.WriteU32(packedFlags);
+    writer.WriteU32(material.BoundTexturesMask);
+    writer.WriteFloat(material.AlphaCutoff);
+    writer.WriteFloat(material.BaseColorFactor.x);
+    writer.WriteFloat(material.BaseColorFactor.y);
+    writer.WriteFloat(material.BaseColorFactor.z);
+    writer.WriteFloat(material.Opacity);
+    writer.WriteFloat(material.RoughnessFactor);
+    writer.WriteFloat(material.MetalnessFactor);
+    writer.WriteFloat(material.AoStrength);
+    writer.WriteFloat(material.NormalStrength);
+    writer.WriteFloat(material.CavityStrength);
+    writer.WriteFloat(material.EmissiveColor.x);
+    writer.WriteFloat(material.EmissiveColor.y);
+    writer.WriteFloat(material.EmissiveColor.z);
+    writer.WriteFloat(material.EmissiveIntensity);
+    writer.WriteFloat(material.UvScale.x);
+    writer.WriteFloat(material.UvScale.y);
+    writer.WriteFloat(material.UvOffset.x);
+    writer.WriteFloat(material.UvOffset.y);
+    return writer.TakeBytes();
 }
 
 std::expected<CookedMaterialData, CookedMaterialError> ReadCookedMaterial(std::span<const std::byte> bytes)
@@ -274,40 +269,38 @@ std::expected<CookedMaterialData, CookedMaterialError> ReadCookedMaterial(std::s
         return std::unexpected(CookedMaterialError::Truncated);
     }
 
-    for (size_t i = 0u; i < k_DdmtMagic.size(); ++i)
+    foundation::content::BinaryReader reader{ bytes };
+
+    if (!reader.MatchMagic(k_DdmtMagic))
     {
-        if (bytes[i] != k_DdmtMagic[i])
-        {
-            return std::unexpected(CookedMaterialError::InvalidMagic);
-        }
+        return std::unexpected(CookedMaterialError::InvalidMagic);
     }
 
-    size_t cursor = 4u;
     uint32_t version = 0u;
     uint32_t packedFlags = 0u;
     CookedMaterialData out{};
 
-    if (!ReadU32(bytes, cursor, version) ||
-        !ReadU32(bytes, cursor, packedFlags) ||
-        !ReadU32(bytes, cursor, out.BoundTexturesMask) ||
-        !ReadFloat(bytes, cursor, out.AlphaCutoff) ||
-        !ReadFloat(bytes, cursor, out.BaseColorFactor.x) ||
-        !ReadFloat(bytes, cursor, out.BaseColorFactor.y) ||
-        !ReadFloat(bytes, cursor, out.BaseColorFactor.z) ||
-        !ReadFloat(bytes, cursor, out.Opacity) ||
-        !ReadFloat(bytes, cursor, out.RoughnessFactor) ||
-        !ReadFloat(bytes, cursor, out.MetalnessFactor) ||
-        !ReadFloat(bytes, cursor, out.AoStrength) ||
-        !ReadFloat(bytes, cursor, out.NormalStrength) ||
-        !ReadFloat(bytes, cursor, out.CavityStrength) ||
-        !ReadFloat(bytes, cursor, out.EmissiveColor.x) ||
-        !ReadFloat(bytes, cursor, out.EmissiveColor.y) ||
-        !ReadFloat(bytes, cursor, out.EmissiveColor.z) ||
-        !ReadFloat(bytes, cursor, out.EmissiveIntensity) ||
-        !ReadFloat(bytes, cursor, out.UvScale.x) ||
-        !ReadFloat(bytes, cursor, out.UvScale.y) ||
-        !ReadFloat(bytes, cursor, out.UvOffset.x) ||
-        !ReadFloat(bytes, cursor, out.UvOffset.y))
+    if (!reader.ReadU32(version) ||
+        !reader.ReadU32(packedFlags) ||
+        !reader.ReadU32(out.BoundTexturesMask) ||
+        !reader.ReadFloat(out.AlphaCutoff) ||
+        !reader.ReadFloat(out.BaseColorFactor.x) ||
+        !reader.ReadFloat(out.BaseColorFactor.y) ||
+        !reader.ReadFloat(out.BaseColorFactor.z) ||
+        !reader.ReadFloat(out.Opacity) ||
+        !reader.ReadFloat(out.RoughnessFactor) ||
+        !reader.ReadFloat(out.MetalnessFactor) ||
+        !reader.ReadFloat(out.AoStrength) ||
+        !reader.ReadFloat(out.NormalStrength) ||
+        !reader.ReadFloat(out.CavityStrength) ||
+        !reader.ReadFloat(out.EmissiveColor.x) ||
+        !reader.ReadFloat(out.EmissiveColor.y) ||
+        !reader.ReadFloat(out.EmissiveColor.z) ||
+        !reader.ReadFloat(out.EmissiveIntensity) ||
+        !reader.ReadFloat(out.UvScale.x) ||
+        !reader.ReadFloat(out.UvScale.y) ||
+        !reader.ReadFloat(out.UvOffset.x) ||
+        !reader.ReadFloat(out.UvOffset.y))
     {
         return std::unexpected(CookedMaterialError::Truncated);
     }
@@ -349,7 +342,7 @@ foundation::Task<cc::KindResult> MaterialPackKind::Run(const Params& params,
     }
 
     context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(bytes) });
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return cc::SucceedRun();
 }
 
 MeshMaterialBindingTable BuildMeshMaterialBindingTable(
@@ -367,31 +360,19 @@ MeshMaterialBindingTable BuildMeshMaterialBindingTable(
         return table;
     }
 
-    nlohmann::json data;
+    asset::StaticMesh mesh{};
 
-    if (!ParseAssetJson(builder, *meshAsset, data))
+    if (!DecodeCookAssetStruct(builder, *meshAsset, mesh).Succeeded())
     {
         return table;
     }
 
-    const auto slotsIt = data.find("MaterialSlots");
+    table.Slots.reserve(mesh.MaterialSlots.size());
 
-    if (slotsIt == data.end() || !slotsIt->is_array())
+    for (size_t i = 0u; i < mesh.MaterialSlots.size(); ++i)
     {
-        return table;
-    }
-
-    table.Slots.reserve(slotsIt->size());
-
-    for (size_t i = 0u; i < slotsIt->size(); ++i)
-    {
-        const nlohmann::json& slotJson = (*slotsIt)[i];
         MeshMaterialSlotBinding binding{};
-
-        if (slotJson.is_object())
-        {
-            binding.SlotName = slotJson.value("SlotName", std::string{});
-        }
+        binding.SlotName = mesh.MaterialSlots[i].SlotName;
 
         const std::string expectedRefPath = "MaterialSlots[" + std::to_string(i) + "].DefaultMaterial";
         const LoweredRefBinding* matchedRef = nullptr;
@@ -530,67 +511,24 @@ void RegisterCoreAssetCookRules(CookRuleRegistry& rules, CoreAssetCookTools* too
 
 namespace
 {
-void AppendU32(std::vector<std::byte>& out, uint32_t value)
-{
-    out.push_back(static_cast<std::byte>(value & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
-}
-
-void AppendFloat(std::vector<std::byte>& out, float value)
-{
-    AppendU32(out, std::bit_cast<uint32_t>(value));
-}
-
-bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept
-{
-    if ((bytes.size() - cursor) < 4u)
-    {
-        return false;
-    }
-
-    out_value = static_cast<uint32_t>(bytes[cursor]) |
-                (static_cast<uint32_t>(bytes[cursor + 1u]) << 8u) |
-                (static_cast<uint32_t>(bytes[cursor + 2u]) << 16u) |
-                (static_cast<uint32_t>(bytes[cursor + 3u]) << 24u);
-    cursor += 4u;
-    return true;
-}
-
-bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept
-{
-    uint32_t bits = 0u;
-
-    if (!ReadU32(bytes, cursor, bits))
-    {
-        return false;
-    }
-
-    out_value = std::bit_cast<float>(bits);
-    return true;
-}
-
-bool ParseAssetJson(const vy::cook::SnapshotCookBuilder& builder,
-                    const vy::cook::LoweredAsset& asset,
-                    nlohmann::json& out_json)
+const std::string* FindAssetCookJson(const vy::cook::SnapshotCookBuilder& builder,
+                                     const vy::cook::LoweredAsset& asset) noexcept
 {
     const cc::AuthoredGraph& graph = builder.Graph();
 
     if (asset.AssetNodeIndex >= graph.Nodes.size())
     {
-        return false;
+        return nullptr;
     }
 
     const cc::AssetParams* params = graph.Nodes[asset.AssetNodeIndex].Params.As<cc::AssetParams>();
 
     if (params == nullptr)
     {
-        return false;
+        return nullptr;
     }
 
-    out_json = nlohmann::json::parse(params->Data, nullptr, false);
-    return !out_json.is_discarded() && out_json.is_object();
+    return &params->Data;
 }
 
 const vy::cook::LoweredBlobBinding* FindBlobBinding(const vy::cook::LoweredAsset& asset,
@@ -650,154 +588,25 @@ void AppendWarning(std::vector<vy::VerityDiagnostic>& diagnostics,
                           });
 }
 
-asset::TextureSourceFormat ParseTextureSourceFormat(std::string_view text) noexcept
+vy::cook::LowerAssetResult DecodeErrorToRuleError(
+    const foundation::content::DecodeResult& decode_result,
+    std::string_view fallback_path)
 {
-    if (text == "Png")
+    if (decode_result.Errors.empty())
     {
-        return asset::TextureSourceFormat::Png;
+        return MakeRuleError(vy::VerityCode::InvalidOperation,
+                             std::string{ fallback_path },
+                             "Failed to decode cook asset JSON.");
     }
 
-    if (text == "Jpeg")
-    {
-        return asset::TextureSourceFormat::Jpeg;
-    }
-
-    if (text == "Ktx2Uastc")
-    {
-        return asset::TextureSourceFormat::Ktx2Uastc;
-    }
-
-    if (text == "Ktx2R16")
-    {
-        return asset::TextureSourceFormat::Ktx2R16;
-    }
-
-    if (text == "Exr")
-    {
-        return asset::TextureSourceFormat::Exr;
-    }
-
-    return asset::TextureSourceFormat::Invalid;
-}
-
-asset::TextureColorSpace ParseTextureColorSpace(std::string_view text) noexcept
-{
-    if (text == "Linear")
-    {
-        return asset::TextureColorSpace::Linear;
-    }
-
-    if (text == "Srgb")
-    {
-        return asset::TextureColorSpace::Srgb;
-    }
-
-    return asset::TextureColorSpace::Invalid;
-}
-
-asset::TextureChannelLayout ParseTextureChannelLayout(std::string_view text) noexcept
-{
-    if (text == "Rgba")
-    {
-        return asset::TextureChannelLayout::Rgba;
-    }
-
-    if (text == "NormalXxxY")
-    {
-        return asset::TextureChannelLayout::NormalXxxY;
-    }
-
-    if (text == "OrdAoRoughDispCavity")
-    {
-        return asset::TextureChannelLayout::OrdAoRoughDispCavity;
-    }
-
-    if (text == "OrmAoRoughMetal")
-    {
-        return asset::TextureChannelLayout::OrmAoRoughMetal;
-    }
-
-    if (text == "FxTranslucencyFuzz")
-    {
-        return asset::TextureChannelLayout::FxTranslucencyFuzz;
-    }
-
-    if (text == "SingleChannel")
-    {
-        return asset::TextureChannelLayout::SingleChannel;
-    }
-
-    return asset::TextureChannelLayout::Invalid;
-}
-
-asset::TextureAddressMode ParseTextureAddressMode(std::string_view text) noexcept
-{
-    if (text == "Wrap")
-    {
-        return asset::TextureAddressMode::Wrap;
-    }
-
-    if (text == "Clamp")
-    {
-        return asset::TextureAddressMode::Clamp;
-    }
-
-    return asset::TextureAddressMode::Invalid;
-}
-
-asset::NormalYConvention ParseNormalYConvention(std::string_view text) noexcept
-{
-    if (text == "OpenGlPositiveY")
-    {
-        return asset::NormalYConvention::OpenGlPositiveY;
-    }
-
-    if (text == "DirectXNegativeY")
-    {
-        return asset::NormalYConvention::DirectXNegativeY;
-    }
-
-    return asset::NormalYConvention::Invalid;
-}
-
-asset::MeshSourceFormat ParseMeshSourceFormat(std::string_view text) noexcept
-{
-    if (text == "Fbx")
-    {
-        return asset::MeshSourceFormat::Fbx;
-    }
-
-    if (text == "Obj")
-    {
-        return asset::MeshSourceFormat::Obj;
-    }
-
-    if (text == "MegapackMeshV3")
-    {
-        return asset::MeshSourceFormat::MegapackMeshV3;
-    }
-
-    return asset::MeshSourceFormat::Invalid;
-}
-
-asset::MeshSubObjectLayout ParseMeshSubObjectLayout(std::string_view text) noexcept
-{
-    if (text == "Single")
-    {
-        return asset::MeshSubObjectLayout::Single;
-    }
-
-    if (text == "Variants")
-    {
-        return asset::MeshSubObjectLayout::Variants;
-    }
-
-    if (text == "Assembly")
-    {
-        return asset::MeshSubObjectLayout::Assembly;
-    }
-
-    return asset::MeshSubObjectLayout::Invalid;
+    const foundation::content::DecodeIssue& issue = decode_result.Errors.front();
+    const vy::VerityCode code =
+        (issue.Kind == foundation::content::DecodeIssueKind::OutOfRange ||
+         issue.Kind == foundation::content::DecodeIssueKind::UnknownEnumCase)
+            ? vy::VerityCode::FieldOutOfRange
+            : vy::VerityCode::InvalidOperation;
+    std::string path = issue.Path.empty() ? std::string{ fallback_path } : issue.Path;
+    return MakeRuleError(code, std::move(path), issue.Message);
 }
 
 vy::cook::CookedMaterialData BuildCookedMaterialFromScalars(
@@ -845,11 +654,10 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
 
     if (!foundation::reflect::AllFinite(*decoded))
     {
-        context.Report(cc::Diagnostic{ .Level = cc::Severity::Error,
-                                       .Code = cc::DiagnosticCode::InvalidParams,
-                                       .Nodes = {},
-                                       .FieldPath = {},
-                                       .Message = "MaterialPackKind decoded non-finite material parameters" });
+        (void)cc::FailRun(context,
+                          cc::DiagnosticCode::InvalidParams,
+                          {},
+                          "MaterialPackKind decoded non-finite material parameters");
         return false;
     }
 
@@ -857,71 +665,50 @@ bool PackMaterialAsset(const cc::Artifact& asset_artifact,
 
     if (out_bytes.empty())
     {
-        context.Report(cc::Diagnostic{ .Level = cc::Severity::Error,
-                                       .Code = cc::DiagnosticCode::ToolFailed,
-                                       .Nodes = {},
-                                       .FieldPath = {},
-                                       .Message = "MaterialPackKind failed to serialize DDMT output" });
+        (void)cc::FailRun(context,
+                          cc::DiagnosticCode::ToolFailed,
+                          {},
+                          "MaterialPackKind failed to serialize DDMT output");
         return false;
     }
 
     return true;
 }
 
-vy::cook::LowerAssetResult ParseAndValidateTexture2DOptions(
-    const nlohmann::json& data,
-    ParsedTexture2DOptions& out_opts)
+vy::cook::LowerAssetResult ValidateTexture2DCookOptions(const asset::Texture2D& texture)
 {
-    out_opts.SourceFormat = ParseTextureSourceFormat(data.value("SourceFormat", std::string{ "Png" }));
-    out_opts.ColorSpace = ParseTextureColorSpace(data.value("ColorSpace", std::string{ "Srgb" }));
-    out_opts.ChannelLayout = ParseTextureChannelLayout(data.value("ChannelLayout", std::string{ "Rgba" }));
-    out_opts.AddressMode = ParseTextureAddressMode(data.value("AddressMode", std::string{ "Wrap" }));
-    out_opts.NormalY = ParseNormalYConvention(data.value("NormalY", std::string{ "OpenGlPositiveY" }));
-    out_opts.MaxResolution = data.value("MaxResolution", 4096);
-    const bool generateMips = data.value("GenerateMips", true);
-    const bool preserveAlphaCoverage = data.value("PreserveAlphaCoverage", false);
-    const float heightMin = data.value("HeightMin", 0.0f);
-    const float heightMax = data.value("HeightMax", 1.0f);
-
-    if (out_opts.ColorSpace == asset::TextureColorSpace::Invalid ||
-        out_opts.ChannelLayout == asset::TextureChannelLayout::Invalid ||
-        out_opts.AddressMode == asset::TextureAddressMode::Invalid ||
-        out_opts.NormalY == asset::NormalYConvention::Invalid)
+    if (texture.ColorSpace == asset::TextureColorSpace::Invalid ||
+        texture.ChannelLayout == asset::TextureChannelLayout::Invalid ||
+        texture.AddressMode == asset::TextureAddressMode::Invalid ||
+        texture.NormalY == asset::NormalYConvention::Invalid)
     {
         return MakeRuleError(vy::VerityCode::FieldOutOfRange,
                              "Texture2D",
                              "asset.Texture2D contains an invalid enum value.");
     }
 
-    if (out_opts.MaxResolution < 16 || out_opts.MaxResolution > 4096)
-    {
-        return MakeRuleError(vy::VerityCode::FieldOutOfRange,
-                             "MaxResolution",
-                             "asset.Texture2D MaxResolution must be in [16, 4096].");
-    }
-
-    if (!generateMips)
+    if (!texture.GenerateMips)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "GenerateMips",
                              "asset.Texture2D GenerateMips=false is not yet implemented.");
     }
 
-    if (preserveAlphaCoverage)
+    if (texture.PreserveAlphaCoverage)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "PreserveAlphaCoverage",
                              "asset.Texture2D PreserveAlphaCoverage=true is not yet implemented.");
     }
 
-    if (heightMin != 0.0f)
+    if (texture.HeightMin != 0.0f)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "HeightMin",
                              "asset.Texture2D non-default HeightMin is not yet implemented.");
     }
 
-    if (heightMax != 1.0f)
+    if (texture.HeightMax != 1.0f)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "HeightMax",
@@ -931,58 +718,25 @@ vy::cook::LowerAssetResult ParseAndValidateTexture2DOptions(
     return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
 }
 
-vy::cook::LowerAssetResult ParseAndValidateStaticMeshOptions(
-    const nlohmann::json& data,
-    ParsedStaticMeshOptions& out_opts)
+vy::cook::LowerAssetResult ValidateStaticMeshCookOptions(const asset::StaticMesh& mesh)
 {
-    out_opts.SourceFormat = ParseMeshSourceFormat(data.value("SourceFormat", std::string{ "Fbx" }));
-    const asset::MeshSubObjectLayout subObjectLayout =
-        ParseMeshSubObjectLayout(data.value("SubObjectLayout", std::string{ "Single" }));
-    out_opts.SourceNodeFilter = data.value("SourceNodeFilter", std::string{});
-    out_opts.UnitScaleMeters = data.value("UnitScaleMeters", 1.0f);
-    out_opts.GenerateTangents = data.value("GenerateTangents", true);
-    out_opts.BuildClusters = data.value("BuildClusters", true);
-    out_opts.MaxClusterTriangles = data.value("MaxClusterTriangles", 124);
-    out_opts.DebrisRelativeSize = data.value("DebrisRelativeSize", 0.001f);
-
-    if (subObjectLayout != asset::MeshSubObjectLayout::Single)
+    if (mesh.SubObjectLayout != asset::MeshSubObjectLayout::Single)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "SubObjectLayout",
                              "asset.StaticMesh SubObjectLayout other than Single is not yet implemented.");
     }
 
-    if (out_opts.UnitScaleMeters < 1.0e-4f || out_opts.UnitScaleMeters > 1.0e4f)
-    {
-        return MakeRuleError(vy::VerityCode::FieldOutOfRange,
-                             "UnitScaleMeters",
-                             "asset.StaticMesh UnitScaleMeters must be in [1e-4, 1e4].");
-    }
-
-    if (out_opts.MaxClusterTriangles < 16 || out_opts.MaxClusterTriangles > 124)
-    {
-        return MakeRuleError(vy::VerityCode::FieldOutOfRange,
-                             "MaxClusterTriangles",
-                             "asset.StaticMesh MaxClusterTriangles must be in [16, 124].");
-    }
-
-    if (out_opts.DebrisRelativeSize < 0.0f || out_opts.DebrisRelativeSize > 0.25f)
-    {
-        return MakeRuleError(vy::VerityCode::FieldOutOfRange,
-                             "DebrisRelativeSize",
-                             "asset.StaticMesh DebrisRelativeSize must be in [0, 0.25].");
-    }
-
     return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
 }
 
 vy::cook::LowerAssetResult AddStaticMeshExtractNode(vy::cook::SnapshotCookBuilder& builder,
-                                                    const ParsedStaticMeshOptions& opts,
+                                                    const asset::StaticMesh& mesh,
                                                     uint32_t source_node_index,
                                                     const vy::cook::CoreAssetCookTools* tools,
                                                     uint32_t& out_extract_node)
 {
-    if (opts.SourceFormat == asset::MeshSourceFormat::Fbx)
+    if (mesh.SourceFormat == asset::MeshSourceFormat::Fbx)
     {
         if (tools == nullptr || tools->MeshImporterTool == foundation::content::BlobKey{})
         {
@@ -992,9 +746,9 @@ vy::cook::LowerAssetResult AddStaticMeshExtractNode(vy::cook::SnapshotCookBuilde
         }
 
         vy::cook::FbxMeshExtractParams extractParams{};
-        extractParams.SourceNodeFilter = opts.SourceNodeFilter;
-        extractParams.UnitScaleMeters = opts.UnitScaleMeters;
-        extractParams.KeepTangents = opts.GenerateTangents;
+        extractParams.SourceNodeFilter = mesh.SourceNodeFilter;
+        extractParams.UnitScaleMeters = mesh.UnitScaleMeters;
+        extractParams.KeepTangents = mesh.GenerateTangents;
 
         const uint32_t toolNode = builder.AddToolKey(tools->MeshImporterTool);
         out_extract_node = builder.AddNode(cc::AuthoredNode
@@ -1007,11 +761,11 @@ vy::cook::LowerAssetResult AddStaticMeshExtractNode(vy::cook::SnapshotCookBuilde
         return vy::cook::LowerAssetResult{ .Code = vy::VerityCode::Success };
     }
 
-    if (opts.SourceFormat == asset::MeshSourceFormat::MegapackMeshV3)
+    if (mesh.SourceFormat == asset::MeshSourceFormat::MegapackMeshV3)
     {
         vy::cook::MegapackMeshImportParams importParams{};
-        importParams.SourceNodeFilter = opts.SourceNodeFilter;
-        importParams.UnitScaleMeters = opts.UnitScaleMeters;
+        importParams.SourceNodeFilter = mesh.SourceNodeFilter;
+        importParams.UnitScaleMeters = mesh.UnitScaleMeters;
 
         out_extract_node = builder.AddNode(cc::AuthoredNode
                                            {
@@ -1063,13 +817,12 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
                                              void* user_data)
 {
     const auto* tools = static_cast<const vy::cook::CoreAssetCookTools*>(user_data);
-    nlohmann::json data;
+    asset::Texture2D texture{};
+    vy::cook::LowerAssetResult decodeRes = DecodeCookAssetStruct(builder, asset, texture);
 
-    if (!ParseAssetJson(builder, asset, data))
+    if (!decodeRes.Succeeded())
     {
-        return MakeRuleError(vy::VerityCode::InvalidOperation,
-                             asset.Asset.ToUuidString(),
-                             "Failed to parse asset.Texture2D cook JSON.");
+        return decodeRes;
     }
 
     const vy::cook::LoweredBlobBinding* sourceBlob = FindBlobBinding(asset, "SourceBlob");
@@ -1081,24 +834,23 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
                              "asset.Texture2D requires a SourceBlob.");
     }
 
-    ParsedTexture2DOptions opts{};
-    vy::cook::LowerAssetResult validation = ParseAndValidateTexture2DOptions(data, opts);
+    vy::cook::LowerAssetResult validation = ValidateTexture2DCookOptions(texture);
 
     if (!validation.Succeeded())
     {
         return validation;
     }
 
-    if (opts.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc ||
-        opts.SourceFormat == asset::TextureSourceFormat::Ktx2R16)
+    if (texture.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc ||
+        texture.SourceFormat == asset::TextureSourceFormat::Ktx2R16)
     {
         vy::cook::Ktx2ValidateParams validateParams{};
-        validateParams.SourceFormat = opts.SourceFormat;
-        validateParams.ColorSpace = opts.ColorSpace;
-        validateParams.ChannelLayout = opts.ChannelLayout;
-        validateParams.AddressMode = opts.AddressMode;
-        validateParams.NormalY = opts.NormalY;
-        validateParams.MaxResolution = opts.MaxResolution;
+        validateParams.SourceFormat = texture.SourceFormat;
+        validateParams.ColorSpace = texture.ColorSpace;
+        validateParams.ChannelLayout = texture.ChannelLayout;
+        validateParams.AddressMode = texture.AddressMode;
+        validateParams.NormalY = texture.NormalY;
+        validateParams.MaxResolution = texture.MaxResolution;
 
         const uint32_t validateNode = builder.AddNode(cc::AuthoredNode
                                                       {
@@ -1113,16 +865,16 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
         return ktx2Result;
     }
 
-    if (opts.SourceFormat != asset::TextureSourceFormat::Png &&
-        opts.SourceFormat != asset::TextureSourceFormat::Jpeg)
+    if (texture.SourceFormat != asset::TextureSourceFormat::Png &&
+        texture.SourceFormat != asset::TextureSourceFormat::Jpeg)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "SourceFormat",
                              "asset.Texture2D SourceFormat is not supported by the current cook rules.");
     }
 
-    if (opts.NormalY == asset::NormalYConvention::DirectXNegativeY &&
-        opts.ChannelLayout != asset::TextureChannelLayout::NormalXxxY)
+    if (texture.NormalY == asset::NormalYConvention::DirectXNegativeY &&
+        texture.ChannelLayout != asset::TextureChannelLayout::NormalXxxY)
     {
         return MakeRuleError(vy::VerityCode::InvalidOperation,
                              "NormalY",
@@ -1138,11 +890,11 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
 
     vy::cook::BasisEncodeParams encodeParams{};
 
-    if (opts.ChannelLayout == asset::TextureChannelLayout::NormalXxxY)
+    if (texture.ChannelLayout == asset::TextureChannelLayout::NormalXxxY)
     {
         encodeParams.Mode = vy::cook::BasisLayerMode::NormalBc5;
     }
-    else if (opts.ColorSpace == asset::TextureColorSpace::Srgb)
+    else if (texture.ColorSpace == asset::TextureColorSpace::Srgb)
     {
         encodeParams.Mode = vy::cook::BasisLayerMode::ColorSrgb;
     }
@@ -1151,14 +903,14 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
         encodeParams.Mode = vy::cook::BasisLayerMode::LinearData;
     }
 
-    encodeParams.InputFormat = (opts.SourceFormat == asset::TextureSourceFormat::Png)
+    encodeParams.InputFormat = (texture.SourceFormat == asset::TextureSourceFormat::Png)
                                    ? vy::cook::BasisInputFormat::Png
                                    : vy::cook::BasisInputFormat::Jpeg;
     encodeParams.PackLevel = tools->BasisPackLevel;
-    encodeParams.MaxResolution = opts.MaxResolution;
-    encodeParams.WrapMips = (opts.AddressMode == asset::TextureAddressMode::Wrap);
-    encodeParams.FlipNormalY = (opts.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
-                                opts.NormalY == asset::NormalYConvention::DirectXNegativeY);
+    encodeParams.MaxResolution = texture.MaxResolution;
+    encodeParams.WrapMips = (texture.AddressMode == asset::TextureAddressMode::Wrap);
+    encodeParams.FlipNormalY = (texture.ChannelLayout == asset::TextureChannelLayout::NormalXxxY &&
+                                texture.NormalY == asset::NormalYConvention::DirectXNegativeY);
 
     const uint32_t toolNode = builder.AddToolKey(tools->BasisEncoderTool);
     const uint32_t encodeNode = builder.AddNode(cc::AuthoredNode
@@ -1218,13 +970,12 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
                                               void* user_data)
 {
     const auto* tools = static_cast<const vy::cook::CoreAssetCookTools*>(user_data);
-    nlohmann::json data;
+    asset::StaticMesh mesh{};
+    vy::cook::LowerAssetResult decodeRes = DecodeCookAssetStruct(builder, asset, mesh);
 
-    if (!ParseAssetJson(builder, asset, data))
+    if (!decodeRes.Succeeded())
     {
-        return MakeRuleError(vy::VerityCode::InvalidOperation,
-                             asset.Asset.ToUuidString(),
-                             "Failed to parse asset.StaticMesh cook JSON.");
+        return decodeRes;
     }
 
     const vy::cook::LoweredBlobBinding* sourceBlob = FindBlobBinding(asset, "SourceBlob");
@@ -1236,8 +987,7 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
                              "asset.StaticMesh requires a SourceBlob.");
     }
 
-    ParsedStaticMeshOptions opts{};
-    vy::cook::LowerAssetResult validation = ParseAndValidateStaticMeshOptions(data, opts);
+    vy::cook::LowerAssetResult validation = ValidateStaticMeshCookOptions(mesh);
 
     if (!validation.Succeeded())
     {
@@ -1246,7 +996,7 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
 
     uint32_t extractNode = 0u;
     vy::cook::LowerAssetResult extractResult =
-        AddStaticMeshExtractNode(builder, opts, sourceBlob->SourceNodeIndex, tools, extractNode);
+        AddStaticMeshExtractNode(builder, mesh, sourceBlob->SourceNodeIndex, tools, extractNode);
 
     if (!extractResult.Succeeded())
     {
@@ -1254,8 +1004,8 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
     }
 
     vy::cook::MeshOptimizeParams optParams{};
-    optParams.GenerateTangents = opts.GenerateTangents;
-    optParams.DebrisRelativeSize = opts.DebrisRelativeSize;
+    optParams.GenerateTangents = mesh.GenerateTangents;
+    optParams.DebrisRelativeSize = mesh.DebrisRelativeSize;
     optParams.OverdrawThreshold = 1.05f;
 
     const uint32_t optNode = builder.AddNode(cc::AuthoredNode
@@ -1283,11 +1033,11 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
 
     uint32_t finalNode = lodNode;
 
-    if (opts.BuildClusters)
+    if (mesh.BuildClusters)
     {
         vy::cook::MeshBuildMeshletsParams meshletParams{};
         meshletParams.MaxVertices = 64;
-        meshletParams.MaxTriangles = opts.MaxClusterTriangles;
+        meshletParams.MaxTriangles = mesh.MaxClusterTriangles;
         meshletParams.ConeWeight = 0.25f;
 
         const uint32_t meshletNode = builder.AddNode(

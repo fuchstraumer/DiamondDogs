@@ -24,6 +24,12 @@ static_assert(cc::Kind<vy::cook::MegapackMeshImportKind>);
 namespace
 {
 // Exact wire layout matching C:\SoftwareDev\Megascans\packer\include\MeshPacker.hpp (version 3).
+// Megapack MeshPacker.cpp conventions:
+// - Vertex Position/Normal/Tangent are already baked into mesh world space; PackedMeshNode::NodeToWorld is
+//   recorded for reference only and must not be re-applied on import.
+// - Vertex TexCoord is copied verbatim from FBX (no V-flip in the packer).
+// - Clusters are built loosely via 128-triangle clodBuild archival masters so source topology is untouched;
+//   leaf clusters with RefinedGroup == k_PackedMeshNoRefinedGroup reconstruct the full LOD0 triangle list.
 constexpr uint32_t k_PackedMeshMagic = 0x4B50534Du;
 constexpr uint32_t k_PackedMeshVersion = 3u;
 constexpr uint32_t k_PackedMeshNoRefinedGroup = 0xFFFFFFFFu;
@@ -254,15 +260,10 @@ foundation::Task<cc::KindResult> MegapackMeshImportKind::Run(const Params& param
         params.UnitScaleMeters < 1.0e-4f ||
         params.UnitScaleMeters > 1.0e4f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "UnitScaleMeters",
-                           .Message = "MegapackMeshImportKind UnitScaleMeters must be in [1e-4, 1e4]",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "UnitScaleMeters",
+                              "MegapackMeshImportKind UnitScaleMeters must be in [1e-4, 1e4]");
     }
 
     const std::span<const std::byte> inputBytes = inputs.Get(0).ReadBytes();
@@ -302,19 +303,14 @@ foundation::Task<cc::KindResult> MegapackMeshImportKind::Run(const Params& param
 
     if (!outcome.ErrorMessage.empty())
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = std::move(outcome.FieldPath),
-                           .Message = std::move(outcome.ErrorMessage),
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::ToolFailed,
+                              std::move(outcome.FieldPath),
+                              std::move(outcome.ErrorMessage));
     }
 
     context.SetOutput(0, cc::Artifact{ .Kind = cc::ArtifactKind::CpuBytes, .Bytes = std::move(outcome.Bytes) });
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return cc::SucceedRun();
 }
 } // namespace vy::cook
 

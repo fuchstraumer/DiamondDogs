@@ -127,6 +127,8 @@ TEST(MeshAndTextureExtractTest, FbxExtractMatchesDirectUfbxOracleOnMultiMaterial
     cc::ToolTable tools;
     const auto importerKey = tools.Add(MakeToolDesc(VERITY_MESH_IMPORTER_PATH));
     ASSERT_TRUE(importerKey.has_value());
+    const auto crashToolKey = tools.Add(MakeToolDesc(VERITY_CRASH_TOOL_PATH));
+    ASSERT_TRUE(crashToolKey.has_value());
 
     cc::RecipeTable recipes;
     foundation::Scheduler scheduler;
@@ -198,6 +200,8 @@ TEST(MeshAndTextureExtractTest, CrashingFbxImporterTripsBrokenKindsAndRecoversOn
     cc::ToolTable tools;
     const auto importerKey = tools.Add(MakeToolDesc(VERITY_MESH_IMPORTER_PATH));
     ASSERT_TRUE(importerKey.has_value());
+    const auto crashToolKey = tools.Add(MakeToolDesc(VERITY_CRASH_TOOL_PATH));
+    ASSERT_TRUE(crashToolKey.has_value());
 
     const std::filesystem::path fbxPath =
         std::filesystem::path{ VERITY_UFBX_DATA_DIR } / "blender_suzanne_multimaterial_7400_binary.fbx";
@@ -218,10 +222,9 @@ TEST(MeshAndTextureExtractTest, CrashingFbxImporterTripsBrokenKindsAndRecoversOn
     {
         vy::cook::FbxMeshExtractParams crashParams{};
         crashParams.UnitScaleMeters = 1.0f + (0.01f * static_cast<float>(crashAttempt));
-        crashParams.SimulateCrash = true;
 
         cc::AuthoredGraph crashGraph;
-        crashGraph.Nodes.push_back(cc::MakeToolNode(*importerKey));
+        crashGraph.Nodes.push_back(cc::MakeToolNode(*crashToolKey));
         crashGraph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
         crashGraph.Nodes.push_back(cc::AuthoredNode
                                    {

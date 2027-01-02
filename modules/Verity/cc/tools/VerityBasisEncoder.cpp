@@ -1,7 +1,7 @@
 // Standalone child-process Basis Universal UASTC KTX2 encoder invoked by vy::cook::BasisEncodeKind.
 // CLI: VerityBasisEncoder <input> <output.ktx2> [--input-format=ddtx|png|jpeg] [--srgb] [--normal]
 //                         [--wrap] [--flip-normal-y] [--max-resolution=N] [--pack-level=N]
-//                         [--threads=N] [--crash]
+//                         [--threads=N]
 #if defined(__clang__)
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"
@@ -80,13 +80,11 @@ struct Options
     bool IsNormal{ false };
     bool WrapMips{ false };
     bool FlipNormalY{ false };
-    bool SimulateCrash{ false };
     uint32_t MaxResolution{ k_MaxDimension };
     uint32_t PackLevel{ 1u };
     uint32_t Threads{ 1u };
 };
 
-void TriggerCrash();
 [[nodiscard]] bool ParseUint32(std::string_view text, uint32_t& out_value) noexcept;
 [[nodiscard]] uint32_t ReadU32LE(const uint8_t* data, size_t offset) noexcept;
 [[nodiscard]] bool ParseInputFormat(std::string_view text, InputFormat& out_format) noexcept;
@@ -129,14 +127,9 @@ int main(int argc, char** argv)
         std::fputs(
             "Usage: VerityBasisEncoder <input> <output.ktx2> [--input-format=ddtx|png|jpeg] "
             "[--srgb] [--normal] [--wrap] [--flip-normal-y] [--max-resolution=N] "
-            "[--pack-level=N] [--threads=N] [--crash]\n",
+            "[--pack-level=N] [--threads=N]\n",
             stderr);
         return 1;
-    }
-
-    if (options.SimulateCrash)
-    {
-        TriggerCrash();
     }
 
     std::vector<uint8_t> fileBytes;
@@ -200,18 +193,6 @@ int main(int argc, char** argv)
 
 namespace
 {
-void TriggerCrash()
-{
-    std::fputs("VerityBasisEncoder: simulating unhandled crash\n", stderr);
-    std::fflush(stderr);
-#if defined(__clang__)
-    __builtin_trap();
-#else
-    volatile int* target = nullptr;
-    *target = 1;
-#endif
-}
-
 bool ParseUint32(std::string_view text, uint32_t& out_value) noexcept
 {
     uint32_t parsed = 0u;
@@ -280,12 +261,6 @@ bool ParseFlagArg(std::string_view arg, Options& out_options)
     if (arg == "--flip-normal-y")
     {
         out_options.FlipNormalY = true;
-        return true;
-    }
-
-    if (arg == "--crash")
-    {
-        out_options.SimulateCrash = true;
         return true;
     }
 

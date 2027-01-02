@@ -50,30 +50,20 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
         params.UnitScaleMeters < 1.0e-4f ||
         params.UnitScaleMeters > 1.0e4f)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "UnitScaleMeters",
-                           .Message = "FbxMeshExtractKind UnitScaleMeters must be finite and in [1e-4, 1e4]",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "UnitScaleMeters",
+                              "FbxMeshExtractKind UnitScaleMeters must be finite and in [1e-4, 1e4]");
     }
 
     const std::span<const std::byte> sourceBytes = inputs.Get(1).ReadBytes();
 
     if (sourceBytes.empty())
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::InvalidParams,
-                           .Nodes = {},
-                           .FieldPath = "Source",
-                           .Message = "FbxMeshExtractKind received empty source FBX bytes",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              "Source",
+                              "FbxMeshExtractKind received empty source FBX bytes");
     }
 
 #ifdef _WIN32
@@ -88,11 +78,6 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
     if (!params.KeepTangents)
     {
         run.Arguments.emplace_back("--no-tangents");
-    }
-
-    if (params.SimulateCrash)
-    {
-        run.Arguments.emplace_back("--crash");
     }
 
     run.InputFiles.push_back(cc::ToolInputFile
@@ -111,15 +96,10 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
 
     if (result.Outputs.size() != 1u)
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "VerityMeshImporter did not return the expected DDMC output file",
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::ToolFailed,
+                              {},
+                              "VerityMeshImporter did not return the expected DDMC output file");
     }
 
     const std::expected<CanonicalMesh, CanonicalMeshError> parsed =
@@ -127,16 +107,11 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
 
     if (!parsed.has_value())
     {
-        context.Report(cc::Diagnostic
-                       {
-                           .Level = cc::Severity::Error,
-                           .Code = cc::DiagnosticCode::ToolFailed,
-                           .Nodes = {},
-                           .FieldPath = {},
-                           .Message = "VerityMeshImporter output failed DDMC validation: " +
-                                      std::string{ ToString(parsed.error()) },
-                       });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::ToolFailed,
+                              {},
+                              "VerityMeshImporter output failed DDMC validation: " +
+                                  std::string{ ToString(parsed.error()) });
     }
 
     if (!result.Stdout.empty())
@@ -152,7 +127,7 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
     }
 
     context.SetOutput(0, std::move(result.Outputs[0]));
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return cc::SucceedRun();
 #else
     (void)context;
     co_return cc::KindResult{ .Status = cc::KindStatus::Failed };

@@ -51,10 +51,17 @@ target_include_directories(verity_crash_worker PRIVATE "${PROJECT_SOURCE_DIR}/th
 set_target_properties(verity_crash_worker PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 set_target_properties(verity_crash_worker PROPERTIES FOLDER "Tests")
 
-add_dependencies(verity_tests VerityCli verity_crash_worker VerityBasisEncoder VerityMeshImporter)
+add_executable(verity_crash_tool
+    verity_crash_tool.cpp
+)
+set_target_properties(verity_crash_tool PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(verity_crash_tool PROPERTIES FOLDER "Tests")
+
+add_dependencies(verity_tests VerityCli verity_crash_worker verity_crash_tool VerityBasisEncoder VerityMeshImporter)
 target_compile_definitions(verity_tests PRIVATE
     "VERITY_CLI_PATH=\"$<TARGET_FILE:VerityCli>\""
     "VERITY_CRASH_WORKER_PATH=\"$<TARGET_FILE:verity_crash_worker>\""
+    "VERITY_CRASH_TOOL_PATH=\"$<TARGET_FILE:verity_crash_tool>\""
     "VERITY_BASIS_ENCODER_PATH=\"$<TARGET_FILE:VerityBasisEncoder>\""
     "VERITY_MESH_IMPORTER_PATH=\"$<TARGET_FILE:VerityMeshImporter>\""
     "VERITY_UFBX_DATA_DIR=\"${PROJECT_SOURCE_DIR}/third_party/ufbx/data\""

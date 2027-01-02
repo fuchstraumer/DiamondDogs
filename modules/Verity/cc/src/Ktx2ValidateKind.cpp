@@ -4,6 +4,7 @@
 #include "KindRegistry.hpp"
 #include "assets/AssetTypes.hpp"
 #include "async/Task.hpp"
+#include "content/BinaryIo.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -38,8 +39,6 @@ struct ValidationOutcome
     std::string Message;
 };
 
-[[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept;
-[[nodiscard]] bool HasKtx2Magic(std::span<const std::byte> bytes) noexcept;
 [[nodiscard]] ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params);
 [[nodiscard]] ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
                                                   std::span<const std::byte> bytes);
@@ -71,48 +70,20 @@ foundation::Task<cc::KindResult> Ktx2ValidateKind::Run(const Params& params,
 
     if (!check.Valid)
     {
-        context.Report(cc::Diagnostic{ .Level = cc::Severity::Error,
-                                       .Code = cc::DiagnosticCode::InvalidParams,
-                                       .Nodes = {},
-                                       .FieldPath = std::move(check.FieldPath),
-                                       .Message = std::move(check.Message) });
-        co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+        co_return cc::FailRun(context,
+                              cc::DiagnosticCode::InvalidParams,
+                              std::move(check.FieldPath),
+                              std::move(check.Message));
     }
 
     // Preserve mapped or owned CpuBytes artifact without copying the payload.
     context.SetOutput(0, source);
-    co_return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
+    co_return cc::SucceedRun();
 }
 } // namespace vy::cook
 
 namespace
 {
-uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
-{
-    return static_cast<uint32_t>(bytes[offset]) |
-           (static_cast<uint32_t>(bytes[offset + 1u]) << 8u) |
-           (static_cast<uint32_t>(bytes[offset + 2u]) << 16u) |
-           (static_cast<uint32_t>(bytes[offset + 3u]) << 24u);
-}
-
-bool HasKtx2Magic(std::span<const std::byte> bytes) noexcept
-{
-    if (bytes.size() < k_Ktx2HeaderBytes)
-    {
-        return false;
-    }
-
-    for (size_t i = 0u; i < k_Ktx2Identifier.size(); ++i)
-    {
-        if (static_cast<uint8_t>(bytes[i]) != k_Ktx2Identifier[i])
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
 {
     if (params.SourceFormat != asset::TextureSourceFormat::Ktx2Uastc &&
@@ -165,7 +136,9 @@ ValidationOutcome ValidateParams(const vy::cook::Ktx2ValidateParams& params)
 ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
                                     std::span<const std::byte> bytes)
 {
-    if (!HasKtx2Magic(bytes))
+    foundation::content::BinaryReader reader{ bytes };
+
+    if (bytes.size() < k_Ktx2HeaderBytes || !reader.MatchMagicBytes(k_Ktx2Identifier))
     {
         return ValidationOutcome
         {
@@ -175,11 +148,26 @@ ValidationOutcome ValidateKtx2Bytes(const vy::cook::Ktx2ValidateParams& params,
         };
     }
 
-    const uint32_t vkFormat = ReadU32LE(bytes, 12u);
-    const uint32_t pixelWidth = ReadU32LE(bytes, 20u);
-    const uint32_t pixelHeight = ReadU32LE(bytes, 24u);
-    const uint32_t levelCountRaw = ReadU32LE(bytes, 40u);
-    const uint32_t supercompression = ReadU32LE(bytes, 44u);
+    uint32_t vkFormat = 0u;
+    uint32_t pixelWidth = 0u;
+    uint32_t pixelHeight = 0u;
+    uint32_t levelCountRaw = 0u;
+    uint32_t supercompression = 0u;
+
+    if (!reader.ReadU32At(12u, vkFormat) ||
+        !reader.ReadU32At(20u, pixelWidth) ||
+        !reader.ReadU32At(24u, pixelHeight) ||
+        !reader.ReadU32At(40u, levelCountRaw) ||
+        !reader.ReadU32At(44u, supercompression))
+    {
+        return ValidationOutcome
+        {
+            .Valid = false,
+            .FieldPath = "Source",
+            .Message = "Source blob does not have a complete KTX2 header",
+        };
+    }
+
     const uint32_t levelCount = std::max(1u, levelCountRaw);
 
     if (params.SourceFormat == asset::TextureSourceFormat::Ktx2Uastc)

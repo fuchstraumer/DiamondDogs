@@ -114,7 +114,7 @@ TEST_F(CoreAssetsTest, RoundTripsTextureMaterialAndStaticMeshWithTypedRefs)
     asset::StaticMesh mesh{};
     mesh.SourceFormat = asset::MeshSourceFormat::MegapackMeshV3;
     mesh.SubObjectLayout = asset::MeshSubObjectLayout::Variants;
-    mesh.MaxClusterTriangles = 128;
+    mesh.MaxClusterTriangles = 124;
     mesh.DebrisRelativeSize = 0.001f;
     mesh.MaterialSlots.push_back(asset::StaticMeshSlot
     {
@@ -310,6 +310,15 @@ TEST_F(CoreAssetsTest, ValidatorsRejectInvalidFieldsAndDanglingRefs)
     badMat.UvScale = { 0.0f, 1.0f };
     badMat.BaseColorFactor.x = std::numeric_limits<float>::quiet_NaN();
     EXPECT_GE(validateValue(vy::k_AssetMaterialTypeName, &badMat).size(), 4u);
+
+    // Reflected FieldRange produces a single diagnostic per out-of-range scalar (no duplicate hook error).
+    asset::Material singleRangeErrorMat{};
+    singleRangeErrorMat.AlphaCutoff = 2.0f;
+    const std::vector<vy::VerityDiagnostic> alphaDiags =
+        validateValue(vy::k_AssetMaterialTypeName, &singleRangeErrorMat);
+    ASSERT_EQ(alphaDiags.size(), 1u);
+    EXPECT_EQ(alphaDiags[0].Code, vy::VerityCode::FieldOutOfRange);
+    EXPECT_EQ(alphaDiags[0].Path, "AlphaCutoff");
 
     asset::StaticMesh badMesh{};
     badMesh.SourceFormat = asset::MeshSourceFormat::Invalid;

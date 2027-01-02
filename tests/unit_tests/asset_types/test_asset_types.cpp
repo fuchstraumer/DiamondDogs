@@ -1,6 +1,7 @@
 #include "assets/AssetTypes.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include "reflect/SchemaHash.hpp"
+#include "reflect/TypeInfo.hpp"
 #include "verity/VerityRefs.hpp"
 #include <gtest/gtest.h>
 #include <array>
@@ -9,6 +10,7 @@
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -22,22 +24,30 @@ static_assert(!vy::ContainsLink<asset::StaticMeshSlot>());
 
 static_assert(foundation::reflect::AllFinite(asset::Texture2D{}));
 static_assert(foundation::reflect::AllFinite(asset::Material{}));
+template<typename EnumT>
+[[nodiscard]] std::string_view ReflectedEnumName(EnumT value)
+{
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<EnumT>();
+    const foundation::reflect::EnumCaseInfo* found =
+        foundation::reflect::FindEnumCase(info, static_cast<int64_t>(value));
+    return (found != nullptr) ? found->Name : std::string_view{};
+}
 } // namespace
 
-TEST(AssetTypesTests, EnumToStringCoversValuesAndInvalid)
+TEST(AssetTypesTests, ReflectedEnumCasesCoverValuesAndInvalid)
 {
-    EXPECT_EQ(asset::ToString(asset::TextureSourceFormat::Invalid), "Invalid");
-    EXPECT_EQ(asset::ToString(asset::TextureSourceFormat::Ktx2Uastc), "Ktx2Uastc");
-    EXPECT_EQ(asset::ToString(asset::TextureSourceFormat::Ktx2R16), "Ktx2R16");
-    EXPECT_EQ(asset::ToString(asset::TextureColorSpace::Srgb), "Srgb");
-    EXPECT_EQ(asset::ToString(asset::TextureChannelLayout::OrdAoRoughDispCavity), "OrdAoRoughDispCavity");
-    EXPECT_EQ(asset::ToString(asset::TextureAddressMode::Clamp), "Clamp");
-    EXPECT_EQ(asset::ToString(asset::NormalYConvention::DirectXNegativeY), "DirectXNegativeY");
-    EXPECT_EQ(asset::ToString(asset::MaterialShadingModel::Foliage), "Foliage");
-    EXPECT_EQ(asset::ToString(asset::MaterialAlphaMode::Mask), "Mask");
-    EXPECT_EQ(asset::ToString(asset::MaterialSurfacePacking::MegascansOrd), "MegascansOrd");
-    EXPECT_EQ(asset::ToString(asset::MeshSourceFormat::MegapackMeshV3), "MegapackMeshV3");
-    EXPECT_EQ(asset::ToString(asset::MeshSubObjectLayout::Variants), "Variants");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Invalid), "Invalid");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2Uastc), "Ktx2Uastc");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureSourceFormat::Ktx2R16), "Ktx2R16");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureColorSpace::Srgb), "Srgb");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureChannelLayout::OrdAoRoughDispCavity), "OrdAoRoughDispCavity");
+    EXPECT_EQ(ReflectedEnumName(asset::TextureAddressMode::Clamp), "Clamp");
+    EXPECT_EQ(ReflectedEnumName(asset::NormalYConvention::DirectXNegativeY), "DirectXNegativeY");
+    EXPECT_EQ(ReflectedEnumName(asset::MaterialShadingModel::Foliage), "Foliage");
+    EXPECT_EQ(ReflectedEnumName(asset::MaterialAlphaMode::Mask), "Mask");
+    EXPECT_EQ(ReflectedEnumName(asset::MaterialSurfacePacking::MegascansOrd), "MegascansOrd");
+    EXPECT_EQ(ReflectedEnumName(asset::MeshSourceFormat::MegapackMeshV3), "MegapackMeshV3");
+    EXPECT_EQ(ReflectedEnumName(asset::MeshSubObjectLayout::Variants), "Variants");
 }
 
 TEST(AssetTypesTests, AllFiniteDetectsNonFiniteFieldsInCoreAssets)
@@ -60,18 +70,18 @@ TEST(AssetTypesTests, AllFiniteDetectsNonFiniteFieldsInCoreAssets)
 
 TEST(AssetTypesTests, DistinctSchemaHashesForCoreAssetTypes)
 {
-    constexpr uint64_t textureHash = foundation::reflect::SchemaHash<asset::Texture2D>();
-    constexpr uint64_t materialHash = foundation::reflect::SchemaHash<asset::Material>();
-    constexpr uint64_t meshHash = foundation::reflect::SchemaHash<asset::StaticMesh>();
-    constexpr uint64_t slotHash = foundation::reflect::SchemaHash<asset::StaticMeshSlot>();
+    constexpr uint64_t k_TextureHash = foundation::reflect::SchemaHash<asset::Texture2D>();
+    constexpr uint64_t k_MaterialHash = foundation::reflect::SchemaHash<asset::Material>();
+    constexpr uint64_t k_MeshHash = foundation::reflect::SchemaHash<asset::StaticMesh>();
+    constexpr uint64_t k_SlotHash = foundation::reflect::SchemaHash<asset::StaticMeshSlot>();
 
-    EXPECT_NE(textureHash, 0u);
-    EXPECT_NE(materialHash, 0u);
-    EXPECT_NE(meshHash, 0u);
-    EXPECT_NE(slotHash, 0u);
-    EXPECT_NE(textureHash, materialHash);
-    EXPECT_NE(materialHash, meshHash);
-    EXPECT_NE(meshHash, slotHash);
+    EXPECT_NE(k_TextureHash, 0u);
+    EXPECT_NE(k_MaterialHash, 0u);
+    EXPECT_NE(k_MeshHash, 0u);
+    EXPECT_NE(k_SlotHash, 0u);
+    EXPECT_NE(k_TextureHash, k_MaterialHash);
+    EXPECT_NE(k_MaterialHash, k_MeshHash);
+    EXPECT_NE(k_MeshHash, k_SlotHash);
 }
 
 TEST(SchemaLock, DumpSchemas)

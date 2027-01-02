@@ -20,8 +20,6 @@
 
 namespace
 {
-    [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
-    [[nodiscard]] cc::KindResult SucceedRun() noexcept;
     [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
     [[nodiscard]] planet::climate::ClimateResult<planet::climate::ClimateStateM3> RunGlobalClimateOnGpu(
         const planet::climate::SphereMeshFV& mesh,
@@ -43,8 +41,8 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
 
     if (!meshRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateSphere: mesh failed ({})", ToString(meshRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateSphere: mesh failed ({})", ToString(meshRes.error())));
     }
 
     const ClimateMask mask = BuildTwoIslandMask(*meshRes);
@@ -61,8 +59,8 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
 
     if (!stateRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateSphere: solve failed ({})", ToString(stateRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateSphere: solve failed ({})", ToString(stateRes.error())));
     }
 
     BiomeCohesionParams bcParams{};
@@ -72,8 +70,8 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
 
     if (!bcRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateSphere: biome failed ({})", ToString(bcRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateSphere: biome failed ({})", ToString(bcRes.error())));
     }
 
     const int32_t count = meshRes->CellCount;
@@ -81,7 +79,7 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
     context.SetOutput(1, PackField2D(count, 1, bcRes->PrecipEffMYr));
     context.SetOutput(2, PackField2D(count, 1, bcRes->AridityEff));
     context.SetOutput(3, PackField2D(count, 1, stateRes->Moisture.FloodRainShare));
-    co_return SucceedRun();
+    co_return cc::SucceedRun();
 }
 
 foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
@@ -92,8 +90,8 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
 
     if (!meshRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateTile: mesh failed ({})", ToString(meshRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateTile: mesh failed ({})", ToString(meshRes.error())));
     }
 
     const ClimateMask mask = BuildTwoIslandMask(*meshRes);
@@ -106,8 +104,8 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
 
     if (!stateRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateTile: solve failed ({})", ToString(stateRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateTile: solve failed ({})", ToString(stateRes.error())));
     }
 
     ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(params.CenterLatDeg,
@@ -118,24 +116,24 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
 
     if (!gridRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateTile: grid failed ({})", ToString(gridRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateTile: grid failed ({})", ToString(gridRes.error())));
     }
 
     ClimateResult<TileClimateOutput> tileRes = DownscaleTileClimate(*meshRes, *stateRes, gen, *gridRes);
 
     if (!tileRes.has_value())
     {
-        co_return FailRun(context,
-                          std::format("planet.ClimateTile: downscale failed ({})",
-                                      ToString(tileRes.error())));
+        co_return cc::FailRun(context,
+                              std::format("planet.ClimateTile: downscale failed ({})",
+                                          ToString(tileRes.error())));
     }
 
     context.SetOutput(0, PackField2D(tileRes->Width, tileRes->Height, tileRes->PrecipAnnualMYr));
     context.SetOutput(1, PackField2D(tileRes->Width, tileRes->Height, tileRes->TempMeanC));
     context.SetOutput(2, PackField2D(tileRes->Width, tileRes->Height, tileRes->FloodRainShare));
     context.SetOutput(3, PackField2D(tileRes->Width, tileRes->Height, tileRes->RainAnomalyLog));
-    co_return SucceedRun();
+    co_return cc::SucceedRun();
 }
 
 std::vector<cc::Diagnostic> RegisterClimateKinds(cc::KindRegistry& registry)
@@ -161,21 +159,6 @@ std::vector<cc::Diagnostic> RegisterClimateKinds(cc::KindRegistry& registry)
 
 namespace
 {
-    cc::KindResult FailRun(cc::Context& context, std::string message)
-    {
-        context.Report(cc::Diagnostic
-        {
-            .Level = cc::Severity::Error,
-            .Message = std::move(message),
-        });
-        return cc::KindResult{ .Status = cc::KindStatus::Failed };
-    }
-
-    cc::KindResult SucceedRun() noexcept
-    {
-        return cc::KindResult{ .Status = cc::KindStatus::Succeeded };
-    }
-
     cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
     {
         cc::field::FieldSamples samples{};

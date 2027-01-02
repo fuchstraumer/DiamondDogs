@@ -1,15 +1,14 @@
 #include "verity/cook/CanonicalMesh.hpp"
+#include "content/BinaryIo.hpp"
 #include "math/Batch.hpp"
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/FiniteCheck.hpp"
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <span>
 #include <string>
@@ -49,22 +48,6 @@ struct TangentSoaBuffers
     std::vector<float> ExistingSign;
 };
 
-void AppendU32(std::vector<std::byte>& out, uint32_t value);
-void AppendFloat(std::vector<std::byte>& out, float value);
-void AppendFloat3(std::vector<std::byte>& out, const math::Float3& value);
-void AppendBounds(std::vector<std::byte>& out, const vy::cook::CanonicalBounds& bounds);
-
-[[nodiscard]] bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept;
-[[nodiscard]] bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept;
-[[nodiscard]] bool ReadFloat3(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              math::Float3& out_value) noexcept;
-[[nodiscard]] bool ReadBounds(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              vy::cook::CanonicalBounds& out_bounds) noexcept;
-[[nodiscard]] bool ReadString(std::span<const std::byte> bytes,
-                              size_t& cursor,
-                              std::string& out_text);
 [[nodiscard]] bool HasValidTangent(const vy::cook::CanonicalVertex& vertex) noexcept;
 void AccumulateTriangleTangents(std::span<const vy::cook::CanonicalVertex> vertices,
                                 std::span<const uint32_t> indices,
@@ -233,50 +216,39 @@ std::vector<std::byte> WriteCanonicalMesh(const CanonicalMesh& mesh)
         partsBytes += k_DdmcPartFixedBytes + part.NodeName.size() + part.MaterialSlotName.size();
     }
 
-    const size_t verticesBytes = mesh.Vertices.size() * k_DdmcVertexBytes;
-    const size_t indicesBytes = mesh.Indices.size() * sizeof(uint32_t);
-    std::vector<std::byte> out;
-    out.reserve(k_DdmcHeaderBytes + partsBytes + verticesBytes + indicesBytes);
-
-    out.insert(out.end(), k_DdmcMagic.begin(), k_DdmcMagic.end());
-    AppendU32(out, k_CanonicalMeshVersion);
-    AppendU32(out, static_cast<uint32_t>(mesh.Parts.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.Vertices.size()));
-    AppendU32(out, static_cast<uint32_t>(mesh.Indices.size()));
-    AppendU32(out, 0u);
-    AppendBounds(out, mesh.Bounds);
-
-    for (const CanonicalMeshPart& part : mesh.Parts)
-    {
-        AppendU32(out, static_cast<uint32_t>(part.MaterialSlotIndex));
-        AppendU32(out, static_cast<uint32_t>(part.VertexOffset));
-        AppendU32(out, static_cast<uint32_t>(part.VertexCount));
-        AppendU32(out, static_cast<uint32_t>(part.IndexOffset));
-        AppendU32(out, static_cast<uint32_t>(part.IndexCount));
-        AppendBounds(out, part.Bounds);
-
-        AppendU32(out, static_cast<uint32_t>(part.NodeName.size()));
-        const auto* nodeBytes = reinterpret_cast<const std::byte*>(part.NodeName.data());
-        out.insert(out.end(), nodeBytes, nodeBytes + part.NodeName.size());
-
-        AppendU32(out, static_cast<uint32_t>(part.MaterialSlotName.size()));
-        const auto* slotBytes = reinterpret_cast<const std::byte*>(part.MaterialSlotName.data());
-        out.insert(out.end(), slotBytes, slotBytes + part.MaterialSlotName.size());
-    }
-
-    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(CanonicalBounds) == 40u);
+    static_assert(std::is_trivially_copyable_v<CanonicalBounds>);
     static_assert(sizeof(CanonicalVertex) == k_DdmcVertexBytes);
     static_assert(std::is_trivially_copyable_v<CanonicalVertex>);
 
-    const size_t vertStart = out.size();
-    out.resize(vertStart + verticesBytes);
-    std::memcpy(out.data() + vertStart, mesh.Vertices.data(), verticesBytes);
+    const size_t verticesBytes = mesh.Vertices.size() * k_DdmcVertexBytes;
+    const size_t indicesBytes = mesh.Indices.size() * sizeof(uint32_t);
+    foundation::content::BinaryWriter writer;
+    writer.Reserve(k_DdmcHeaderBytes + partsBytes + verticesBytes + indicesBytes);
 
-    const size_t idxStart = out.size();
-    out.resize(idxStart + indicesBytes);
-    std::memcpy(out.data() + idxStart, mesh.Indices.data(), indicesBytes);
+    writer.WriteBytes(k_DdmcMagic);
+    writer.WriteU32(k_CanonicalMeshVersion);
+    writer.WriteU32(static_cast<uint32_t>(mesh.Parts.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.Vertices.size()));
+    writer.WriteU32(static_cast<uint32_t>(mesh.Indices.size()));
+    writer.WriteU32(0u);
+    writer.WriteTrivial(mesh.Bounds);
 
-    return out;
+    for (const CanonicalMeshPart& part : mesh.Parts)
+    {
+        writer.WriteU32(static_cast<uint32_t>(part.MaterialSlotIndex));
+        writer.WriteU32(static_cast<uint32_t>(part.VertexOffset));
+        writer.WriteU32(static_cast<uint32_t>(part.VertexCount));
+        writer.WriteU32(static_cast<uint32_t>(part.IndexOffset));
+        writer.WriteU32(static_cast<uint32_t>(part.IndexCount));
+        writer.WriteTrivial(part.Bounds);
+        writer.WriteStringU32(part.NodeName);
+        writer.WriteStringU32(part.MaterialSlotName);
+    }
+
+    writer.WriteTrivialSpan<CanonicalVertex>(mesh.Vertices);
+    writer.WriteTrivialSpan<uint32_t>(mesh.Indices);
+    return writer.TakeBytes();
 }
 
 std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<const std::byte> bytes)
@@ -286,15 +258,13 @@ std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<con
         return std::unexpected(CanonicalMeshError::Truncated);
     }
 
-    for (size_t i = 0u; i < k_DdmcMagic.size(); ++i)
+    foundation::content::BinaryReader reader{ bytes };
+
+    if (!reader.MatchMagic(k_DdmcMagic))
     {
-        if (bytes[i] != k_DdmcMagic[i])
-        {
-            return std::unexpected(CanonicalMeshError::InvalidMagic);
-        }
+        return std::unexpected(CanonicalMeshError::InvalidMagic);
     }
 
-    size_t cursor = 4u;
     uint32_t version = 0u;
     uint32_t partCount = 0u;
     uint32_t vertexCount = 0u;
@@ -302,12 +272,12 @@ std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<con
     uint32_t reserved = 0u;
     CanonicalMesh mesh{};
 
-    if (!ReadU32(bytes, cursor, version) ||
-        !ReadU32(bytes, cursor, partCount) ||
-        !ReadU32(bytes, cursor, vertexCount) ||
-        !ReadU32(bytes, cursor, indexCount) ||
-        !ReadU32(bytes, cursor, reserved) ||
-        !ReadBounds(bytes, cursor, mesh.Bounds))
+    if (!reader.ReadU32(version) ||
+        !reader.ReadU32(partCount) ||
+        !reader.ReadU32(vertexCount) ||
+        !reader.ReadU32(indexCount) ||
+        !reader.ReadU32(reserved) ||
+        !reader.ReadTrivial(mesh.Bounds))
     {
         return std::unexpected(CanonicalMeshError::Truncated);
     }
@@ -340,14 +310,14 @@ std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<con
         uint32_t idxOffset = 0u;
         uint32_t idxCount = 0u;
 
-        if (!ReadU32(bytes, cursor, slotIndex) ||
-            !ReadU32(bytes, cursor, vertOffset) ||
-            !ReadU32(bytes, cursor, vertCount) ||
-            !ReadU32(bytes, cursor, idxOffset) ||
-            !ReadU32(bytes, cursor, idxCount) ||
-            !ReadBounds(bytes, cursor, part.Bounds) ||
-            !ReadString(bytes, cursor, part.NodeName) ||
-            !ReadString(bytes, cursor, part.MaterialSlotName))
+        if (!reader.ReadU32(slotIndex) ||
+            !reader.ReadU32(vertOffset) ||
+            !reader.ReadU32(vertCount) ||
+            !reader.ReadU32(idxOffset) ||
+            !reader.ReadU32(idxCount) ||
+            !reader.ReadTrivial(part.Bounds) ||
+            !reader.ReadStringU32(static_cast<size_t>(k_MaxNameBytes), part.NodeName) ||
+            !reader.ReadStringU32(static_cast<size_t>(k_MaxNameBytes), part.MaterialSlotName))
         {
             return std::unexpected(CanonicalMeshError::Truncated);
         }
@@ -359,27 +329,12 @@ std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<con
         part.IndexCount = static_cast<int32_t>(idxCount);
     }
 
-    const size_t remainingNeeded =
-        (static_cast<size_t>(vertexCount) * k_DdmcVertexBytes) +
-        (static_cast<size_t>(indexCount) * sizeof(uint32_t));
-
-    if ((bytes.size() - cursor) != remainingNeeded)
+    if (!reader.ReadTrivialArray<CanonicalVertex>(vertexCount, mesh.Vertices) ||
+        !reader.ReadTrivialArray<uint32_t>(indexCount, mesh.Indices) ||
+        !reader.AtEnd())
     {
         return std::unexpected(CanonicalMeshError::Truncated);
     }
-
-    static_assert(std::endian::native == std::endian::little);
-    static_assert(sizeof(CanonicalVertex) == k_DdmcVertexBytes);
-    static_assert(std::is_trivially_copyable_v<CanonicalVertex>);
-
-    const size_t verticesBytes = static_cast<size_t>(vertexCount) * k_DdmcVertexBytes;
-    const size_t indicesBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
-    mesh.Vertices.resize(vertexCount);
-    std::memcpy(mesh.Vertices.data(), bytes.data() + cursor, verticesBytes);
-    cursor += verticesBytes;
-
-    mesh.Indices.resize(indexCount);
-    std::memcpy(mesh.Indices.data(), bytes.data() + cursor, indicesBytes);
 
     const CanonicalMeshError validationError = ValidateCanonicalMesh(mesh);
 
@@ -453,98 +408,6 @@ void ComputeMissingTangentsSimd(std::span<CanonicalVertex> vertices,
 
 namespace
 {
-void AppendU32(std::vector<std::byte>& out, uint32_t value)
-{
-    out.push_back(static_cast<std::byte>(value & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 8u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 16u) & 0xFFu));
-    out.push_back(static_cast<std::byte>((value >> 24u) & 0xFFu));
-}
-
-void AppendFloat(std::vector<std::byte>& out, float value)
-{
-    AppendU32(out, std::bit_cast<uint32_t>(value));
-}
-
-void AppendFloat3(std::vector<std::byte>& out, const math::Float3& value)
-{
-    AppendFloat(out, value.x);
-    AppendFloat(out, value.y);
-    AppendFloat(out, value.z);
-}
-
-void AppendBounds(std::vector<std::byte>& out, const vy::cook::CanonicalBounds& bounds)
-{
-    AppendFloat3(out, bounds.Min);
-    AppendFloat3(out, bounds.Max);
-    AppendFloat3(out, bounds.SphereCenter);
-    AppendFloat(out, bounds.SphereRadius);
-}
-
-bool ReadU32(std::span<const std::byte> bytes, size_t& cursor, uint32_t& out_value) noexcept
-{
-    if ((bytes.size() - cursor) < 4u)
-    {
-        return false;
-    }
-
-    out_value = static_cast<uint32_t>(bytes[cursor]) |
-                (static_cast<uint32_t>(bytes[cursor + 1u]) << 8u) |
-                (static_cast<uint32_t>(bytes[cursor + 2u]) << 16u) |
-                (static_cast<uint32_t>(bytes[cursor + 3u]) << 24u);
-    cursor += 4u;
-    return true;
-}
-
-bool ReadFloat(std::span<const std::byte> bytes, size_t& cursor, float& out_value) noexcept
-{
-    uint32_t bits = 0u;
-
-    if (!ReadU32(bytes, cursor, bits))
-    {
-        return false;
-    }
-
-    out_value = std::bit_cast<float>(bits);
-    return true;
-}
-
-bool ReadFloat3(std::span<const std::byte> bytes, size_t& cursor, math::Float3& out_value) noexcept
-{
-    return ReadFloat(bytes, cursor, out_value.x) &&
-           ReadFloat(bytes, cursor, out_value.y) &&
-           ReadFloat(bytes, cursor, out_value.z);
-}
-
-bool ReadBounds(std::span<const std::byte> bytes,
-                size_t& cursor,
-                vy::cook::CanonicalBounds& out_bounds) noexcept
-{
-    return ReadFloat3(bytes, cursor, out_bounds.Min) &&
-           ReadFloat3(bytes, cursor, out_bounds.Max) &&
-           ReadFloat3(bytes, cursor, out_bounds.SphereCenter) &&
-           ReadFloat(bytes, cursor, out_bounds.SphereRadius);
-}
-
-bool ReadString(std::span<const std::byte> bytes, size_t& cursor, std::string& out_text)
-{
-    uint32_t len = 0u;
-
-    if (!ReadU32(bytes, cursor, len) || len > static_cast<uint32_t>(k_MaxNameBytes))
-    {
-        return false;
-    }
-
-    if ((bytes.size() - cursor) < static_cast<size_t>(len))
-    {
-        return false;
-    }
-
-    out_text.assign(reinterpret_cast<const char*>(bytes.data() + cursor), static_cast<size_t>(len));
-    cursor += static_cast<size_t>(len);
-    return true;
-}
-
 bool HasValidTangent(const vy::cook::CanonicalVertex& vertex) noexcept
 {
     if (std::fabs(vertex.Tangent.w) < 0.5f)

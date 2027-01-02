@@ -10,9 +10,10 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 |---|---|---|---|
 | `verity_types` | Native, Emscripten | `foundation` | IDs, typed `Ref<T>` / `Link<T>`, `BlobRef`, `AssetHeader`, and `Describe<T>` specializations. |
 | `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, `AssetIndex`, V1 concurrency (`Committer`, `Proposer`, `SnapshotStore`, `EpochReclaimer`), and V1 host persistence (`VerityHost`, `HostLock`, `SessionJournal`, `FileWriter`, `FileWatcher`, `IndexWriter`). |
-| `verity_assets` | Native only | `verity`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`). |
-| `verity_cc` | Native only | `verity`, `content_compiler`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, and `BasisEncodeKind` (`vy.BasisTextureEncode`) lowering Verity snapshots into `cc::AuthoredGraph` recipes. |
-| `VerityBasisEncoder` | Native only | `basisu_encoder` | Standalone child-process texture encoder invoked by `BasisEncodeKind` to emit `UASTC_LDR_4x4` KTX2 payloads, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
+| `verity_assets` | Native only | `verity`, `asset_types`, `world_types`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers, validators, and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`, `asset.Texture2D`, `asset.Material`, `asset.StaticMesh`, `world.Frame`, `world.Level`, `world.PlacedItem`). |
+| `verity_cc` | Native only | `verity`, `asset_types`, `content_compiler`, `meshoptimizer`, `basisu_transcoder`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, Stage 2–3 core asset cook rules and kinds (`BasisEncodeKind`, `Ktx2ValidateKind`, `FbxMeshExtractKind`, `MegapackMeshImportKind`, `MeshOptimizeKind`, `MeshBuildLodsKind`, `MeshBuildMeshletsKind`, `MaterialPackKind`), `CanonicalMesh`, and pimpl'd `Ktx2Transcoder`. Verified zero-RHI via `bootstrap_assert_no_rhi`. |
+| `VerityBasisEncoder` | Native only | `basisu_encoder` (+ `stb_image`) | Standalone child-process texture decoder/encoder invoked by `BasisEncodeKind` for `DDTX`, `PNG`, and `JPEG` inputs. Performs linear-light sRGB downsampling, optional normal-Y flip, 16-bit PNG refusal (`use Ktx2R16`), `UASTC_LDR_4x4` KTX2 encoding, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
+| `VerityMeshImporter` | Native only | `ufbx_lib`, `verity_cc`, `foundation` | Standalone child-process FBX extractor invoked by `FbxMeshExtractKind`. Extracts level-0 geometry into right-handed `+Y`-up metre `DDMC` (`Mesh/Canonical`) with `geom_to_world` tangents, per-slot `node->materials` fallback, and clean OOM exit handling. |
 | `verity_ui` | Native only | `verity`, `content_compiler`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh, `CookHealthPanel` for broken child-process kinds, and `VerityProposalSink` bridge. |
 | `verity_tools` | Native only | `verity`, `agent_tools`, `foundation` | Agent tool registration exposing live `VerityHost` read/propose/undo/query commands over `ToolServer`. |
 | `VerityCli` | Native only | `verity_assets`, `verity`, `verity_tools`, `agent_tools` | Command-line tool for offline workflows and live `vy host <dir> --tool-port=<port>` serving. |
@@ -78,20 +79,49 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 
 ## V2 ContentCompiler Integration (`verity_cc`)
 
-`verity_cc` bridges immutable Verity snapshots to content-addressed `ContentCompiler` (`cc`) recipes:
+`verity_cc` bridges immutable Verity snapshots to content-addressed `ContentCompiler` (`cc`) recipes with zero RHI
+dependencies:
 
 - **Prototype flattening (`PrototypeFlatten`):** `FlattenAsset` walks an asset's prototype chain from root to child and
-  merges `data` JSON into canonical form with collected `Ref` and `BlobRef` edges. `PrepareAssetForCook` strips all
-  `Ref`, `Link`, `BlobRef`, `AssetId`, and header identities so asset renames, moves, link edits, and clones preserve
-  identical recipe keys.
+  merges `data` JSON into canonical form with collected `Ref` and `BlobRef` edges (honoring optional `PreviewOverlay`
+  edits). `PrepareAssetForCook` strips all `Ref`, `Link`, `BlobRef`, `AssetId`, header identities, and recursive
+  `NonCook` fields so asset renames, moves, link edits, and clones preserve identical recipe keys.
 - **Snapshot cook lowering (`SnapshotCookBuilder` & `CookRuleRegistry`):** `SnapshotCookBuilder` lowers a pinned
-  `Snapshot` and its transitive dependencies into a `cc::AuthoredGraph`, emitting deduplicated `cc.Asset` nodes,
-  `cc.Source` nodes for `BlobRef` edges, and `cc.Tool` nodes for external encoders. It performs recursive `Ref<T>`
-  lowering with cycle and expected-type checks. `CookRuleRegistry` maps Verity asset type names to post-lowering
-  `CookRuleFn` callbacks.
-- **Texture encoding (`BasisEncodeKind` & `VerityBasisEncoder`):** `BasisEncodeKind` (`vy.BasisTextureEncode`) runs as a
-  `ChildProcess` kind against the standalone `VerityBasisEncoder` executable. It produces `UASTC_LDR_4x4` KTX2 output,
-  supports `XXXY` normal BC5 layout, and generates wrap or clamp mipmaps.
+  `Snapshot` (plus optional `PreviewOverlay`) and its transitive dependencies into a `cc::AuthoredGraph`, emitting
+  deduplicated `cc.Asset` nodes, `cc.Source` nodes for `BlobRef` edges, and `cc.Tool` nodes for external encoders. It
+  performs recursive `Ref<T>` lowering with cycle, expected-type, and per-type `CookRefPolicy` (`FailParent` or
+  `RecordFailedRef`) handling. `CookRuleRegistry` maps Verity asset type names to post-lowering `CookRuleFn` callbacks.
+- **Core asset cook rules (`AssetCookRules`):** `RegisterCoreAssetKinds` and `RegisterCoreAssetCookRules` lower
+  `asset.Texture2D`, `asset.Material`, and `asset.StaticMesh` via reflected `DecodeJsonErased` with strict parity
+  against `AssetTypes.hpp`. `asset.StaticMesh` uses `CookRefPolicy::RecordFailedRef` so a broken material or texture
+  never aborts geometry cooking; `BuildMeshMaterialBindingTable` and `ResolveMeshPartMaterials` match cooked mesh parts
+  by `SlotName` and assign a visible fallback with warnings when a material is missing or failed.
+- **Stage 2–3 cook kinds (all `StoreUse::Disk`, reflected `ParamsSchema`, pinned library versions, and `RamBytes()`):**
+  - `vy.BasisTextureEncode` (`BasisEncodeKind`, child process `VerityBasisEncoder`): decodes `DDTX`, `PNG`, or `JPEG`,
+    refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light sRGB downsampling and optional normal-Y flip, and encodes
+    `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
+  - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` headers, dimensions against
+    `MaxResolution`, mip counts, and normal-Y policy, forwarding the `CpuBytes` artifact zero-copy.
+  - `vy.FbxMeshExtract` (`FbxMeshExtractKind`, child process `VerityMeshImporter`): extracts FBX level-0 meshes into
+    canonical `DDMC` (`Mesh/Canonical`).
+  - `vy.MegapackMeshImport` (`MegapackMeshImportKind`, worker-offloaded): reads `megapack` `.mesh` v3 archival masters
+    (world-space baked vertices, verbatim FBX UVs, 128-tri leaf clusters) into `DDMC`.
+  - `vy.MeshOptimize`, `vy.MeshBuildLods`, `vy.MeshBuildMeshlets` (`MeshCookKinds`, worker-offloaded): prune degenerate
+    and position-remapped debris triangles, run `meshoptimizer` cache/overdraw/fetch optimization, whole-mesh LOD
+    simplification with cumulative metre error, and meshlet clustering (`<= 64` verts, `<= 124` tris) into `DDMK`
+    (`Mesh/Cooked`).
+  - `vy.MaterialPack` (`MaterialPackKind`): packs reflected non-`Ref` material scalars and ref-derived
+    `BoundTexturesMask` into `DDMT` (`Material/Cooked`) without adding texture input edges.
+- **Binary payload formats (built on `foundation::content::BinaryWriter` / `BinaryReader`):**
+  - `DDTX` (`Image/Rgba8`): 16-byte header (`magic`, `width`, `height`, `reserved`) + tightly packed RGBA8 pixels.
+  - `DDMC` (`Mesh/Canonical`): 64-byte header + per-part records + bulk `CanonicalVertex` (48 B) + `uint32_t` indices.
+  - `DDMK` (`Mesh/Cooked`): 76-byte header + per-part LOD records + bulk `CanonicalVertex`, indices, `CookedMeshlet`
+    (60 B), `MeshletVertices`, and `MeshletTriangles`.
+  - `DDMT` (`Material/Cooked`): 88-byte fixed record (`magic`, `version`, packed enum/bool flags, `BoundTexturesMask`,
+    and 18 scalar/vector floats).
+- **Runtime KTX2 transcoding (`Ktx2Transcoder`):** Pimpl-isolated `basisu_transcoder` + raw/Zstd R16 KTX2 decoder
+  producing `BC7_SRGB`, `BC7_UNORM`, `BC5_UNORM`, `RGBA8`, or `R16_UNORM` mip chains with zero Basis headers in public
+  includes.
 
 ## SQLite Index and Queries
 
@@ -142,8 +172,11 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
   `EpochReclaimer`, `ProposalApply`, `Committer`, host persistence, `VerityHost`, `verity_tools`, prototype flattening
   (`test_prototype_flatten`), snapshot cook lowering (`test_snapshot_cook`), the §15 V1 acceptance suite
   (`test_verity_v1_acceptance.cpp`: 16 seeds × 600 random proposals against a direct oracle, 3-proposer concurrent
-  contention, and real `ChildProcess` crash kills with journal replay against `verity_crash_worker`), and the V2
-  acceptance suite (`test_verity_v2_acceptance`).
+  contention, and real `ChildProcess` crash kills with journal replay against `verity_crash_worker`), the V2
+  acceptance suite (`test_verity_v2_acceptance`, using test-only `verity_crash_tool` for broken-kind quarantine), and
+  Stage 2–3 mesh/texture/material cook, hardening, parity, and disk-cache suites (`test_core_assets`,
+  `test_mesh_and_texture_extract`, `test_mesh_cook_hardening`, `test_asset_cook_pipeline`,
+  `test_asset_cook_parity_and_cache`).
 - `verity_ui_tests`: `AssetBrowserPanel` filtering, dependency queries, link toggle, problem reporting, `SyncHost`
   updates, `CookHealthPanel` healthy and broken child-process recovery flows (`test_cook_health_panel`),
   `VerityProposalSink` preview vs commit behavior, and headless ImGui rendering across multiple frames.

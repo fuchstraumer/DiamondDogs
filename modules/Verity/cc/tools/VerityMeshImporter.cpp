@@ -1,5 +1,5 @@
 // Standalone child-process FBX extractor invoked by vy::cook::FbxMeshExtractKind.
-// CLI: VerityMeshImporter <input.fbx> <output.ddmc> [--scale=F] [--node-filter=NAME] [--no-tangents] [--crash]
+// CLI: VerityMeshImporter <input.fbx> <output.ddmc> [--scale=F] [--node-filter=NAME] [--no-tangents]
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/FiniteCheck.hpp"
@@ -40,7 +40,6 @@ struct Options
     std::string NodeFilter;
     float UnitScaleMeters{ 1.0f };
     bool KeepTangents{ true };
-    bool SimulateCrash{ false };
 };
 
 struct LodGroupSkipInfo
@@ -80,7 +79,6 @@ struct PartTransformContext
 };
 
 [[noreturn]] void OnOutOfMemory() noexcept;
-[[noreturn]] void TriggerCrash();
 [[nodiscard]] bool ParseFloat(std::string_view text, float& out_value) noexcept;
 [[nodiscard]] bool ParseArgs(int argc, char** argv, Options& out_options);
 [[nodiscard]] float MatrixDeterminant3x3(const ufbx_matrix& matrix) noexcept;
@@ -119,14 +117,9 @@ int main(int argc, char** argv)
     if (!ParseArgs(argc, argv, options))
     {
         std::fputs(
-            "Usage: VerityMeshImporter <input.fbx> <output.ddmc> [--scale=F] [--node-filter=NAME] [--no-tangents] [--crash]\n",
+            "Usage: VerityMeshImporter <input.fbx> <output.ddmc> [--scale=F] [--node-filter=NAME] [--no-tangents]\n",
             stderr);
         return 1;
-    }
-
-    if (options.SimulateCrash)
-    {
-        TriggerCrash();
     }
 
     ufbx_load_opts loadOpts{};
@@ -270,17 +263,6 @@ uint32_t PartVertexWelder::Insert(const vy::cook::CanonicalVertex& vertex,
     return static_cast<uint32_t>(part_vertex_offset) + newLocal;
 }
 
-void TriggerCrash()
-{
-    std::fputs("VerityMeshImporter: simulating unhandled crash\n", stderr);
-    std::fflush(stderr);
-#if defined(__clang__)
-    __builtin_trap();
-#else
-    std::abort();
-#endif
-}
-
 bool ParseFloat(std::string_view text, float& out_value) noexcept
 {
     float parsed = 0.0f;
@@ -311,11 +293,7 @@ bool ParseArgs(int argc, char** argv, Options& out_options)
     {
         const std::string_view arg{ argv[i] };
 
-        if (arg == "--crash")
-        {
-            out_options.SimulateCrash = true;
-        }
-        else if (arg == "--no-tangents")
+        if (arg == "--no-tangents")
         {
             out_options.KeepTangents = false;
         }
