@@ -153,6 +153,47 @@ namespace foundation::reflect
 
     namespace detail
     {
+        struct AnyInit
+        {
+            template<typename U>
+            operator U() const noexcept
+            {
+                // never called: only used in unevaluated requires expressions for aggregate member counting
+                std::unreachable();
+            }
+        };
+
+        template<typename T, size_t... Indices>
+        concept InitsWith =
+#if defined(__clang__)
+            requires { T{ { (void(Indices), AnyInit{}) }... }; };
+#else
+            // MSVC rejects { AnyInit{} } for aggregates with nameless unions (math::Float2/3/4).
+            requires { T{ (void(Indices), AnyInit{})... }; };
+#endif
+
+        template<typename T, size_t N>
+        consteval bool Inits()
+        {
+            return []<size_t... Indices>(std::index_sequence<Indices...>)
+            {
+                return InitsWith<T, Indices...>;
+            }(std::make_index_sequence<N>{});
+        }
+
+        template<typename T, size_t N = 64>
+        consteval size_t MemberCountImpl()
+        {
+            if constexpr (N == 0 || Inits<T, N>())
+            {
+                return N;
+            }
+            else
+            {
+                return MemberCountImpl<T, N - 1>();
+            }
+        }
+
         constexpr bool NamesAreUnique(std::span<const std::string_view> names) noexcept
         {
             for (size_t index = 0; index < names.size(); ++index)
@@ -268,7 +309,35 @@ namespace foundation::reflect
         return detail::EnumCaseNamesAreUnique<E>(std::make_index_sequence<std::size(Describe<E>::Cases)>{});
     }
 
-    /** @brief Fails the build for a struct descriptor with a duplicate field name or an inverted range. */
+    /** @brief Returns the number of members of an aggregate type by probing brace initialization. */
+    template<typename T>
+        requires std::is_aggregate_v<T>
+    consteval size_t MemberCount()
+    {
+        return detail::MemberCountImpl<T>();
+    }
+
+    /** @brief Returns the optional UndescribedMembers count of a descriptor, or 0 when omitted. */
+    template<typename T>
+    consteval size_t Undescribed()
+    {
+        if constexpr (requires { Describe<T>::UndescribedMembers; })
+        {
+            return Describe<T>::UndescribedMembers;
+        }
+        else
+        {
+            return 0;
+        }
+    }
+
+    /** @brief True when an aggregate descriptor accounts for every member, or when T is not an aggregate. */
+    template<typename T>
+    concept DescribesEveryMember = DescribedStruct<T> &&
+        (!std::is_aggregate_v<T> || (MemberCount<T>() == k_FieldCount<T> + Undescribed<T>()));
+
+    /** @brief Fails the build for a struct descriptor with a duplicate field name, an inverted range,
+     *  or a member count mismatch on an aggregate type. */
     template<DescribedStruct T>
     consteval void CheckStructDescriptor()
     {
@@ -276,6 +345,18 @@ namespace foundation::reflect
         static_assert(FieldRangesAreOrdered<T>(), "Describe<T>: a field range has Min > Max or a NaN limit");
         static_assert(FieldSliderRangesAreValid<T>(),
                       "Describe<T>: a field UI slider range is inverted, NaN, or outside FieldMetadata::Range");
+
+        if constexpr (std::is_aggregate_v<T>)
+        {
+#if defined(__clang__)
+            static_assert(DescribesEveryMember<T>,
+                          "Describe<T>: field count + UndescribedMembers does not match struct member count");
+#else
+            // MSVC falls back to flat init, which permits brace elision on raw C-array members.
+            static_assert(MemberCount<T>() >= k_FieldCount<T> + Undescribed<T>(),
+                          "Describe<T>: field count + UndescribedMembers exceeds struct member count");
+#endif
+        }
     }
 
     /** @brief Fails the build for an enum descriptor that has a duplicate case name. */

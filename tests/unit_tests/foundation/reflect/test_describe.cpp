@@ -6,11 +6,13 @@
 #include "reflect/Describe.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 namespace desctest
 {
@@ -76,6 +78,22 @@ namespace desctest
     struct SliderAboveRange
     {
         float Value{ 0.0f };
+    };
+
+    struct Forgot
+    {
+        float A;
+        std::vector<int> B;
+        std::string C;
+        std::array<float, 3> D;
+    };
+
+    struct ForgotMarked
+    {
+        float A;
+        std::vector<int> B;
+        std::string C;
+        std::array<float, 3> D;
     };
 
     enum class UniqueCases : uint8_t
@@ -341,6 +359,35 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<desctest::Forgot>
+    {
+        using T = desctest::Forgot;
+
+        static constexpr std::string_view Name = "desctest.Forgot";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "A", &T::A },
+            Field<T, std::string>{ "C", &T::C },
+            Field<T, std::array<float, 3>>{ "D", &T::D },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::ForgotMarked>
+    {
+        using T = desctest::ForgotMarked;
+
+        static constexpr std::string_view Name = "desctest.ForgotMarked";
+        static constexpr size_t UndescribedMembers = 1;
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "A", &T::A },
+            Field<T, std::string>{ "C", &T::C },
+            Field<T, std::array<float, 3>>{ "D", &T::D },
+        };
+    };
+
+    template<>
     struct Describe<desctest::UniqueCases>
     {
         static constexpr std::string_view Name = "desctest.UniqueCases";
@@ -400,6 +447,12 @@ namespace
 
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());
+
+    static_assert(foundation::reflect::MemberCount<desctest::NoMetadata>() == 2);
+    static_assert(foundation::reflect::DescribesEveryMember<desctest::NoMetadata>);
+    static_assert(foundation::reflect::MemberCount<desctest::Forgot>() == 4);
+    static_assert(!foundation::reflect::DescribesEveryMember<desctest::Forgot>);
+    static_assert(foundation::reflect::DescribesEveryMember<desctest::ForgotMarked>);
 }
 
 TEST(ReflectDescribeTest, FieldWithoutMetadataHasEmptyMetadata)

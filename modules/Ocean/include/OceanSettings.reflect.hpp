@@ -17,6 +17,8 @@ struct foundation::reflect::Describe<ocean::CdlodSettings>
 
     static constexpr std::string_view Name{ "ocean.CdlodSettings" };
     static constexpr std::string_view Doc{ "The quadtree that selects the surface patches" };
+    // FrustumPlanes, CameraPosition, RootCenter, PlanetRadius, and Pad are runtime/alignment fields
+    static constexpr size_t UndescribedMembers{ 5 };
 
     static constexpr std::tuple Fields
     {
@@ -47,6 +49,8 @@ struct foundation::reflect::Describe<ocean::FoamSettingsLoom>
 
     static constexpr std::string_view Name{ "ocean.FoamSettings" };
     static constexpr std::string_view Doc{ "The persistent foam, stepped with the simulation" };
+    // TexelSizes (math::Float2) is set by the graph and not exposed here
+    static constexpr size_t UndescribedMembers{ 1 };
 
     static constexpr std::tuple Fields
     {
@@ -135,6 +139,8 @@ struct foundation::reflect::Describe<ocean::SeaSettings>
 
     static constexpr std::string_view Name{ "ocean.SeaSettings" };
     static constexpr std::string_view Doc{ "The sea state and how the cascades show it" };
+    // SpectrumBase holds the spectrum fields not owned by SeaState
+    static constexpr size_t UndescribedMembers{ 1 };
 
     static constexpr std::tuple Fields
     {
@@ -277,6 +283,7 @@ struct foundation::reflect::Describe<ocean::DebugSettings>
         Field<T, int32_t>{ "AtmosphereDebugMode", &T::AtmosphereDebugMode, { .Range = FieldRange{ 0.0, 15.0 } } },
         Field<T, int32_t>{ "SsrDebugMode", &T::SsrDebugMode, { .Range = FieldRange{ 0.0, 15.0 } } },
         Field<T, bool>{ "Wireframe", &T::Wireframe },
+        Field<T, bool>{ "FreezeLodAndCulling", &T::FreezeLodAndCulling },
     };
 };
 
