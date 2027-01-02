@@ -91,10 +91,26 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
                                 const vy::cook::MeshOptimizeParams& params,
                                 vy::cook::CanonicalMesh& dest);
 
-void BuildPartLods(const vy::cook::CanonicalMesh& source,
-                   const vy::cook::CanonicalMeshPart& part,
+void AppendCookedLod(vy::cook::CookedMesh& cooked,
+                     vy::cook::CookedMeshPart& part,
+                     std::span<const uint32_t> local_indices,
+                     float error_metres);
+
+void SplitAndCommitLodLevel(std::span<const uint32_t> simplified,
+                            std::span<const int32_t> vertex_to_part,
+                            float cumulative_error,
+                            std::vector<std::vector<uint32_t>>& split_local,
+                            std::vector<std::vector<uint32_t>>& last_part_local,
+                            std::vector<float>& last_part_error,
+                            vy::cook::CookedMesh& cooked);
+
+void BuildMeshLods(const vy::cook::CanonicalMesh& source,
                    const vy::cook::MeshBuildLodsParams& params,
                    vy::cook::CookedMesh& cooked);
+
+void BuildLodMeshlets(vy::cook::CookedMesh& cooked,
+                      vy::cook::CookedLod& lod,
+                      const vy::cook::MeshBuildMeshletsParams& params);
 } // namespace
 
 namespace vy::cook
@@ -474,12 +490,7 @@ foundation::Task<cc::KindResult> MeshBuildLodsKind::Run(const Params& params,
     CookedMesh cooked{};
     cooked.Bounds = parsed->Bounds;
     cooked.Vertices = parsed->Vertices;
-    cooked.Parts.reserve(parsed->Parts.size());
-
-    for (const CanonicalMeshPart& part : parsed->Parts)
-    {
-        BuildPartLods(*parsed, part, params, cooked);
-    }
+    BuildMeshLods(*parsed, params, cooked);
 
     std::vector<std::byte> bytes = WriteCookedMesh(cooked);
 
@@ -544,72 +555,11 @@ foundation::Task<cc::KindResult> MeshBuildMeshletsKind::Run(const Params& params
     cooked.MeshletVertices.clear();
     cooked.MeshletTriangles.clear();
 
-    const size_t maxVertices = static_cast<size_t>(params.MaxVertices);
-    const size_t maxTriangles = static_cast<size_t>(params.MaxTriangles);
-    const float* allPositions = &cooked.Vertices[0].Position.x;
-
     for (CookedMeshPart& part : cooked.Parts)
     {
         for (CookedLod& lod : part.Lods)
         {
-            const uint32_t* lodIndices = cooked.Indices.data() + lod.IndexOffset;
-            const size_t lodIndexCount = static_cast<size_t>(lod.IndexCount);
-            const size_t maxMeshlets = meshopt_buildMeshletsBound(lodIndexCount, maxVertices, maxTriangles);
-
-            std::vector<meshopt_Meshlet> rawMeshlets(maxMeshlets);
-            std::vector<uint32_t> rawMeshletVerts(lodIndexCount);
-            std::vector<uint8_t> rawMeshletTris(lodIndexCount);
-
-            const size_t builtCount = meshopt_buildMeshlets(rawMeshlets.data(),
-                                                            rawMeshletVerts.data(),
-                                                            rawMeshletTris.data(),
-                                                            lodIndices,
-                                                            lodIndexCount,
-                                                            allPositions,
-                                                            cooked.Vertices.size(),
-                                                            sizeof(CanonicalVertex),
-                                                            maxVertices,
-                                                            maxTriangles,
-                                                            params.ConeWeight);
-
-            lod.MeshletOffset = static_cast<int32_t>(cooked.Meshlets.size());
-            lod.MeshletCount = static_cast<int32_t>(builtCount);
-
-            for (size_t m = 0u; m < builtCount; ++m)
-            {
-                const meshopt_Meshlet& raw = rawMeshlets[m];
-                meshopt_optimizeMeshlet(rawMeshletVerts.data() + raw.vertex_offset,
-                                        rawMeshletTris.data() + raw.triangle_offset,
-                                        raw.triangle_count,
-                                        raw.vertex_count);
-
-                const meshopt_Bounds bounds = meshopt_computeMeshletBounds(
-                    rawMeshletVerts.data() + raw.vertex_offset,
-                    rawMeshletTris.data() + raw.triangle_offset,
-                    raw.triangle_count,
-                    allPositions,
-                    cooked.Vertices.size(),
-                    sizeof(CanonicalVertex));
-
-                CookedMeshlet outMeshlet{};
-                outMeshlet.VertexOffset = static_cast<uint32_t>(cooked.MeshletVertices.size());
-                outMeshlet.TriangleOffset = static_cast<uint32_t>(cooked.MeshletTriangles.size());
-                outMeshlet.VertexCount = raw.vertex_count;
-                outMeshlet.TriangleCount = raw.triangle_count;
-                outMeshlet.SphereCenter = math::Float3{ bounds.center[0], bounds.center[1], bounds.center[2] };
-                outMeshlet.SphereRadius = bounds.radius;
-                outMeshlet.ConeApex = math::Float3{ bounds.cone_apex[0], bounds.cone_apex[1], bounds.cone_apex[2] };
-                outMeshlet.ConeAxis = math::Float3{ bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2] };
-                outMeshlet.ConeCutoff = bounds.cone_cutoff;
-
-                cooked.MeshletVertices.insert(cooked.MeshletVertices.end(),
-                                              rawMeshletVerts.data() + raw.vertex_offset,
-                                              rawMeshletVerts.data() + raw.vertex_offset + raw.vertex_count);
-                cooked.MeshletTriangles.insert(cooked.MeshletTriangles.end(),
-                                               rawMeshletTris.data() + raw.triangle_offset,
-                                               rawMeshletTris.data() + raw.triangle_offset + (raw.triangle_count * 3u));
-                cooked.Meshlets.push_back(outMeshlet);
-            }
+            BuildLodMeshlets(cooked, lod, params);
         }
     }
 
@@ -747,12 +697,24 @@ vy::cook::CookedMeshError ValidateCookedMeshlets(const vy::cook::CookedMesh& mes
             return vy::cook::CookedMeshError::NonFiniteData;
         }
 
+        const uint64_t vertexEnd = static_cast<uint64_t>(meshlet.VertexOffset) + meshlet.VertexCount;
+        const uint64_t triangleEnd =
+            static_cast<uint64_t>(meshlet.TriangleOffset) + (static_cast<uint64_t>(meshlet.TriangleCount) * 3u);
+
         if (meshlet.VertexCount == 0u ||
             meshlet.TriangleCount == 0u ||
-            (meshlet.VertexOffset + meshlet.VertexCount) > meshletVertCount ||
-            (meshlet.TriangleOffset + (meshlet.TriangleCount * 3u)) > meshletTriBytes)
+            vertexEnd > meshletVertCount ||
+            triangleEnd > meshletTriBytes)
         {
             return vy::cook::CookedMeshError::IndexOutOfRange;
+        }
+
+        for (uint64_t i = meshlet.TriangleOffset; i < triangleEnd; ++i)
+        {
+            if (mesh.MeshletTriangles[static_cast<size_t>(i)] >= meshlet.VertexCount)
+            {
+                return vy::cook::CookedMeshError::IndexOutOfRange;
+            }
         }
     }
 
@@ -783,11 +745,14 @@ vy::cook::CookedMeshError ValidateCookedParts(const vy::cook::CookedMesh& mesh) 
         if (part.MaterialSlotIndex < 0 ||
             part.VertexOffset < 0 ||
             part.VertexCount <= 0 ||
-            (part.VertexOffset + part.VertexCount) > vertexCount ||
+            part.VertexCount > (vertexCount - part.VertexOffset) ||
             part.Lods.empty())
         {
             return vy::cook::CookedMeshError::InvalidCounts;
         }
+
+        const uint32_t firstVertex = static_cast<uint32_t>(part.VertexOffset);
+        const uint32_t partVertexCount = static_cast<uint32_t>(part.VertexCount);
 
         for (const vy::cook::CookedLod& lod : part.Lods)
         {
@@ -799,12 +764,25 @@ vy::cook::CookedMeshError ValidateCookedParts(const vy::cook::CookedMesh& mesh) 
             if (lod.IndexOffset < 0 ||
                 lod.IndexCount <= 0 ||
                 (lod.IndexCount % 3) != 0 ||
-                (lod.IndexOffset + lod.IndexCount) > indexCount ||
+                lod.IndexCount > (indexCount - lod.IndexOffset) ||
                 lod.MeshletOffset < 0 ||
                 lod.MeshletCount < 0 ||
-                (lod.MeshletOffset + lod.MeshletCount) > meshletCount)
+                lod.MeshletCount > (meshletCount - lod.MeshletOffset))
             {
                 return vy::cook::CookedMeshError::InvalidCounts;
+            }
+
+            const std::span<const uint32_t> lodIndices =
+                std::span{ mesh.Indices }.subspan(static_cast<size_t>(lod.IndexOffset),
+                                                  static_cast<size_t>(lod.IndexCount));
+
+            for (const uint32_t index : lodIndices)
+            {
+                // unsigned underflow catches indices below firstVertex too
+                if ((index - firstVertex) >= partVertexCount)
+                {
+                    return vy::cook::CookedMeshError::IndexOutOfRange;
+                }
             }
         }
     }
@@ -1032,20 +1010,26 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
                           float debris_relative_size,
                           std::vector<uint32_t>& indices)
 {
-    if (debris_relative_size <= 0.0f || indices.size() < 6u)
+    if (debris_relative_size <= 0.0f || vertices.empty() || indices.size() < 6u)
     {
         return;
     }
 
     const int32_t vertCount = static_cast<int32_t>(vertices.size());
+    // hard edges and UV seams split vertices, so pieces connect by position and not by index
+    std::vector<uint32_t> positionRemap(vertices.size());
+    meshopt_generatePositionRemap(positionRemap.data(),
+                                  &vertices[0].Position.x,
+                                  vertices.size(),
+                                  sizeof(vy::cook::CanonicalVertex));
     std::vector<int32_t> parent(static_cast<size_t>(vertCount));
-    std::iota(parent.begin(), parent.end(), 0);
+    std::ranges::iota(parent, 0);
 
     for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
     {
-        const int32_t a = static_cast<int32_t>(indices[i]);
-        const int32_t b = static_cast<int32_t>(indices[i + 1u]);
-        const int32_t c = static_cast<int32_t>(indices[i + 2u]);
+        const int32_t a = static_cast<int32_t>(positionRemap[indices[i]]);
+        const int32_t b = static_cast<int32_t>(positionRemap[indices[i + 1u]]);
+        const int32_t c = static_cast<int32_t>(positionRemap[indices[i + 2u]]);
         UnionRoots(parent, a, b);
         UnionRoots(parent, b, c);
     }
@@ -1069,7 +1053,7 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
 
     for (const uint32_t idx : indices)
     {
-        const int32_t root = FindRoot(parent, static_cast<int32_t>(idx));
+        const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[idx]));
         CompBox& box = boxes[static_cast<size_t>(root)];
         const math::Float3& p = vertices[idx].Position;
 
@@ -1113,7 +1097,7 @@ void PruneDebrisTriangles(std::span<const vy::cook::CanonicalVertex> vertices,
 
     for (size_t i = 0u; (i + 2u) < indices.size(); i += 3u)
     {
-        const int32_t root = FindRoot(parent, static_cast<int32_t>(indices[i]));
+        const int32_t root = FindRoot(parent, static_cast<int32_t>(positionRemap[indices[i]]));
         const CompBox& box = boxes[static_cast<size_t>(root)];
         const math::Vector ext = math::ToVector(box.Max) - math::ToVector(box.Min);
         const float diag = ext.Length<3>();
@@ -1149,7 +1133,7 @@ bool OptimizePart(const vy::cook::CanonicalMesh& source,
     for (int32_t i = 0; i < part.IndexCount; ++i)
     {
         localIndices[static_cast<size_t>(i)] =
-            source.Indices[static_cast<size_t>(part.IndexOffset + i)] - srcBaseVertex;
+            source.Indices[static_cast<size_t>(part.IndexOffset) + static_cast<size_t>(i)] - srcBaseVertex;
     }
 
     std::vector<uint32_t> cleanIndices;
@@ -1232,51 +1216,131 @@ bool OptimizePart(const vy::cook::CanonicalMesh& source,
     return true;
 }
 
-void BuildPartLods(const vy::cook::CanonicalMesh& source,
-                   const vy::cook::CanonicalMeshPart& part,
+void AppendCookedLod(vy::cook::CookedMesh& cooked,
+                     vy::cook::CookedMeshPart& part,
+                     std::span<const uint32_t> local_indices,
+                     float error_metres)
+{
+    vy::cook::CookedLod lod{};
+    lod.IndexOffset = static_cast<int32_t>(cooked.Indices.size());
+    lod.IndexCount = static_cast<int32_t>(local_indices.size());
+    lod.SimplificationError = error_metres;
+
+    const uint32_t baseVertex = static_cast<uint32_t>(part.VertexOffset);
+
+    for (const uint32_t localIdx : local_indices)
+    {
+        cooked.Indices.push_back(baseVertex + localIdx);
+    }
+
+    part.Lods.push_back(lod);
+}
+
+void SplitAndCommitLodLevel(std::span<const uint32_t> simplified,
+                            std::span<const int32_t> vertex_to_part,
+                            float cumulative_error,
+                            std::vector<std::vector<uint32_t>>& split_local,
+                            std::vector<std::vector<uint32_t>>& last_part_local,
+                            std::vector<float>& last_part_error,
+                            vy::cook::CookedMesh& cooked)
+{
+    for (std::vector<uint32_t>& partList : split_local)
+    {
+        partList.clear();
+    }
+
+    for (size_t i = 0u; (i + 2u) < simplified.size(); i += 3u)
+    {
+        const uint32_t i0 = simplified[i];
+        const uint32_t i1 = simplified[i + 1u];
+        const uint32_t i2 = simplified[i + 2u];
+        const int32_t p0 = vertex_to_part[i0];
+
+        if (p0 < 0 || p0 != vertex_to_part[i1] || p0 != vertex_to_part[i2])
+        {
+            continue;
+        }
+
+        const size_t partIdx = static_cast<size_t>(p0);
+        const uint32_t baseVertex = static_cast<uint32_t>(cooked.Parts[partIdx].VertexOffset);
+        split_local[partIdx].push_back(i0 - baseVertex);
+        split_local[partIdx].push_back(i1 - baseVertex);
+        split_local[partIdx].push_back(i2 - baseVertex);
+    }
+
+    for (size_t p = 0u; p < cooked.Parts.size(); ++p)
+    {
+        if (split_local[p].empty())
+        {
+            AppendCookedLod(cooked, cooked.Parts[p], last_part_local[p], last_part_error[p]);
+            continue;
+        }
+
+        meshopt_optimizeVertexCache(split_local[p].data(),
+                                    split_local[p].data(),
+                                    split_local[p].size(),
+                                    static_cast<size_t>(cooked.Parts[p].VertexCount));
+        AppendCookedLod(cooked, cooked.Parts[p], split_local[p], cumulative_error);
+        last_part_local[p] = split_local[p];
+        last_part_error[p] = cumulative_error;
+    }
+}
+
+void BuildMeshLods(const vy::cook::CanonicalMesh& source,
                    const vy::cook::MeshBuildLodsParams& params,
                    vy::cook::CookedMesh& cooked)
 {
-    vy::cook::CookedMeshPart cookedPart{};
-    cookedPart.NodeName = part.NodeName;
-    cookedPart.MaterialSlotName = part.MaterialSlotName;
-    cookedPart.MaterialSlotIndex = part.MaterialSlotIndex;
-    cookedPart.VertexOffset = part.VertexOffset;
-    cookedPart.VertexCount = part.VertexCount;
-    cookedPart.Bounds = part.Bounds;
+    const size_t partCount = source.Parts.size();
+    cooked.Parts.reserve(partCount);
 
-    std::vector<uint32_t> currentLocalIndices(static_cast<size_t>(part.IndexCount));
-    const uint32_t baseVertex = static_cast<uint32_t>(part.VertexOffset);
+    std::vector<int32_t> vertexToPart(cooked.Vertices.size(), -1);
+    std::vector<std::vector<uint32_t>> lastPartLocalIndices(partCount);
+    std::vector<float> lastPartError(partCount, 0.0f);
+    std::vector<uint32_t> currentIndices;
+    currentIndices.reserve(source.Indices.size());
 
-    for (int32_t i = 0; i < part.IndexCount; ++i)
+    for (size_t p = 0u; p < partCount; ++p)
     {
-        const uint32_t globalIndex = source.Indices[static_cast<size_t>(part.IndexOffset + i)];
-        currentLocalIndices[static_cast<size_t>(i)] = globalIndex - baseVertex;
-    }
+        const vy::cook::CanonicalMeshPart& srcPart = source.Parts[p];
+        vy::cook::CookedMeshPart cookedPart{};
+        cookedPart.NodeName = srcPart.NodeName;
+        cookedPart.MaterialSlotName = srcPart.MaterialSlotName;
+        cookedPart.MaterialSlotIndex = srcPart.MaterialSlotIndex;
+        cookedPart.VertexOffset = srcPart.VertexOffset;
+        cookedPart.VertexCount = srcPart.VertexCount;
+        cookedPart.Bounds = srcPart.Bounds;
 
-    const auto appendLod = [&](const std::vector<uint32_t>& local_indices, float error_metric)
-    {
-        vy::cook::CookedLod lod{};
-        lod.IndexOffset = static_cast<int32_t>(cooked.Indices.size());
-        lod.IndexCount = static_cast<int32_t>(local_indices.size());
-        lod.SimplificationError = error_metric;
+        const size_t vBegin = static_cast<size_t>(srcPart.VertexOffset);
+        const size_t vEnd = vBegin + static_cast<size_t>(srcPart.VertexCount);
+        std::fill(vertexToPart.begin() + static_cast<ptrdiff_t>(vBegin),
+                  vertexToPart.begin() + static_cast<ptrdiff_t>(vEnd),
+                  static_cast<int32_t>(p));
 
-        for (const uint32_t localIdx : local_indices)
+        const uint32_t baseVertex = static_cast<uint32_t>(srcPart.VertexOffset);
+        std::vector<uint32_t>& lod0Local = lastPartLocalIndices[p];
+        lod0Local.resize(static_cast<size_t>(srcPart.IndexCount));
+
+        for (int32_t i = 0; i < srcPart.IndexCount; ++i)
         {
-            cooked.Indices.push_back(baseVertex + localIdx);
+            const uint32_t globalIdx =
+                source.Indices[static_cast<size_t>(srcPart.IndexOffset) + static_cast<size_t>(i)];
+            lod0Local[static_cast<size_t>(i)] = globalIdx - baseVertex;
+            currentIndices.push_back(globalIdx);
         }
 
-        cookedPart.Lods.push_back(lod);
-    };
+        AppendCookedLod(cooked, cookedPart, lod0Local, 0.0f);
+        cooked.Parts.push_back(std::move(cookedPart));
+    }
 
-    appendLod(currentLocalIndices, 0.0f);
-
-    const float* partPositions = &cooked.Vertices[static_cast<size_t>(part.VertexOffset)].Position.x;
+    const float* allPositions = &cooked.Vertices[0].Position.x;
+    const float errorToMetres =
+        meshopt_simplifyScale(allPositions, cooked.Vertices.size(), sizeof(vy::cook::CanonicalVertex));
     float cumulativeError = 0.0f;
+    std::vector<std::vector<uint32_t>> splitLocal(partCount);
 
     for (int32_t lodLevel = 1; lodLevel < params.LodCount; ++lodLevel)
     {
-        const size_t currentTris = currentLocalIndices.size() / 3u;
+        const size_t currentTris = currentIndices.size() / 3u;
 
         if (currentTris <= 4u)
         {
@@ -1287,39 +1351,109 @@ void BuildPartLods(const vy::cook::CanonicalMesh& source,
             std::max<size_t>(1u, static_cast<size_t>(static_cast<float>(currentTris) * params.TargetRatio));
         const size_t targetIndices = targetTris * 3u;
 
-        if (targetIndices >= currentLocalIndices.size())
+        if (targetIndices >= currentIndices.size())
         {
             break;
         }
 
-        std::vector<uint32_t> simplified(currentLocalIndices.size());
+        // simplify the whole mesh together so shared material borders collapse symmetrically without cracking
+        std::vector<uint32_t> simplified(currentIndices.size());
         float lodError = 0.0f;
         const size_t simplifiedCount = meshopt_simplify(simplified.data(),
-                                                        currentLocalIndices.data(),
-                                                        currentLocalIndices.size(),
-                                                        partPositions,
-                                                        static_cast<size_t>(part.VertexCount),
+                                                        currentIndices.data(),
+                                                        currentIndices.size(),
+                                                        allPositions,
+                                                        cooked.Vertices.size(),
                                                         sizeof(vy::cook::CanonicalVertex),
                                                         targetIndices,
                                                         params.MaxError,
                                                         0u,
                                                         &lodError);
 
-        if (simplifiedCount < 3u || simplifiedCount >= currentLocalIndices.size())
+        if (simplifiedCount < 3u || simplifiedCount >= currentIndices.size())
         {
             break;
         }
 
         simplified.resize(simplifiedCount);
-        meshopt_optimizeVertexCache(simplified.data(),
-                                    simplified.data(),
-                                    simplified.size(),
-                                    static_cast<size_t>(part.VertexCount));
-        cumulativeError = std::max(cumulativeError, lodError);
-        appendLod(simplified, cumulativeError);
-        currentLocalIndices = std::move(simplified);
+        // each level simplifies the one above it, so the errors add up
+        cumulativeError += (lodError * errorToMetres);
+        SplitAndCommitLodLevel(simplified,
+                               vertexToPart,
+                               cumulativeError,
+                               splitLocal,
+                               lastPartLocalIndices,
+                               lastPartError,
+                               cooked);
+        currentIndices = std::move(simplified);
     }
+}
 
-    cooked.Parts.push_back(std::move(cookedPart));
+void BuildLodMeshlets(vy::cook::CookedMesh& cooked,
+                      vy::cook::CookedLod& lod,
+                      const vy::cook::MeshBuildMeshletsParams& params)
+{
+    const size_t maxVertices = static_cast<size_t>(params.MaxVertices);
+    const size_t maxTriangles = static_cast<size_t>(params.MaxTriangles);
+    const float* allPositions = &cooked.Vertices[0].Position.x;
+    const uint32_t* lodIndices = cooked.Indices.data() + lod.IndexOffset;
+    const size_t lodIndexCount = static_cast<size_t>(lod.IndexCount);
+    const size_t maxMeshlets = meshopt_buildMeshletsBound(lodIndexCount, maxVertices, maxTriangles);
+
+    std::vector<meshopt_Meshlet> rawMeshlets(maxMeshlets);
+    std::vector<uint32_t> rawMeshletVerts(lodIndexCount);
+    std::vector<uint8_t> rawMeshletTris(lodIndexCount);
+
+    const size_t builtCount = meshopt_buildMeshlets(rawMeshlets.data(),
+                                                    rawMeshletVerts.data(),
+                                                    rawMeshletTris.data(),
+                                                    lodIndices,
+                                                    lodIndexCount,
+                                                    allPositions,
+                                                    cooked.Vertices.size(),
+                                                    sizeof(vy::cook::CanonicalVertex),
+                                                    maxVertices,
+                                                    maxTriangles,
+                                                    params.ConeWeight);
+
+    lod.MeshletOffset = static_cast<int32_t>(cooked.Meshlets.size());
+    lod.MeshletCount = static_cast<int32_t>(builtCount);
+
+    for (size_t m = 0u; m < builtCount; ++m)
+    {
+        const meshopt_Meshlet& raw = rawMeshlets[m];
+        meshopt_optimizeMeshlet(rawMeshletVerts.data() + raw.vertex_offset,
+                                rawMeshletTris.data() + raw.triangle_offset,
+                                raw.triangle_count,
+                                raw.vertex_count);
+
+        const meshopt_Bounds bounds = meshopt_computeMeshletBounds(
+            rawMeshletVerts.data() + raw.vertex_offset,
+            rawMeshletTris.data() + raw.triangle_offset,
+            raw.triangle_count,
+            allPositions,
+            cooked.Vertices.size(),
+            sizeof(vy::cook::CanonicalVertex));
+
+        vy::cook::CookedMeshlet outMeshlet{};
+        outMeshlet.VertexOffset = static_cast<uint32_t>(cooked.MeshletVertices.size());
+        outMeshlet.TriangleOffset = static_cast<uint32_t>(cooked.MeshletTriangles.size());
+        outMeshlet.VertexCount = raw.vertex_count;
+        outMeshlet.TriangleCount = raw.triangle_count;
+        outMeshlet.SphereCenter = math::Float3{ bounds.center[0], bounds.center[1], bounds.center[2] };
+        outMeshlet.SphereRadius = bounds.radius;
+        outMeshlet.ConeApex = math::Float3{ bounds.cone_apex[0], bounds.cone_apex[1], bounds.cone_apex[2] };
+        outMeshlet.ConeAxis = math::Float3{ bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2] };
+        outMeshlet.ConeCutoff = bounds.cone_cutoff;
+
+        cooked.MeshletVertices.insert(cooked.MeshletVertices.end(),
+                                      rawMeshletVerts.data() + raw.vertex_offset,
+                                      rawMeshletVerts.data() + raw.vertex_offset + raw.vertex_count);
+        cooked.MeshletTriangles.insert(
+            cooked.MeshletTriangles.end(),
+            rawMeshletTris.data() + raw.triangle_offset,
+            rawMeshletTris.data() + raw.triangle_offset + (static_cast<size_t>(raw.triangle_count) * 3u));
+        cooked.Meshlets.push_back(outMeshlet);
+    }
 }
 } // namespace

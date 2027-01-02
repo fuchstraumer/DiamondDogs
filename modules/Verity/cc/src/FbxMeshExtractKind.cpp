@@ -21,8 +21,10 @@ static_assert(cc::Kind<vy::cook::FbxMeshExtractKind>);
 
 namespace
 {
-constexpr uint64_t k_BaseRamBytes = 96ull * 1024ull * 1024ull;
-constexpr uint64_t k_MaxRamEstimateBytes = 1024ull * 1024ull * 1024ull;
+constexpr uint64_t k_BaseRamBytes = 192ull * 1024ull * 1024ull;
+// binary FBX is zlib-compressed and expands roughly 10-12x across ufbx + welded DDMC + output buffer
+constexpr uint64_t k_SourceRamMultiplier = 16ull;
+constexpr uint64_t k_MaxRamEstimateBytes = 4096ull * 1024ull * 1024ull;
 
 [[nodiscard]] std::string FormatFloatArg(float value);
 } // namespace
@@ -37,7 +39,7 @@ uint64_t FbxMeshExtractKind::RamBytes(const Params&, const cc::Inputs& inputs)
     }
 
     const uint64_t sourceBytes = static_cast<uint64_t>(inputs.Get(1).ReadBytes().size());
-    return std::min(k_BaseRamBytes + (sourceBytes * 8ull), k_MaxRamEstimateBytes);
+    return std::min(k_BaseRamBytes + (sourceBytes * k_SourceRamMultiplier), k_MaxRamEstimateBytes);
 }
 
 foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
@@ -135,6 +137,18 @@ foundation::Task<cc::KindResult> FbxMeshExtractKind::Run(const Params& params,
                                       std::string{ ToString(parsed.error()) },
                        });
         co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
+    }
+
+    if (!result.Stdout.empty())
+    {
+        context.Report(cc::Diagnostic
+                       {
+                           .Level = cc::Severity::Note,
+                           .Code = cc::DiagnosticCode::Invalid,
+                           .Nodes = {},
+                           .FieldPath = {},
+                           .Message = result.Stdout,
+                       });
     }
 
     context.SetOutput(0, std::move(result.Outputs[0]));

@@ -3,15 +3,18 @@
 #include "math/Math.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/FiniteCheck.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -127,11 +130,7 @@ CanonicalBounds ComputeCanonicalBounds(std::span<const CanonicalVertex> vertices
     {
         const math::Vector delta = math::ToVector(vertex.Position) - center;
         const float distSq = delta.LengthSq<3>();
-
-        if (distSq > maxDistSq)
-        {
-            maxDistSq = distSq;
-        }
+        maxDistSq = std::max(maxDistSq, distSq);
     }
 
     bounds.Min = math::FromVector(minVec);
@@ -195,10 +194,25 @@ CanonicalMeshError ValidateCanonicalMesh(const CanonicalMesh& mesh) noexcept
             part.IndexOffset < 0 ||
             part.IndexCount <= 0 ||
             (part.IndexCount % 3) != 0 ||
-            (part.VertexOffset + part.VertexCount) > vertexCount ||
-            (part.IndexOffset + part.IndexCount) > indexCount)
+            part.VertexCount > (vertexCount - part.VertexOffset) ||
+            part.IndexCount > (indexCount - part.IndexOffset))
         {
             return CanonicalMeshError::InvalidCounts;
+        }
+
+        const uint32_t firstVertex = static_cast<uint32_t>(part.VertexOffset);
+        const uint32_t partVertexCount = static_cast<uint32_t>(part.VertexCount);
+        const std::span<const uint32_t> partIndices =
+            std::span{ mesh.Indices }.subspan(static_cast<size_t>(part.IndexOffset),
+                                              static_cast<size_t>(part.IndexCount));
+
+        for (const uint32_t index : partIndices)
+        {
+            // unsigned underflow catches indices below firstVertex too
+            if ((index - firstVertex) >= partVertexCount)
+            {
+                return CanonicalMeshError::IndexOutOfRange;
+            }
         }
     }
 
@@ -250,22 +264,17 @@ std::vector<std::byte> WriteCanonicalMesh(const CanonicalMesh& mesh)
         out.insert(out.end(), slotBytes, slotBytes + part.MaterialSlotName.size());
     }
 
-    for (const CanonicalVertex& vertex : mesh.Vertices)
-    {
-        AppendFloat3(out, vertex.Position);
-        AppendFloat3(out, vertex.Normal);
-        AppendFloat(out, vertex.Tangent.x);
-        AppendFloat(out, vertex.Tangent.y);
-        AppendFloat(out, vertex.Tangent.z);
-        AppendFloat(out, vertex.Tangent.w);
-        AppendFloat(out, vertex.Uv0.x);
-        AppendFloat(out, vertex.Uv0.y);
-    }
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(CanonicalVertex) == k_DdmcVertexBytes);
+    static_assert(std::is_trivially_copyable_v<CanonicalVertex>);
 
-    for (const uint32_t index : mesh.Indices)
-    {
-        AppendU32(out, index);
-    }
+    const size_t vertStart = out.size();
+    out.resize(vertStart + verticesBytes);
+    std::memcpy(out.data() + vertStart, mesh.Vertices.data(), verticesBytes);
+
+    const size_t idxStart = out.size();
+    out.resize(idxStart + indicesBytes);
+    std::memcpy(out.data() + idxStart, mesh.Indices.data(), indicesBytes);
 
     return out;
 }
@@ -359,34 +368,18 @@ std::expected<CanonicalMesh, CanonicalMeshError> ReadCanonicalMesh(std::span<con
         return std::unexpected(CanonicalMeshError::Truncated);
     }
 
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(CanonicalVertex) == k_DdmcVertexBytes);
+    static_assert(std::is_trivially_copyable_v<CanonicalVertex>);
+
+    const size_t verticesBytes = static_cast<size_t>(vertexCount) * k_DdmcVertexBytes;
+    const size_t indicesBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
     mesh.Vertices.resize(vertexCount);
-
-    for (uint32_t i = 0u; i < vertexCount; ++i)
-    {
-        CanonicalVertex& vertex = mesh.Vertices[i];
-
-        if (!ReadFloat3(bytes, cursor, vertex.Position) ||
-            !ReadFloat3(bytes, cursor, vertex.Normal) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.x) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.y) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.z) ||
-            !ReadFloat(bytes, cursor, vertex.Tangent.w) ||
-            !ReadFloat(bytes, cursor, vertex.Uv0.x) ||
-            !ReadFloat(bytes, cursor, vertex.Uv0.y))
-        {
-            return std::unexpected(CanonicalMeshError::Truncated);
-        }
-    }
+    std::memcpy(mesh.Vertices.data(), bytes.data() + cursor, verticesBytes);
+    cursor += verticesBytes;
 
     mesh.Indices.resize(indexCount);
-
-    for (uint32_t i = 0u; i < indexCount; ++i)
-    {
-        if (!ReadU32(bytes, cursor, mesh.Indices[i]))
-        {
-            return std::unexpected(CanonicalMeshError::Truncated);
-        }
-    }
+    std::memcpy(mesh.Indices.data(), bytes.data() + cursor, indicesBytes);
 
     const CanonicalMeshError validationError = ValidateCanonicalMesh(mesh);
 
@@ -573,8 +566,8 @@ void AccumulateTriangleTangents(std::span<const vy::cook::CanonicalVertex> verti
     for (int32_t tri = 0; (tri + 2) < indexCount; tri += 3)
     {
         const uint32_t i0 = indices[static_cast<size_t>(tri)];
-        const uint32_t i1 = indices[static_cast<size_t>(tri + 1)];
-        const uint32_t i2 = indices[static_cast<size_t>(tri + 2)];
+        const uint32_t i1 = indices[static_cast<size_t>(tri) + 1u];
+        const uint32_t i2 = indices[static_cast<size_t>(tri) + 2u];
 
         if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
         {

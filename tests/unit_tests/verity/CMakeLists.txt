@@ -25,6 +25,7 @@ set(VERITY_TEST_SOURCES
     test_verity_tools.cpp
     test_snapshot_cook.cpp
     test_mesh_and_texture_extract.cpp
+    test_mesh_cook_hardening.cpp
     test_asset_cook_pipeline.cpp
     test_verity_v1_acceptance.cpp
     test_verity_v2_acceptance.cpp

@@ -60,6 +60,7 @@ struct CookedLod
 {
     int32_t IndexOffset{ 0 };
     int32_t IndexCount{ 0 };
+    /** @brief Deviation from LOD 0 in metres. */
     float SimplificationError{ 0.0f };
     int32_t MeshletOffset{ 0 };
     int32_t MeshletCount{ 0 };
@@ -116,7 +117,7 @@ struct MeshOptimizeParams
 struct MeshOptimizeKind
 {
     static constexpr std::string_view Name{ "vy.MeshOptimize" };
-    static constexpr uint32_t Version{ 1 };
+    static constexpr uint32_t Version{ 2 };
     using Params = MeshOptimizeParams;
     static constexpr std::array Slots
     {
@@ -145,7 +146,7 @@ struct MeshBuildLodsParams
 struct MeshBuildLodsKind
 {
     static constexpr std::string_view Name{ "vy.MeshBuildLods" };
-    static constexpr uint32_t Version{ 1 };
+    static constexpr uint32_t Version{ 2 };
     using Params = MeshBuildLodsParams;
     static constexpr std::array Slots
     {

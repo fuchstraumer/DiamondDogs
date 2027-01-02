@@ -27,7 +27,7 @@ struct FbxMeshExtractParams
 struct FbxMeshExtractKind
 {
     static constexpr std::string_view Name{ "vy.FbxMeshExtract" };
-    static constexpr uint32_t Version{ 1 };
+    static constexpr uint32_t Version{ 2 };
     static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };
     static constexpr cc::ChildProcessRules ChildProcess
     {

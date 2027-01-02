@@ -32,6 +32,8 @@
 #include "verity/cook/SnapshotCook.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -39,6 +41,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -122,6 +125,8 @@ void DrainExecutor(cc::Executor& executor, foundation::Scheduler& scheduler);
 void VerifyCookedMeshGeometryInvariants(const vy::cook::CookedMesh& cooked,
                                         int32_t max_meshlet_verts,
                                         int32_t max_meshlet_tris);
+[[nodiscard]] int32_t CountOpenEdgesByPosition(const vy::cook::CookedMesh& cooked, size_t lod_index);
+[[nodiscard]] int32_t CountLodTriangles(const vy::cook::CookedMesh& cooked, size_t lod_index) noexcept;
 } // namespace
 
 TEST(AssetCookPipelineTest, FullDagCooksSuzanneMaterialChainAndPreservesKeysAcrossRenameAndCopy)
@@ -322,18 +327,17 @@ TEST(AssetCookPipelineTest, FullDagCooksSuzanneMaterialChainAndPreservesKeysAcro
     ASSERT_TRUE(cookedMesh.has_value());
     VerifyCookedMeshGeometryInvariants(*cookedMesh, 64, 124);
 
-    bool sawReducedLod = false;
+    const size_t lodCount = cookedMesh->Parts[0].Lods.size();
+    ASSERT_GE(lodCount, 2u);
+    const int32_t lod0OpenEdges = CountOpenEdgesByPosition(*cookedMesh, 0u);
+    const int32_t lod0Tris = CountLodTriangles(*cookedMesh, 0u);
+    const int32_t lod1Tris = CountLodTriangles(*cookedMesh, 1u);
+    EXPECT_LT(lod1Tris, lod0Tris);
 
-    for (const vy::cook::CookedMeshPart& part : cookedMesh->Parts)
+    for (size_t lodIdx = 1u; lodIdx < lodCount; ++lodIdx)
     {
-        if (part.Lods.size() > 1u && part.Lods[1].IndexCount < part.Lods[0].IndexCount)
-        {
-            sawReducedLod = true;
-            break;
-        }
+        EXPECT_LE(CountOpenEdgesByPosition(*cookedMesh, lodIdx), lod0OpenEdges);
     }
-
-    EXPECT_TRUE(sawReducedLod);
 
     const auto cookedMat = vy::cook::ReadCookedMaterial(cookedMatBytes1);
     ASSERT_TRUE(cookedMat.has_value());
@@ -585,7 +589,7 @@ void VerifyCookedMeshGeometryInvariants(const vy::cook::CookedMesh& cooked,
 
             if (lodIdx > 0u)
             {
-                EXPECT_LT(lod.IndexCount, part.Lods[lodIdx - 1u].IndexCount);
+                EXPECT_LE(lod.IndexCount, part.Lods[lodIdx - 1u].IndexCount);
                 EXPECT_GE(lod.SimplificationError, part.Lods[lodIdx - 1u].SimplificationError);
             }
 
@@ -593,7 +597,8 @@ void VerifyCookedMeshGeometryInvariants(const vy::cook::CookedMesh& cooked,
 
             for (int32_t m = 0; m < lod.MeshletCount; ++m)
             {
-                const vy::cook::CookedMeshlet& ml = cooked.Meshlets[static_cast<size_t>(lod.MeshletOffset + m)];
+                const vy::cook::CookedMeshlet& ml =
+                    cooked.Meshlets[static_cast<size_t>(lod.MeshletOffset) + static_cast<size_t>(m)];
                 EXPECT_LE(static_cast<int32_t>(ml.VertexCount), max_meshlet_verts);
                 EXPECT_LE(static_cast<int32_t>(ml.TriangleCount), max_meshlet_tris);
                 meshletTrisTotal += static_cast<int32_t>(ml.TriangleCount);
@@ -602,5 +607,83 @@ void VerifyCookedMeshGeometryInvariants(const vy::cook::CookedMesh& cooked,
             EXPECT_EQ(meshletTrisTotal, lod.IndexCount / 3);
         }
     }
+}
+
+int32_t CountOpenEdgesByPosition(const vy::cook::CookedMesh& cooked, size_t lod_index)
+{
+    using PosKey = std::array<uint32_t, 3>;
+    const auto makePosKey = [](const math::Float3& p) noexcept -> PosKey
+    {
+        const auto normBits = [](float v) noexcept -> uint32_t
+        {
+            return std::bit_cast<uint32_t>((v == 0.0f) ? 0.0f : v);
+        };
+        return PosKey{ normBits(p.x), normBits(p.y), normBits(p.z) };
+    };
+
+    std::map<std::pair<PosKey, PosKey>, int32_t> edgeCounts;
+
+    for (const vy::cook::CookedMeshPart& part : cooked.Parts)
+    {
+        if (lod_index >= part.Lods.size())
+        {
+            continue;
+        }
+
+        const vy::cook::CookedLod& lod = part.Lods[lod_index];
+
+        for (int32_t i = 0; (i + 2) < lod.IndexCount; i += 3)
+        {
+            const size_t base = static_cast<size_t>(lod.IndexOffset) + static_cast<size_t>(i);
+            const std::array<PosKey, 3> pts
+            {
+                makePosKey(cooked.Vertices[cooked.Indices[base]].Position),
+                makePosKey(cooked.Vertices[cooked.Indices[base + 1u]].Position),
+                makePosKey(cooked.Vertices[cooked.Indices[base + 2u]].Position),
+            };
+
+            for (size_t e = 0u; e < 3u; ++e)
+            {
+                PosKey a = pts[e];
+                PosKey b = pts[(e + 1u) % 3u];
+
+                if (b < a)
+                {
+                    std::swap(a, b);
+                }
+
+                ++edgeCounts[std::make_pair(a, b)];
+            }
+        }
+    }
+
+    int32_t openCount = 0;
+
+    for (const auto& [edge, count] : edgeCounts)
+    {
+        (void)edge;
+
+        if (count == 1)
+        {
+            ++openCount;
+        }
+    }
+
+    return openCount;
+}
+
+int32_t CountLodTriangles(const vy::cook::CookedMesh& cooked, size_t lod_index) noexcept
+{
+    int32_t total = 0;
+
+    for (const vy::cook::CookedMeshPart& part : cooked.Parts)
+    {
+        if (lod_index < part.Lods.size())
+        {
+            total += (part.Lods[lod_index].IndexCount / 3);
+        }
+    }
+
+    return total;
 }
 } // namespace

@@ -11,6 +11,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,9 +30,20 @@ constexpr std::array<uint8_t, 12> k_Ktx2Identifier
 constexpr size_t k_Ktx2HeaderBytes = 80;
 constexpr size_t k_Ktx2LevelEntryBytes = 24;
 constexpr uint32_t k_VkFormatR16Unorm = 70u;
+constexpr uint32_t k_MaxR16Edge = 16384u;
 constexpr uint32_t k_Ktx2SupercompressionNone = 0u;
 constexpr uint32_t k_Ktx2SupercompressionZstd = 2u;
 
+struct TranscodeFormatSpec
+{
+    basist::transcoder_texture_format BasisFormat{ basist::transcoder_texture_format::cTFRGBA32 };
+    ImageComponentFormats ComponentFormat{ ImageComponentFormats::RGBA8 };
+    bool IsSrgb{ false };
+    bool IsBlockCompressed{ false };
+};
+
+[[nodiscard]] bool ResolveTranscodeFormat(vy::cook::TranscodeTargetFormat target_format,
+                                          TranscodeFormatSpec& out_spec) noexcept;
 void EnsureTranscoderInitialized() noexcept;
 [[nodiscard]] uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept;
 [[nodiscard]] uint64_t ReadU64LE(std::span<const std::byte> bytes, size_t offset) noexcept;
@@ -138,44 +150,10 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
         return std::unexpected(Ktx2TranscodeError::TranscodeInitFailed);
     }
 
-    basist::transcoder_texture_format basisFormat = basist::transcoder_texture_format::cTFRGBA32;
-    ImageComponentFormats componentFormat = ImageComponentFormats::RGBA8;
-    bool isSrgb = false;
-    bool isBlockCompressed = false;
+    TranscodeFormatSpec spec{};
 
-    switch (target_format)
+    if (!ResolveTranscodeFormat(target_format, spec))
     {
-    case TranscodeTargetFormat::Bc7Srgb:
-        basisFormat = basist::transcoder_texture_format::cTFBC7_RGBA;
-        componentFormat = ImageComponentFormats::BC7;
-        isSrgb = true;
-        isBlockCompressed = true;
-        break;
-    case TranscodeTargetFormat::Bc7Unorm:
-        basisFormat = basist::transcoder_texture_format::cTFBC7_RGBA;
-        componentFormat = ImageComponentFormats::BC7;
-        isSrgb = false;
-        isBlockCompressed = true;
-        break;
-    case TranscodeTargetFormat::Bc5Unorm:
-        basisFormat = basist::transcoder_texture_format::cTFBC5_RG;
-        componentFormat = ImageComponentFormats::BC5;
-        isSrgb = false;
-        isBlockCompressed = true;
-        break;
-    case TranscodeTargetFormat::Rgba8Srgb:
-        basisFormat = basist::transcoder_texture_format::cTFRGBA32;
-        componentFormat = ImageComponentFormats::RGBA8;
-        isSrgb = true;
-        isBlockCompressed = false;
-        break;
-    case TranscodeTargetFormat::Rgba8Unorm:
-        basisFormat = basist::transcoder_texture_format::cTFRGBA32;
-        componentFormat = ImageComponentFormats::RGBA8;
-        isSrgb = false;
-        isBlockCompressed = false;
-        break;
-    default:
         return std::unexpected(Ktx2TranscodeError::UnsupportedFormat);
     }
 
@@ -190,12 +168,12 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
     output.Width = static_cast<int32_t>(transcoder.get_width());
     output.Height = static_cast<int32_t>(transcoder.get_height());
     output.Format = target_format;
-    output.ComponentFormat = componentFormat;
+    output.ComponentFormat = spec.ComponentFormat;
     output.DataType = ImageDataType::UNorm;
-    output.IsSrgb = isSrgb;
+    output.IsSrgb = spec.IsSrgb;
     output.Mips.reserve(levelCount);
 
-    const uint32_t bytesPerBlockOrPixel = basist::basis_get_bytes_per_block_or_pixel(basisFormat);
+    const uint32_t bytesPerBlockOrPixel = basist::basis_get_bytes_per_block_or_pixel(spec.BasisFormat);
 
     for (uint32_t level = 0u; level < levelCount; ++level)
     {
@@ -206,7 +184,7 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
             return std::unexpected(Ktx2TranscodeError::TranscodeLevelFailed);
         }
 
-        const uint32_t count = isBlockCompressed
+        const uint32_t count = spec.IsBlockCompressed
                                    ? levelInfo.m_total_blocks
                                    : (levelInfo.m_orig_width * levelInfo.m_orig_height);
         const size_t byteSize = static_cast<size_t>(count) * static_cast<size_t>(bytesPerBlockOrPixel);
@@ -214,7 +192,7 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
         TranscodedMip mip{};
         mip.Width = static_cast<int32_t>(levelInfo.m_orig_width);
         mip.Height = static_cast<int32_t>(levelInfo.m_orig_height);
-        mip.RowPitchBytes = isBlockCompressed
+        mip.RowPitchBytes = spec.IsBlockCompressed
                                 ? static_cast<int32_t>(levelInfo.m_num_blocks_x * bytesPerBlockOrPixel)
                                 : static_cast<int32_t>(levelInfo.m_orig_width * bytesPerBlockOrPixel);
         mip.Bytes.resize(byteSize);
@@ -224,7 +202,7 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
                                               0u,
                                               mip.Bytes.data(),
                                               count,
-                                              basisFormat))
+                                              spec.BasisFormat))
         {
             return std::unexpected(Ktx2TranscodeError::TranscodeLevelFailed);
         }
@@ -238,14 +216,39 @@ std::expected<TranscodedTexture, Ktx2TranscodeError> TranscodeKtx2ToGpuBlocks(
 
 namespace
 {
+bool ResolveTranscodeFormat(vy::cook::TranscodeTargetFormat target_format,
+                            TranscodeFormatSpec& out_spec) noexcept
+{
+    switch (target_format)
+    {
+    case vy::cook::TranscodeTargetFormat::Bc7Srgb:
+        out_spec = TranscodeFormatSpec{ basist::transcoder_texture_format::cTFBC7_RGBA, ImageComponentFormats::BC7, true, true };
+        return true;
+    case vy::cook::TranscodeTargetFormat::Bc7Unorm:
+        out_spec = TranscodeFormatSpec{ basist::transcoder_texture_format::cTFBC7_RGBA, ImageComponentFormats::BC7, false, true };
+        return true;
+    case vy::cook::TranscodeTargetFormat::Bc5Unorm:
+        out_spec = TranscodeFormatSpec{ basist::transcoder_texture_format::cTFBC5_RG, ImageComponentFormats::BC5, false, true };
+        return true;
+    case vy::cook::TranscodeTargetFormat::Rgba8Srgb:
+        out_spec = TranscodeFormatSpec{ basist::transcoder_texture_format::cTFRGBA32, ImageComponentFormats::RGBA8, true, false };
+        return true;
+    case vy::cook::TranscodeTargetFormat::Rgba8Unorm:
+        out_spec = TranscodeFormatSpec{ basist::transcoder_texture_format::cTFRGBA32, ImageComponentFormats::RGBA8, false, false };
+        return true;
+    default:
+        return false;
+    }
+}
+
 void EnsureTranscoderInitialized() noexcept
 {
-    static const bool s_initialized = []() noexcept -> bool
+    static const bool initialized = []() noexcept -> bool
     {
         basist::basisu_transcoder_init();
         return true;
     }();
-    (void)s_initialized;
+    (void)initialized;
 }
 
 uint32_t ReadU32LE(std::span<const std::byte> bytes, size_t offset) noexcept
@@ -289,7 +292,13 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
     const uint32_t supercompression = ReadU32LE(ktx2_bytes, 44u);
     const uint32_t levelCount = std::max(1u, levelCountRaw);
 
-    if (pixelWidth == 0u || pixelHeight == 0u)
+    const int maxMipLevels = std::bit_width(std::max(pixelWidth, pixelHeight));
+
+    if (pixelWidth == 0u ||
+        pixelHeight == 0u ||
+        pixelWidth > k_MaxR16Edge ||
+        pixelHeight > k_MaxR16Edge ||
+        std::cmp_greater(levelCount, maxMipLevels))
     {
         return std::unexpected(vy::cook::Ktx2TranscodeError::InvalidKtx2Header);
     }
@@ -331,28 +340,30 @@ std::expected<vy::cook::TranscodedTexture, vy::cook::Ktx2TranscodeError> DecodeR
         const uint32_t mipH = std::max(1u, pixelHeight >> level);
         const size_t expectedBytes = static_cast<size_t>(mipW) * static_cast<size_t>(mipH) * sizeof(uint16_t);
 
-        vy::cook::TranscodedMip mip{};
-        mip.Width = static_cast<int32_t>(mipW);
-        mip.Height = static_cast<int32_t>(mipH);
-        mip.RowPitchBytes = static_cast<int32_t>(mipW * sizeof(uint16_t));
-        mip.Bytes.resize(expectedBytes);
-
         if (supercompression == k_Ktx2SupercompressionNone)
         {
             if (byteLength != expectedBytes)
             {
                 return std::unexpected(vy::cook::Ktx2TranscodeError::TranscodeLevelFailed);
             }
+        }
+        else if (uncompressedLength != expectedBytes)
+        {
+            return std::unexpected(vy::cook::Ktx2TranscodeError::TranscodeLevelFailed);
+        }
 
+        vy::cook::TranscodedMip mip{};
+        mip.Width = static_cast<int32_t>(mipW);
+        mip.Height = static_cast<int32_t>(mipH);
+        mip.RowPitchBytes = static_cast<int32_t>(static_cast<size_t>(mipW) * sizeof(uint16_t));
+        mip.Bytes.resize(expectedBytes);
+
+        if (supercompression == k_Ktx2SupercompressionNone)
+        {
             std::memcpy(mip.Bytes.data(), ktx2_bytes.data() + byteOffset, expectedBytes);
         }
         else
         {
-            if (uncompressedLength != expectedBytes)
-            {
-                return std::unexpected(vy::cook::Ktx2TranscodeError::TranscodeLevelFailed);
-            }
-
             const size_t decoded = ZSTD_decompress(mip.Bytes.data(),
                                                    expectedBytes,
                                                    ktx2_bytes.data() + byteOffset,

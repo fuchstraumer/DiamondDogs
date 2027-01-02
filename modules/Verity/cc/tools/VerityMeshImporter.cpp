@@ -5,13 +5,19 @@
 #include "reflect/FiniteCheck.hpp"
 #include "ufbx.h"
 #include "verity/cook/CanonicalMesh.hpp"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <ios>
+#include <limits>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +27,9 @@
 
 namespace
 {
+constexpr uint32_t k_EmptyVertexSlot = std::numeric_limits<uint32_t>::max();
+constexpr int k_OutOfMemoryExitCode = 7;
+
 struct Options
 {
     std::string InputPath;
@@ -31,29 +40,67 @@ struct Options
     bool SimulateCrash{ false };
 };
 
-void TriggerCrash();
+struct LodGroupSkipInfo
+{
+    bool Skipped{ false };
+    size_t LevelIndex{ 0u };
+    std::string_view GroupName;
+};
+
+struct SceneTotals
+{
+    size_t PartCount{ 0u };
+    size_t IndexCount{ 0u };
+    size_t EstimatedVertexCount{ 0u };
+    size_t MaxFaceTriangles{ 0u };
+};
+
+struct PartVertexWelder
+{
+    std::vector<uint32_t> Slots;
+
+    void Reset(size_t expected_unique);
+    void Rehash(std::span<const vy::cook::CanonicalVertex> part_verts);
+    [[nodiscard]] uint32_t Insert(const vy::cook::CanonicalVertex& vertex,
+                                  size_t part_vertex_offset,
+                                  std::vector<vy::cook::CanonicalVertex>& all_vertices);
+};
+
+struct PartTransformContext
+{
+    ufbx_matrix GeomToWorld{};
+    ufbx_matrix NormalToWorld{};
+    bool FlipWinding{ false };
+    const Options* Opts{ nullptr };
+    std::span<const math::Float3> WorldPositions;
+    std::span<const math::Float3> WorldNormals;
+};
+
+[[noreturn]] void OnOutOfMemory() noexcept;
+[[noreturn]] void TriggerCrash();
 [[nodiscard]] bool ParseFloat(std::string_view text, float& out_value) noexcept;
 [[nodiscard]] bool ParseArgs(int argc, char** argv, Options& out_options);
 [[nodiscard]] float MatrixDeterminant3x3(const ufbx_matrix& matrix) noexcept;
 [[nodiscard]] math::Float3 ToFloat3(ufbx_vec3 value) noexcept;
 [[nodiscard]] math::Float3 NormalizeOrUp(const math::Float3& value) noexcept;
+[[nodiscard]] vy::cook::CanonicalVertex NormalizeVertexZeros(vy::cook::CanonicalVertex vertex) noexcept;
+[[nodiscard]] uint64_t HashCanonicalVertex(const vy::cook::CanonicalVertex& vertex) noexcept;
+[[nodiscard]] LodGroupSkipInfo CheckLodGroupAncestor(const ufbx_node* node) noexcept;
+[[nodiscard]] SceneTotals CountSceneTotals(const ufbx_scene& scene, const Options& options) noexcept;
 [[nodiscard]] math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
-                                             const ufbx_matrix& normal_matrix,
+                                             const ufbx_matrix& geom_to_world,
                                              size_t face_corner_index,
                                              const math::Float3& world_normal) noexcept;
 [[nodiscard]] vy::cook::CanonicalVertex BuildCornerVertex(const ufbx_mesh& mesh,
-                                                          const ufbx_matrix& geom_to_world,
-                                                          const ufbx_matrix& normal_to_world,
-                                                          uint32_t corner,
-                                                          const Options& options) noexcept;
+                                                          const PartTransformContext& xform,
+                                                          uint32_t corner) noexcept;
 void ExtractFbxPart(const ufbx_mesh& mesh,
+                    const ufbx_material_list& node_materials,
                     const ufbx_mesh_part& ufbx_part,
                     std::string_view node_name,
-                    const ufbx_matrix& geom_to_world,
-                    const ufbx_matrix& normal_to_world,
-                    bool flip_winding,
-                    const Options& options,
+                    const PartTransformContext& xform,
                     std::vector<uint32_t>& tri_indices,
+                    PartVertexWelder& welder,
                     vy::cook::CanonicalMesh& canonical);
 void ExtractFbxScene(const ufbx_scene& scene,
                      const Options& options,
@@ -62,6 +109,8 @@ void ExtractFbxScene(const ufbx_scene& scene,
 
 int main(int argc, char** argv)
 {
+    std::set_new_handler(OnOutOfMemory);
+
     Options options;
 
     if (!ParseArgs(argc, argv, options))
@@ -92,6 +141,12 @@ int main(int argc, char** argv)
 
     if (scene == nullptr)
     {
+        if (error.type == UFBX_ERROR_OUT_OF_MEMORY)
+        {
+            std::fputs("VerityMeshImporter: mesh needs more memory than its limit\n", stderr);
+            return k_OutOfMemoryExitCode;
+        }
+
         std::fprintf(stderr, "VerityMeshImporter: ufbx_load_file failed: %s\n", error.description.data);
         return 2;
     }
@@ -137,12 +192,90 @@ int main(int argc, char** argv)
 
 namespace
 {
+void OnOutOfMemory() noexcept
+{
+    // exit cleanly without crashing so memory limits do not disable the kind
+    std::fputs("VerityMeshImporter: mesh needs more memory than its limit\n", stderr);
+    std::fflush(stderr);
+    std::_Exit(k_OutOfMemoryExitCode);
+}
+
+void PartVertexWelder::Reset(size_t expected_unique)
+{
+    size_t tableSize = 64u;
+    const size_t target = std::max<size_t>(expected_unique, 32u) * 2u;
+
+    while (tableSize < target && tableSize <= (static_cast<size_t>(1u) << 28u))
+    {
+        tableSize <<= 1u;
+    }
+
+    Slots.assign(tableSize, k_EmptyVertexSlot);
+}
+
+void PartVertexWelder::Rehash(std::span<const vy::cook::CanonicalVertex> part_verts)
+{
+    const size_t newSize = Slots.size() * 2u;
+    const size_t mask = newSize - 1u;
+    std::vector<uint32_t> grown(newSize, k_EmptyVertexSlot);
+
+    for (uint32_t localIdx = 0u; localIdx < static_cast<uint32_t>(part_verts.size()); ++localIdx)
+    {
+        size_t pos = static_cast<size_t>(HashCanonicalVertex(part_verts[localIdx])) & mask;
+
+        while (grown[pos] != k_EmptyVertexSlot)
+        {
+            pos = (pos + 1u) & mask;
+        }
+
+        grown[pos] = localIdx;
+    }
+
+    Slots = std::move(grown);
+}
+
+uint32_t PartVertexWelder::Insert(const vy::cook::CanonicalVertex& vertex,
+                                  size_t part_vertex_offset,
+                                  std::vector<vy::cook::CanonicalVertex>& all_vertices)
+{
+    const size_t partCount = all_vertices.size() - part_vertex_offset;
+
+    if (((partCount + 1u) * 2u) > Slots.size())
+    {
+        Rehash(std::span<const vy::cook::CanonicalVertex>{ all_vertices.data() + part_vertex_offset, partCount });
+    }
+
+    const size_t mask = Slots.size() - 1u;
+    size_t pos = static_cast<size_t>(HashCanonicalVertex(vertex)) & mask;
+
+    while (Slots[pos] != k_EmptyVertexSlot)
+    {
+        const uint32_t existingLocal = Slots[pos];
+        const vy::cook::CanonicalVertex& existing = all_vertices[part_vertex_offset + existingLocal];
+
+        if (existing == vertex)
+        {
+            return static_cast<uint32_t>(part_vertex_offset) + existingLocal;
+        }
+
+        pos = (pos + 1u) & mask;
+    }
+
+    const uint32_t newLocal = static_cast<uint32_t>(partCount);
+    Slots[pos] = newLocal;
+    all_vertices.push_back(vertex);
+    return static_cast<uint32_t>(part_vertex_offset) + newLocal;
+}
+
 void TriggerCrash()
 {
     std::fputs("VerityMeshImporter: simulating unhandled crash\n", stderr);
     std::fflush(stderr);
-    volatile int* target = nullptr;
-    *target = 1;
+#if defined(__clang__)
+    __builtin_trap();
+#else
+    std::abort();
+#endif
 }
 
 bool ParseFloat(std::string_view text, float& out_value) noexcept
@@ -240,8 +373,128 @@ math::Float3 NormalizeOrUp(const math::Float3& value) noexcept
     return math::FromVector(v * (1.0f / std::sqrt(lenSq)));
 }
 
+vy::cook::CanonicalVertex NormalizeVertexZeros(vy::cook::CanonicalVertex vertex) noexcept
+{
+    // IEEE-754 round-to-nearest-even turns -0.0f + 0.0f into +0.0f so hashes and comparisons match
+    vertex.Position.x += 0.0f;
+    vertex.Position.y += 0.0f;
+    vertex.Position.z += 0.0f;
+    vertex.Normal.x += 0.0f;
+    vertex.Normal.y += 0.0f;
+    vertex.Normal.z += 0.0f;
+    vertex.Tangent.x += 0.0f;
+    vertex.Tangent.y += 0.0f;
+    vertex.Tangent.z += 0.0f;
+    vertex.Tangent.w += 0.0f;
+    vertex.Uv0.x += 0.0f;
+    vertex.Uv0.y += 0.0f;
+    return vertex;
+}
+
+uint64_t HashCanonicalVertex(const vy::cook::CanonicalVertex& vertex) noexcept
+{
+    std::array<uint32_t, 12> words{};
+    static_assert(sizeof(vertex) == sizeof(words));
+    std::memcpy(words.data(), &vertex, sizeof(words));
+
+    uint64_t hash = 14695981039346656037ull;
+
+    for (const uint32_t w : words)
+    {
+        hash ^= static_cast<uint64_t>(w);
+        hash *= 1099511628211ull;
+    }
+
+    return hash;
+}
+
+LodGroupSkipInfo CheckLodGroupAncestor(const ufbx_node* node) noexcept
+{
+    const ufbx_node* child = node;
+    const ufbx_node* parent = (node != nullptr) ? node->parent : nullptr;
+
+    while (parent != nullptr)
+    {
+        if (parent->attrib_type == UFBX_ELEMENT_LOD_GROUP)
+        {
+            size_t childIndex = 0u;
+
+            for (size_t i = 0u; i < parent->children.count; ++i)
+            {
+                if (parent->children.data[i] == child)
+                {
+                    childIndex = i;
+                    break;
+                }
+            }
+
+            if (childIndex > 0u)
+            {
+                return LodGroupSkipInfo
+                {
+                    .Skipped = true,
+                    .LevelIndex = childIndex,
+                    .GroupName = std::string_view{ parent->name.data, parent->name.length },
+                };
+            }
+        }
+
+        child = parent;
+        parent = parent->parent;
+    }
+
+    return LodGroupSkipInfo{};
+}
+
+SceneTotals CountSceneTotals(const ufbx_scene& scene, const Options& options) noexcept
+{
+    SceneTotals totals{};
+
+    for (size_t nodeIndex = 0u; nodeIndex < scene.nodes.count; ++nodeIndex)
+    {
+        const ufbx_node* node = scene.nodes.data[nodeIndex];
+
+        if (node == nullptr || node->mesh == nullptr)
+        {
+            continue;
+        }
+
+        if (CheckLodGroupAncestor(node).Skipped)
+        {
+            continue;
+        }
+
+        const std::string_view nodeName{ node->name.data, node->name.length };
+
+        if (!options.NodeFilter.empty() && nodeName != options.NodeFilter)
+        {
+            continue;
+        }
+
+        const ufbx_mesh& mesh = *node->mesh;
+        totals.MaxFaceTriangles = std::max(totals.MaxFaceTriangles, mesh.max_face_triangles);
+
+        for (size_t partIdx = 0u; partIdx < mesh.material_parts.count; ++partIdx)
+        {
+            const ufbx_mesh_part& ufbxPart = mesh.material_parts.data[partIdx];
+
+            if (ufbxPart.num_triangles == 0u)
+            {
+                continue;
+            }
+
+            ++totals.PartCount;
+            const size_t partIndices = ufbxPart.num_triangles * 3u;
+            totals.IndexCount += partIndices;
+            totals.EstimatedVertexCount += std::min(mesh.num_vertices, partIndices);
+        }
+    }
+
+    return totals;
+}
+
 math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
-                               const ufbx_matrix& normal_matrix,
+                               const ufbx_matrix& geom_to_world,
                                size_t face_corner_index,
                                const math::Float3& world_normal) noexcept
 {
@@ -251,7 +504,7 @@ math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
     }
 
     const ufbx_vec3 rawT = ufbx_get_vertex_vec3(&mesh.vertex_tangent, face_corner_index);
-    const ufbx_vec3 xformT = ufbx_transform_direction(&normal_matrix, rawT);
+    const ufbx_vec3 xformT = ufbx_transform_direction(&geom_to_world, rawT);
     const math::Vector n = math::ToVector(world_normal);
     const math::Vector tRaw = math::ToVector(ToFloat3(xformT));
     const math::Vector tOrtho = tRaw - (n * n.Dot<3>(tRaw));
@@ -268,7 +521,7 @@ math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
     if (mesh.vertex_bitangent.exists)
     {
         const ufbx_vec3 rawB = ufbx_get_vertex_vec3(&mesh.vertex_bitangent, face_corner_index);
-        const ufbx_vec3 xformB = ufbx_transform_direction(&normal_matrix, rawB);
+        const ufbx_vec3 xformB = ufbx_transform_direction(&geom_to_world, rawB);
         const math::Vector b = math::ToVector(ToFloat3(xformB));
         const float dot = n.Cross(tUnit).Dot<3>(b);
 
@@ -297,21 +550,18 @@ math::Float4 ExtractFbxTangent(const ufbx_mesh& mesh,
 }
 
 vy::cook::CanonicalVertex BuildCornerVertex(const ufbx_mesh& mesh,
-                                            const ufbx_matrix& geom_to_world,
-                                            const ufbx_matrix& normal_to_world,
-                                            uint32_t corner,
-                                            const Options& options) noexcept
+                                            const PartTransformContext& xform,
+                                            uint32_t corner) noexcept
 {
-    const ufbx_vec3 rawPos = ufbx_get_vertex_vec3(&mesh.vertex_position, corner);
-    const ufbx_vec3 worldPos = ufbx_transform_position(&geom_to_world, rawPos);
+    const uint32_t posIdx = mesh.vertex_position.indices.data[corner];
+    const math::Float3 worldPos = xform.WorldPositions[posIdx];
 
     math::Float3 worldNormal{ 0.0f, 1.0f, 0.0f };
 
-    if (mesh.vertex_normal.exists)
+    if (!xform.WorldNormals.empty())
     {
-        const ufbx_vec3 rawN = ufbx_get_vertex_vec3(&mesh.vertex_normal, corner);
-        const ufbx_vec3 xformN = ufbx_transform_direction(&normal_to_world, rawN);
-        worldNormal = NormalizeOrUp(ToFloat3(xformN));
+        const uint32_t normIdx = mesh.vertex_normal.indices.data[corner];
+        worldNormal = xform.WorldNormals[normIdx];
     }
 
     math::Float2 uv0{ 0.0f, 0.0f };
@@ -323,32 +573,30 @@ vy::cook::CanonicalVertex BuildCornerVertex(const ufbx_mesh& mesh,
     }
 
     vy::cook::CanonicalVertex vertex{};
-    vertex.Position = math::Float3
-    {
-        static_cast<float>(worldPos.x) * options.UnitScaleMeters,
-        static_cast<float>(worldPos.y) * options.UnitScaleMeters,
-        static_cast<float>(worldPos.z) * options.UnitScaleMeters,
-    };
+    vertex.Position = worldPos;
     vertex.Normal = worldNormal;
-    vertex.Tangent = options.KeepTangents
-                         ? ExtractFbxTangent(mesh, normal_to_world, corner, worldNormal)
+    vertex.Tangent = xform.Opts->KeepTangents
+                         ? ExtractFbxTangent(mesh, xform.GeomToWorld, corner, worldNormal)
                          : math::Float4{ 0.0f, 0.0f, 0.0f, 0.0f };
     vertex.Uv0 = uv0;
-    return vertex;
+    return NormalizeVertexZeros(vertex);
 }
 
 void ExtractFbxPart(const ufbx_mesh& mesh,
+                    const ufbx_material_list& node_materials,
                     const ufbx_mesh_part& ufbx_part,
                     std::string_view node_name,
-                    const ufbx_matrix& geom_to_world,
-                    const ufbx_matrix& normal_to_world,
-                    bool flip_winding,
-                    const Options& options,
+                    const PartTransformContext& xform,
                     std::vector<uint32_t>& tri_indices,
+                    PartVertexWelder& welder,
                     vy::cook::CanonicalMesh& canonical)
 {
-    const int32_t partVertexOffset = static_cast<int32_t>(canonical.Vertices.size());
+    const size_t partVertexOffsetSize = canonical.Vertices.size();
+    const int32_t partVertexOffset = static_cast<int32_t>(partVertexOffsetSize);
     const int32_t partIndexOffset = static_cast<int32_t>(canonical.Indices.size());
+    const size_t expectedUnique = std::min(mesh.num_vertices, ufbx_part.num_triangles * 3u);
+    welder.Reset(expectedUnique);
+    std::vector<uint32_t> faceOutIndices;
 
     for (size_t f = 0u; f < ufbx_part.num_faces; ++f)
     {
@@ -359,7 +607,17 @@ void ExtractFbxPart(const ufbx_mesh& mesh,
             continue;
         }
 
-        const size_t maxTriIndices = (face.num_indices - 2u) * 3u;
+        // weld each unique corner of the polygon once before triangulating so shared quad/ngon diagonals are free
+        faceOutIndices.resize(face.num_indices);
+
+        for (uint32_t k = 0u; k < face.num_indices; ++k)
+        {
+            const vy::cook::CanonicalVertex vertex =
+                BuildCornerVertex(mesh, xform, face.index_begin + k);
+            faceOutIndices[k] = welder.Insert(vertex, partVertexOffsetSize, canonical.Vertices);
+        }
+
+        const size_t maxTriIndices = static_cast<size_t>(face.num_indices - 2u) * 3u;
 
         if (tri_indices.size() < maxTriIndices)
         {
@@ -371,18 +629,13 @@ void ExtractFbxPart(const ufbx_mesh& mesh,
 
         for (uint32_t t = 0u; t < numTris; ++t)
         {
-            const uint32_t c0 = tri_indices[static_cast<size_t>(t * 3u)];
-            const uint32_t c1 = tri_indices[static_cast<size_t>((t * 3u) + (flip_winding ? 2u : 1u))];
-            const uint32_t c2 = tri_indices[static_cast<size_t>((t * 3u) + (flip_winding ? 1u : 2u))];
-            const uint32_t corners[3]{ c0, c1, c2 };
-
-            for (const uint32_t corner : corners)
-            {
-                const uint32_t outIndex = static_cast<uint32_t>(canonical.Vertices.size());
-                canonical.Vertices.push_back(
-                    BuildCornerVertex(mesh, geom_to_world, normal_to_world, corner, options));
-                canonical.Indices.push_back(outIndex);
-            }
+            const size_t triBase = static_cast<size_t>(t) * 3u;
+            const uint32_t c0 = tri_indices[triBase] - face.index_begin;
+            const uint32_t c1 = tri_indices[triBase + (xform.FlipWinding ? 2u : 1u)] - face.index_begin;
+            const uint32_t c2 = tri_indices[triBase + (xform.FlipWinding ? 1u : 2u)] - face.index_begin;
+            canonical.Indices.push_back(faceOutIndices[c0]);
+            canonical.Indices.push_back(faceOutIndices[c1]);
+            canonical.Indices.push_back(faceOutIndices[c2]);
         }
     }
 
@@ -394,11 +647,22 @@ void ExtractFbxPart(const ufbx_mesh& mesh,
         return;
     }
 
+    // per-instance materials live on node->materials; fall back to mesh.materials per slot
+    const ufbx_material* mat = nullptr;
+
+    if (ufbx_part.index < node_materials.count && node_materials.data[ufbx_part.index] != nullptr)
+    {
+        mat = node_materials.data[ufbx_part.index];
+    }
+    else if (ufbx_part.index < mesh.materials.count && mesh.materials.data[ufbx_part.index] != nullptr)
+    {
+        mat = mesh.materials.data[ufbx_part.index];
+    }
+
     std::string materialSlotName;
 
-    if (ufbx_part.index < mesh.materials.count && mesh.materials.data[ufbx_part.index] != nullptr)
+    if (mat != nullptr)
     {
-        const ufbx_material* mat = mesh.materials.data[ufbx_part.index];
         materialSlotName.assign(mat->name.data, mat->name.length);
     }
 
@@ -424,7 +688,13 @@ void ExtractFbxScene(const ufbx_scene& scene,
                      const Options& options,
                      vy::cook::CanonicalMesh& canonical)
 {
-    std::vector<uint32_t> triIndices;
+    const SceneTotals totals = CountSceneTotals(scene, options);
+    canonical.Parts.reserve(totals.PartCount);
+    canonical.Indices.reserve(totals.IndexCount);
+    canonical.Vertices.reserve(totals.EstimatedVertexCount);
+
+    std::vector<uint32_t> triIndices(totals.MaxFaceTriangles * 3u);
+    PartVertexWelder welder{};
 
     for (size_t nodeIndex = 0u; nodeIndex < scene.nodes.count; ++nodeIndex)
     {
@@ -436,6 +706,19 @@ void ExtractFbxScene(const ufbx_scene& scene,
         }
 
         const std::string_view nodeName{ node->name.data, node->name.length };
+        const LodGroupSkipInfo lodSkip = CheckLodGroupAncestor(node);
+
+        if (lodSkip.Skipped)
+        {
+            std::fprintf(stdout,
+                         "skipped LOD level %zu in group '%.*s' for node '%.*s'\n",
+                         lodSkip.LevelIndex,
+                         static_cast<int>(lodSkip.GroupName.size()),
+                         lodSkip.GroupName.data(),
+                         static_cast<int>(nodeName.size()),
+                         nodeName.data());
+            continue;
+        }
 
         if (!options.NodeFilter.empty() && nodeName != options.NodeFilter)
         {
@@ -445,7 +728,42 @@ void ExtractFbxScene(const ufbx_scene& scene,
         const ufbx_mesh& mesh = *node->mesh;
         const ufbx_matrix geomToWorld = node->geometry_to_world;
         const ufbx_matrix normalToWorld = ufbx_matrix_for_normals(&geomToWorld);
-        const bool flipWinding = (MatrixDeterminant3x3(geomToWorld) < 0.0f);
+
+        std::vector<math::Float3> worldPositions(mesh.vertex_position.values.count);
+
+        for (size_t i = 0u; i < mesh.vertex_position.values.count; ++i)
+        {
+            const ufbx_vec3 wp = ufbx_transform_position(&geomToWorld, mesh.vertex_position.values.data[i]);
+            worldPositions[i] = math::Float3
+            {
+                static_cast<float>(wp.x) * options.UnitScaleMeters,
+                static_cast<float>(wp.y) * options.UnitScaleMeters,
+                static_cast<float>(wp.z) * options.UnitScaleMeters,
+            };
+        }
+
+        std::vector<math::Float3> worldNormals;
+
+        if (mesh.vertex_normal.exists)
+        {
+            worldNormals.resize(mesh.vertex_normal.values.count);
+
+            for (size_t i = 0u; i < mesh.vertex_normal.values.count; ++i)
+            {
+                const ufbx_vec3 wn = ufbx_transform_direction(&normalToWorld, mesh.vertex_normal.values.data[i]);
+                worldNormals[i] = NormalizeOrUp(ToFloat3(wn));
+            }
+        }
+
+        const PartTransformContext xform
+        {
+            .GeomToWorld = geomToWorld,
+            .NormalToWorld = normalToWorld,
+            .FlipWinding = (MatrixDeterminant3x3(geomToWorld) < 0.0f),
+            .Opts = &options,
+            .WorldPositions = worldPositions,
+            .WorldNormals = worldNormals,
+        };
 
         for (size_t partIdx = 0u; partIdx < mesh.material_parts.count; ++partIdx)
         {
@@ -457,13 +775,12 @@ void ExtractFbxScene(const ufbx_scene& scene,
             }
 
             ExtractFbxPart(mesh,
+                           node->materials,
                            ufbxPart,
                            nodeName,
-                           geomToWorld,
-                           normalToWorld,
-                           flipWinding,
-                           options,
+                           xform,
                            triIndices,
+                           welder,
                            canonical);
         }
     }
