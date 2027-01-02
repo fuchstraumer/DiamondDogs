@@ -25,6 +25,8 @@
 #include "verity/cook/Ktx2ValidateKind.hpp"
 #include "verity/cook/MegapackMeshKind.hpp"
 #include "verity/cook/MeshCookKinds.hpp"
+#include "verity/cook/MeshPackKind.hpp"
+#include "verity/cook/RuntimeMesh.hpp"
 #include "verity/cook/SnapshotCook.hpp"
 #include <algorithm>
 #include <array>
@@ -48,6 +50,8 @@ static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MegapackMe
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshOptimizeParams>().empty());
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildLodsParams>().empty());
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildMeshletsParams>().empty());
+static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshPackParams>().empty());
+static_assert(foundation::reflect::DescribesEveryMember<vy::cook::MeshPackParams>);
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MaterialPackParams>().empty());
 
 static_assert(foundation::reflect::RangeFits<&asset::Texture2D::MaxResolution,
@@ -953,6 +957,7 @@ bool RegisterCoreAssetKinds(cc::KindRegistry& registry)
            registry.Register<MeshOptimizeKind>().has_value() &&
            registry.Register<MeshBuildLodsKind>().has_value() &&
            registry.Register<MeshBuildMeshletsKind>().has_value() &&
+           registry.Register<MeshPackKind>().has_value() &&
            registry.Register<MaterialPackKind>().has_value();
 }
 
@@ -2152,9 +2157,28 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
                                              });
     builder.AddEdge(optNode, "Mesh", lodNode, "Mesh");
 
+    const vy::cook::MeshDrawPath drawPath =
+        (tools != nullptr) ? tools->DrawPath : vy::cook::MeshDrawPath::Both;
+
+    if (drawPath == vy::cook::MeshDrawPath::Invalid)
+    {
+        return MakeRuleError(vy::VerityCode::FieldOutOfRange,
+                             "DrawPath",
+                             "CoreAssetCookTools.DrawPath cannot be Invalid.");
+    }
+
+    if ((drawPath == vy::cook::MeshDrawPath::Meshlets || drawPath == vy::cook::MeshDrawPath::Both) &&
+        !mesh.BuildClusters)
+    {
+        return MakeRuleError(vy::VerityCode::InvalidOperation,
+                             "BuildClusters",
+                             "asset.StaticMesh requires BuildClusters=true for DrawPath=" +
+                                 std::string{ vy::cook::ToString(drawPath) } + ".");
+    }
+
     uint32_t finalNode = lodNode;
 
-    if (mesh.BuildClusters)
+    if (drawPath != vy::cook::MeshDrawPath::Indexed)
     {
         vy::cook::MeshBuildMeshletsParams meshletParams{};
         meshletParams.MaxVertices = 64;
@@ -2171,9 +2195,30 @@ vy::cook::LowerAssetResult CookStaticMeshRule(vy::cook::SnapshotCookBuilder& bui
         finalNode = meshletNode;
     }
 
+    vy::cook::MeshPackParams packParams{};
+    packParams.DrawPath = drawPath;
+
+    const uint32_t packNode = builder.AddNode(
+        cc::AuthoredNode
+        {
+            .KindName = std::string{ vy::cook::MeshPackKind::Name },
+            .Params = cc::ParamsBox::Make(packParams),
+        });
+    builder.AddEdge(finalNode, "Cooked", packNode, "Cooked");
+
     vy::cook::LowerAssetResult result{};
     result.Code = vy::VerityCode::Success;
     result.Output = vy::cook::CookNodeOutput{ .NodeIndex = finalNode, .OutputName = "Cooked" };
+    result.DerivedOutputs.push_back(vy::cook::DerivedNodeBinding
+                                    {
+                                        .Name = "RuntimeMesh",
+                                        .SourceAsset = asset.Asset,
+                                        .Output = vy::cook::CookNodeOutput
+                                        {
+                                            .NodeIndex = packNode,
+                                            .OutputName = "Runtime",
+                                        },
+                                    });
     return result;
 }
 } // namespace

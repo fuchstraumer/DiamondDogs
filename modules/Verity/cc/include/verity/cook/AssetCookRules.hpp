@@ -11,6 +11,7 @@
 #include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
+#include "verity/cook/RuntimeMesh.hpp"
 #include "verity/cook/SnapshotCook.hpp"
 #include <array>
 #include <cstddef>
@@ -240,6 +241,7 @@ struct CoreAssetCookTools
     float MeshLodTargetRatio{ 0.5f };
     float MeshLodMaxError{ 0.02f };
     uint8_t BasisPackLevel{ 1u };
+    MeshDrawPath DrawPath{ MeshDrawPath::Both };
 };
 
 /** @brief Registers all Stage 2 and Stage 3 core asset cc kinds into registry. */

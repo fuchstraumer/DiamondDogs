@@ -11,7 +11,7 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 | `verity_types` | Native, Emscripten | `foundation` | IDs, typed `Ref<T>` / `Link<T>`, `BlobRef`, `AssetHeader`, and `Describe<T>` specializations. |
 | `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, `AssetIndex`, V1 concurrency (`Committer`, `Proposer`, `SnapshotStore`, `EpochReclaimer`), and V1 host persistence (`VerityHost`, `HostLock`, `SessionJournal`, `FileWriter`, `FileWatcher`, `IndexWriter`). |
 | `verity_assets` | Native only | `verity`, `asset_types`, `world_types`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers, validators, and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`, `asset.Texture2D`, `asset.Material`, `asset.StaticMesh`, `world.Frame`, `world.Level`, `world.PlacedItem`). |
-| `verity_cc` | Native only | `verity`, `asset_types`, `content_compiler`, `meshoptimizer`, `basisu_transcoder`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, Stage 2–3 core asset cook rules and kinds (`BasisEncodeKind`, `Ktx2ValidateKind`, `FbxMeshExtractKind`, `MegapackMeshImportKind`, `MeshOptimizeKind`, `MeshBuildLodsKind`, `MeshBuildMeshletsKind`, `MaterialPackKind`), `CanonicalMesh`, and pimpl'd `Ktx2Transcoder`. Verified zero-RHI via `bootstrap_assert_no_rhi`. |
+| `verity_cc` | Native only | `verity`, `asset_types`, `content_compiler`, `meshoptimizer`, `basisu_transcoder`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, Stage 2–3 core asset cook rules and kinds (`BasisEncodeKind`, `Ktx2ValidateKind`, `FbxMeshExtractKind`, `MegapackMeshImportKind`, `MeshOptimizeKind`, `MeshBuildLodsKind`, `MeshBuildMeshletsKind`, `MeshPackKind`, `MaterialPackKind`), `CanonicalMesh`, `RuntimeMesh` (`DDMR` v1), and pimpl'd `Ktx2Transcoder`. Verified zero-RHI via `bootstrap_assert_no_rhi`. |
 | `VerityBasisEncoder` | Native only | `basisu_encoder` (+ `stb_image`) | Standalone child-process texture decoder/encoder invoked by `BasisEncodeKind` for up to four `DDTX`, `PNG`, and `JPEG` inputs. Streams one image at a time, retains only used channels, downsamples R/G/B in linear light when `--srgb` is set (keeping A linear), upscales smaller inputs bilinearly, packs channels via `--pack=`, refuses 16-bit PNGs (`use Ktx2R16`), encodes `UASTC_LDR_4x4` KTX2, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
 | `VerityMeshImporter` | Native only | `ufbx_lib`, `verity_cc`, `foundation` | Standalone child-process FBX extractor invoked by `FbxMeshExtractKind`. Extracts level-0 geometry into right-handed `+Y`-up metre `DDMC` (`Mesh/Canonical`) with `geom_to_world` tangents, per-slot `node->materials` fallback, and clean OOM exit handling. |
 | `verity_ui` | Native only | `verity`, `content_compiler`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh, `CookHealthPanel` for broken child-process kinds, and `VerityProposalSink` bridge. |
@@ -127,6 +127,14 @@ dependencies:
     and position-remapped debris triangles, run `meshoptimizer` cache/overdraw/fetch optimization, whole-mesh LOD
     simplification with cumulative metre error, and meshlet clustering (`<= 64` verts, `<= 124` tris) into `DDMK`
     (`Mesh/Cooked`).
+  - `vy.MeshPack` (`MeshPackKind`, worker-offloaded): packs `DDMK` (`Mesh/Cooked`) into 16-byte-aligned `DDMR` v1
+    (`Mesh/Runtime`) according to `MeshDrawPath` (`Meshlets`, `Indexed`, `Both`). Uses one mesh-wide snapped `Origin`
+    and power-of-two `Step` (falling back to the mesh-wide `Full` vertex layout when `Step > MaxPositionStep` or any
+    part UV box exceeds `8.0f`), per-part 16-bit (`<= 65,536` vertices) vs 32-bit indices and meshlet vertex
+    references, 32-byte meshlet records recomputed on decoded positions with `meshopt_computeMeshletBounds`, and
+    6-bit packed meshlet triangles (`v0 | (v1 << 6) | (v2 << 12)`). In `CookStaticMeshRule`, `CoreAssetCookTools::DrawPath`
+    skips `vy.MeshBuildMeshlets` for `Indexed`, errors naming `BuildClusters` when `BuildClusters == false` for
+    `Meshlets` or `Both`, and records the packed node as `DerivedOutputs["RuntimeMesh"]`.
   - `vy.MaterialPack` (`MaterialPackKind`): packs reflected non-`Ref` material scalars, `SurfaceLayout`
     (`SurfaceOrd` or `SurfaceOrm`), and ref-derived `BoundTexturesMask` into `DDMT` (`Material/Cooked`) without adding
     texture input edges.
@@ -137,6 +145,15 @@ dependencies:
     `cross(Normal, Tangent.xyz) * Tangent.w` and points down the image (`+V`).
   - `DDMK` (`Mesh/Cooked`): 76-byte header + per-part LOD records + bulk `CanonicalVertex`, indices, `CookedMeshlet`
     (60 B), `MeshletVertices`, and `MeshletTriangles`.
+  - `DDMR` (`Mesh/Runtime`, version 1): 64-byte fixed header + 11 × 16-byte section table entries (240 B total),
+    followed by 16-byte-aligned zero-padded sections (`Parts`, `Lods`, `Meshlets`, `Positions`, `Attributes`,
+    `Indices16`, `Indices32`, `MeshletVertices16`, `MeshletVertices32`, `MeshletTriangles`, tool-only `Names`).
+    Quantized vertices are 20 B (`uint16x4` position + 12 B attributes: octahedral `int16x2` normal, `uint16` tangent
+    with angle in bits `0..14` and handedness sign in bit `15` where `0 = +1, 1 = -1` measured against Duff et al.
+    2017 basis built from the decoded normal with integer hemisphere sign `32767 - abs(nx) - abs(ny) >= 0`, spare
+    `uint16`, per-part `uint16x2` UV). Full-layout fallback is 28 B (`float3` position + 16 B attributes with
+    `float2` UV). Meshlet records are 32 B (`Center`, `Radius`, `ConeAxis`, `ConeCutoff`, `VertexOffset`,
+    `FirstTriangle`, `VertexCount`, `TriangleCount`, `PartIndex`).
   - `DDMT` (`Material/Cooked`, version 2): 88-byte fixed record (`magic`, `version`, packed enum/bool flags including
     `MaterialSurfaceLayout`, `BoundTexturesMask`, and 18 scalar/vector floats).
 - **Runtime KTX2 transcoding (`Ktx2Transcoder`):** Pimpl-isolated `basisu_transcoder` + raw/Zstd R16 KTX2 decoder

@@ -8,6 +8,8 @@ set(VERITY_CC_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/Ktx2ValidateKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MegapackMeshKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MeshCookKinds.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/MeshPackKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/RuntimeMesh.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/SnapshotCook.hpp"
 )
 
@@ -21,6 +23,8 @@ set(VERITY_CC_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Ktx2ValidateKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MegapackMeshKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MeshCookKinds.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MeshPackKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RuntimeMesh.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SnapshotCook.cpp"
 )
 
