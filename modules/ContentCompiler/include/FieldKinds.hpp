@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -35,6 +36,7 @@ namespace cc::field
     inline constexpr std::string_view k_FieldPayload{ "Field2D" };
 
     [[nodiscard]] Artifact MakeFieldArtifact(const FieldSamples& field);
+    [[nodiscard]] Artifact PackField2D(int32_t width, int32_t height, std::span<const float> values);
     [[nodiscard]] std::expected<FieldSamples, std::string> ReadFieldArtifact(const Artifact& artifact);
 
     struct ConstParams

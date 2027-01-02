@@ -199,7 +199,10 @@ TEST(FieldArtifactTest, AFieldRoundTripsThroughItsBytes)
     field.Samples = { 0.5f, -1.0f, 2.25f, 8.0f, 0.0f, 100.0f };
 
     const cc::Artifact artifact = cc::field::MakeFieldArtifact(field);
+    const cc::Artifact packed = cc::field::PackField2D(3, 2, field.Samples);
 
+    EXPECT_EQ(packed.Kind, artifact.Kind);
+    EXPECT_EQ(packed.Bytes, artifact.Bytes);
     EXPECT_EQ(artifact.Kind, cc::ArtifactKind::CpuBytes);
     EXPECT_EQ(artifact.Bytes.size(), 8u + 4u * 3u * 2u);
 

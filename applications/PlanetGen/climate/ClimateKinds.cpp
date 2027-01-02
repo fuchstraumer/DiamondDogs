@@ -20,7 +20,6 @@
 
 namespace
 {
-    [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
     [[nodiscard]] planet::climate::ClimateResult<planet::climate::ClimateStateM3> RunGlobalClimateOnGpu(
         const planet::climate::SphereMeshFV& mesh,
         const planet::climate::ClimateMask& mask,
@@ -75,10 +74,10 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
     }
 
     const int32_t count = meshRes->CellCount;
-    context.SetOutput(0, PackField2D(count, 1, bcRes->TempEffC));
-    context.SetOutput(1, PackField2D(count, 1, bcRes->PrecipEffMYr));
-    context.SetOutput(2, PackField2D(count, 1, bcRes->AridityEff));
-    context.SetOutput(3, PackField2D(count, 1, stateRes->Moisture.FloodRainShare));
+    context.SetOutput(0, cc::field::PackField2D(count, 1, bcRes->TempEffC));
+    context.SetOutput(1, cc::field::PackField2D(count, 1, bcRes->PrecipEffMYr));
+    context.SetOutput(2, cc::field::PackField2D(count, 1, bcRes->AridityEff));
+    context.SetOutput(3, cc::field::PackField2D(count, 1, stateRes->Moisture.FloodRainShare));
     co_return cc::SucceedRun();
 }
 
@@ -129,10 +128,10 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
                                           ToString(tileRes.error())));
     }
 
-    context.SetOutput(0, PackField2D(tileRes->Width, tileRes->Height, tileRes->PrecipAnnualMYr));
-    context.SetOutput(1, PackField2D(tileRes->Width, tileRes->Height, tileRes->TempMeanC));
-    context.SetOutput(2, PackField2D(tileRes->Width, tileRes->Height, tileRes->FloodRainShare));
-    context.SetOutput(3, PackField2D(tileRes->Width, tileRes->Height, tileRes->RainAnomalyLog));
+    context.SetOutput(0, cc::field::PackField2D(tileRes->Width, tileRes->Height, tileRes->PrecipAnnualMYr));
+    context.SetOutput(1, cc::field::PackField2D(tileRes->Width, tileRes->Height, tileRes->TempMeanC));
+    context.SetOutput(2, cc::field::PackField2D(tileRes->Width, tileRes->Height, tileRes->FloodRainShare));
+    context.SetOutput(3, cc::field::PackField2D(tileRes->Width, tileRes->Height, tileRes->RainAnomalyLog));
     co_return cc::SucceedRun();
 }
 
@@ -159,15 +158,6 @@ std::vector<cc::Diagnostic> RegisterClimateKinds(cc::KindRegistry& registry)
 
 namespace
 {
-    cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
-    {
-        cc::field::FieldSamples samples{};
-        samples.Width = static_cast<uint32_t>(width);
-        samples.Height = static_cast<uint32_t>(height);
-        samples.Samples = values;
-        return cc::field::MakeFieldArtifact(samples);
-    }
-
     planet::climate::ClimateResult<planet::climate::ClimateStateM3> RunGlobalClimateOnGpu(
         const planet::climate::SphereMeshFV& mesh,
         const planet::climate::ClimateMask& mask,

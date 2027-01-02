@@ -17,11 +17,6 @@
 #include <utility>
 #include <vector>
 
-namespace
-{
-    [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
-}
-
 static_assert(cc::Kind<planet::patch::ConnectedOceanPatchKind>);
 static_assert(cc::Kind<planet::patch::ExtractContinuumPatchKind>);
 
@@ -84,8 +79,8 @@ namespace planet::patch
             enclosed[cell] = (rawOcean[cell] > 0.5f && connected[cell] <= 0.5f) ? 1.0f : 0.0f;
         }
 
-        context.SetOutput(0, PackField2D(width, height, connected));
-        context.SetOutput(1, PackField2D(width, height, enclosed));
+        context.SetOutput(0, cc::field::PackField2D(width, height, connected));
+        context.SetOutput(1, cc::field::PackField2D(width, height, enclosed));
         co_return cc::SucceedRun();
     }
 
@@ -120,12 +115,12 @@ namespace planet::patch
         const size_t count = static_cast<size_t>(patch.Width) * static_cast<size_t>(patch.Height);
         const std::vector<float> emptyFill(count, 0.0f);
 
-        context.SetOutput(0, PackField2D(patch.Width, patch.Height, patch.StartM));
-        context.SetOutput(1, PackField2D(patch.Width, patch.Height, patch.UMPerYr));
-        context.SetOutput(2, PackField2D(patch.Width, patch.Height, patch.KMult));
-        context.SetOutput(3, PackField2D(patch.Width, patch.Height, patch.Ocean));
-        context.SetOutput(4, PackField2D(patch.Width, patch.Height, patch.EdgeInflowM2));
-        context.SetOutput(5, PackField2D(patch.Width, patch.Height, patch.BasinFillKm.empty() ? emptyFill : patch.BasinFillKm));
+        context.SetOutput(0, cc::field::PackField2D(patch.Width, patch.Height, patch.StartM));
+        context.SetOutput(1, cc::field::PackField2D(patch.Width, patch.Height, patch.UMPerYr));
+        context.SetOutput(2, cc::field::PackField2D(patch.Width, patch.Height, patch.KMult));
+        context.SetOutput(3, cc::field::PackField2D(patch.Width, patch.Height, patch.Ocean));
+        context.SetOutput(4, cc::field::PackField2D(patch.Width, patch.Height, patch.EdgeInflowM2));
+        context.SetOutput(5, cc::field::PackField2D(patch.Width, patch.Height, patch.BasinFillKm.empty() ? emptyFill : patch.BasinFillKm));
         co_return cc::SucceedRun();
     }
 
@@ -147,17 +142,5 @@ namespace planet::patch
         }
 
         return diagnostics;
-    }
-}
-
-namespace
-{
-    cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values)
-    {
-        cc::field::FieldSamples samples{};
-        samples.Width = static_cast<uint32_t>(width);
-        samples.Height = static_cast<uint32_t>(height);
-        samples.Samples = values;
-        return cc::field::MakeFieldArtifact(samples);
     }
 }
