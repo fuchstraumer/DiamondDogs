@@ -3,6 +3,7 @@
 #include "io/DirectoryWatcher.hpp"
 #include "io/TextFile.hpp"
 #include "nlohmann/json_fwd.hpp"
+#include "utility/AsciiText.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
@@ -26,23 +27,6 @@ namespace vy
 {
 namespace
 {
-    std::string_view TrimAsciiWhitespace(std::string_view text) noexcept
-    {
-        while (!text.empty() &&
-               (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n'))
-        {
-            text.remove_prefix(1);
-        }
-
-        while (!text.empty() &&
-               (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
-        {
-            text.remove_suffix(1);
-        }
-
-        return text;
-    }
-
     std::filesystem::path DiscoverGitIndexLockPath(const std::filesystem::path& assets_root)
     {
         std::error_code ec;
@@ -69,11 +53,11 @@ namespace
                 const std::optional<std::string> text = foundation::io::ReadTextFile(dotGit);
                 if (text.has_value())
                 {
-                    std::string_view line = TrimAsciiWhitespace(*text);
+                    std::string_view line = foundation::TrimWhitespace(*text);
                     if (line.starts_with(k_GitDirPrefix))
                     {
                         line.remove_prefix(k_GitDirPrefix.size());
-                        line = TrimAsciiWhitespace(line);
+                        line = foundation::TrimWhitespace(line);
                         if (!line.empty())
                         {
                             std::filesystem::path resolved{ line };

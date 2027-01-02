@@ -2,6 +2,7 @@
 #include "UiFrame.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
+#include "utility/AsciiText.hpp"
 #include <algorithm>
 #include <cstddef>
 
@@ -19,7 +20,6 @@ namespace
         Anywhere,
     };
 
-    [[nodiscard]] std::string_view TrimSpaces(std::string_view text) noexcept;
     void AppendLowerCase(std::string_view text, foundation::SmallVector<char, 128>& out);
     [[nodiscard]] bool ContainsEveryWord(std::string_view text, std::string_view words) noexcept;
     [[nodiscard]] MatchRank RankOf(std::string_view name, std::string_view search) noexcept;
@@ -101,7 +101,7 @@ namespace dd::ui
         }
 
         const int32_t count = static_cast<int32_t>(cachedFound.size());
-        const bool isSearching = !TrimSpaces(search.data()).empty();
+        const bool isSearching = !foundation::TrimWhitespace(search.data()).empty();
         int32_t step = 0;
 
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
@@ -184,20 +184,6 @@ namespace dd::ui
 
 namespace
 {
-    std::string_view TrimSpaces(std::string_view text) noexcept
-    {
-        const size_t first = text.find_first_not_of(' ');
-
-        if (first == std::string_view::npos)
-        {
-            return {};
-        }
-
-        const size_t last = text.find_last_not_of(' ');
-
-        return text.substr(first, last - first + 1);
-    }
-
     void AppendLowerCase(std::string_view text, foundation::SmallVector<char, 128>& out)
     {
         for (const char letter : text)
@@ -252,7 +238,7 @@ namespace
     {
         out.clear();
         foundation::SmallVector<char, 128> queryBuffer;
-        AppendLowerCase(TrimSpaces(search), queryBuffer);
+        AppendLowerCase(foundation::TrimWhitespace(search), queryBuffer);
         const std::string_view wanted{ queryBuffer.data(), queryBuffer.size() };
 
         foundation::SmallVector<MatchRank, 32> ranks;

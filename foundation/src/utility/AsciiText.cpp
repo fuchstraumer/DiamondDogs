@@ -27,6 +27,21 @@ bool EqualsIgnoreCase(std::string_view left, std::string_view right) noexcept
 
     return true;
 }
+
+std::string_view TrimWhitespace(std::string_view text) noexcept
+{
+    constexpr std::string_view k_Whitespace = " \t\r\n";
+    const size_t first = text.find_first_not_of(k_Whitespace);
+
+    if (first == std::string_view::npos)
+    {
+        return {};
+    }
+
+    const size_t last = text.find_last_not_of(k_Whitespace);
+
+    return text.substr(first, last - first + 1u);
+}
 }
 
 namespace

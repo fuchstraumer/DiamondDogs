@@ -46,3 +46,16 @@ TEST(AsciiTextTest, NonAsciiBytesCompareLiterally)
     EXPECT_TRUE(foundation::EqualsIgnoreCase(upper, upper));
     EXPECT_FALSE(foundation::EqualsIgnoreCase(upper, lower));
 }
+
+TEST(AsciiTextTest, TrimWhitespaceHandlesEmptyAndWhitespaceOnly)
+{
+    EXPECT_EQ(foundation::TrimWhitespace(""), "");
+    EXPECT_EQ(foundation::TrimWhitespace("   \t\r\n  "), "");
+}
+
+TEST(AsciiTextTest, TrimWhitespaceStripsEndsAndPreservesInterior)
+{
+    EXPECT_EQ(foundation::TrimWhitespace(" \t\r\nhello \t world\r\n "), "hello \t world");
+    EXPECT_EQ(foundation::TrimWhitespace("plain"), "plain");
+    EXPECT_EQ(foundation::TrimWhitespace("\nline one\nline two\r\n"), "line one\nline two");
+}

@@ -1,5 +1,6 @@
 #include "InputLog.hpp"
 #include "InputTypes.hpp"
+#include "utility/AsciiText.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -42,8 +43,6 @@ namespace
         input::ControlId& out);
 
     [[nodiscard]] input::InputLogResult<input::InputEvent> ParseLine(std::string_view line);
-
-    [[nodiscard]] std::string_view TrimLine(std::string_view line);
 }
 
 namespace input
@@ -90,7 +89,7 @@ namespace input
             const std::string_view rawLine = text.substr(0, lineEnd);
             text.remove_prefix(lineEnd == std::string_view::npos ? text.size() : lineEnd + 1);
 
-            const std::string_view line = TrimLine(rawLine);
+            const std::string_view line = foundation::TrimWhitespace(rawLine);
 
             if (line.empty())
             {
@@ -427,20 +426,5 @@ namespace
         event.Flags = static_cast<input::EventFlags>(flags);
 
         return event;
-    }
-
-    std::string_view TrimLine(std::string_view line)
-    {
-        constexpr std::string_view k_Whitespace = " \t\r";
-        const size_t first = line.find_first_not_of(k_Whitespace);
-
-        if (first == std::string_view::npos)
-        {
-            return std::string_view{};
-        }
-
-        const size_t last = line.find_last_not_of(k_Whitespace);
-
-        return line.substr(first, last - first + 1);
     }
 }
