@@ -1,7 +1,9 @@
 // Standalone child-process Basis Universal UASTC KTX2 encoder invoked by vy::cook::BasisEncodeKind.
-// CLI: VerityBasisEncoder <input> <output.ktx2> [--input-format=ddtx|png|jpeg] [--srgb] [--normal]
-//                         [--wrap] [--flip-normal-y] [--max-resolution=N] [--pack-level=N]
-//                         [--threads=N]
+// CLI: VerityBasisEncoder <input> <output.ktx2> [--input-format=ddtx|png|jpeg]
+//                         [--input-b=<path>:<fmt>] [--input-c=<path>:<fmt>] [--input-d=<path>:<fmt>]
+//                         [--pack=A.R,B.R,!C.G,=1.0] [--srgb] [--normal] [--wrap]
+//                         [--max-resolution=N] [--pack-level=N] [--threads=N]
+#include "verity/cook/BasisChannelPack.hpp"
 #if defined(__clang__)
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"
@@ -56,12 +58,13 @@
 namespace
 {
 constexpr size_t k_DdtxHeaderBytes = 16;
-constexpr uint32_t k_MinDimension = 4u;
-constexpr uint32_t k_MaxDimension = 4096u;
+constexpr uint32_t k_MinDimension = static_cast<uint32_t>(vy::cook::k_BasisMinDimension);
+constexpr uint32_t k_MaxDimension = static_cast<uint32_t>(vy::cook::k_BasisMaxDimension);
 constexpr uint32_t k_MaxDecodedInputEdge = 16384u;
 constexpr uint32_t k_MaxPackLevel = 4u;
 constexpr uint32_t k_MaxThreads = 64u;
 constexpr size_t k_MaxInputFileBytes = 256ull * 1024ull * 1024ull;
+constexpr std::array<char, 4> k_InputLetters{ 'A', 'B', 'C', 'D' };
 
 enum class InputFormat : uint8_t
 {
@@ -71,15 +74,20 @@ enum class InputFormat : uint8_t
     Jpeg = 3,
 };
 
+struct InputSpec
+{
+    std::string Path;
+    InputFormat Format{ InputFormat::Invalid };
+};
+
 struct Options
 {
-    std::string InputPath;
+    std::array<InputSpec, 4> Inputs{};
     std::string OutputPath;
-    InputFormat Format{ InputFormat::Ddtx };
+    std::array<vy::cook::ChannelPick, 4> Picks{ vy::cook::MakeIdentityChannelPicks() };
     bool IsSrgb{ false };
     bool IsNormal{ false };
     bool WrapMips{ false };
-    bool FlipNormalY{ false };
     uint32_t MaxResolution{ k_MaxDimension };
     uint32_t PackLevel{ 1u };
     uint32_t Threads{ 1u };
@@ -88,8 +96,17 @@ struct Options
 [[nodiscard]] bool ParseUint32(std::string_view text, uint32_t& out_value) noexcept;
 [[nodiscard]] uint32_t ReadU32LE(const uint8_t* data, size_t offset) noexcept;
 [[nodiscard]] bool ParseInputFormat(std::string_view text, InputFormat& out_format) noexcept;
+[[nodiscard]] bool ParseExtraInput(std::string_view value, InputSpec& out_spec);
+[[nodiscard]] bool ParseInputOrPackFlag(std::string_view arg, Options& out_options, bool& out_matched);
+[[nodiscard]] bool ParseNumericFlag(std::string_view arg, Options& out_options, bool& out_matched);
 [[nodiscard]] bool ParseFlagArg(std::string_view arg, Options& out_options);
 [[nodiscard]] bool ParseArgs(int argc, char** argv, Options& out_options);
+[[nodiscard]] bool ValidateWiring(const Options& options);
+[[nodiscard]] int LoadInputToUsedPlanes(const InputSpec& spec,
+                                        uint32_t used_mask,
+                                        uint32_t srgb_mask,
+                                        uint32_t max_resolution,
+                                        std::array<vy::cook::ChannelPlane, 4>& out_planes);
 [[nodiscard]] int EncodeAndWriteKtx2(const Options& options,
                                      uint32_t width,
                                      uint32_t height,
@@ -103,17 +120,6 @@ struct Options
                                    uint32_t& out_width,
                                    uint32_t& out_height,
                                    std::vector<uint8_t>& out_rgba);
-[[nodiscard]] uint8_t QuantizeUnorm8(float value) noexcept;
-[[nodiscard]] float SrgbByteToLinear(uint8_t value) noexcept;
-[[nodiscard]] uint8_t LinearToSrgbByte(float value) noexcept;
-void FlipNormalGreenChannel(std::span<uint8_t> rgba) noexcept;
-void DownsampleRgbaHalfBox(std::span<const uint8_t> src,
-                           uint32_t src_w,
-                           uint32_t src_h,
-                           bool is_srgb,
-                           std::vector<uint8_t>& out_dst,
-                           uint32_t& out_w,
-                           uint32_t& out_h);
 void EnforceNormalXxxy(basisu::image& img) noexcept;
 [[nodiscard]] basisu::vector<basisu::image> BuildNormalMipChain(const basisu::image& level0, bool wrap_mips);
 } // namespace
@@ -126,57 +132,72 @@ int main(int argc, char** argv)
     {
         std::fputs(
             "Usage: VerityBasisEncoder <input> <output.ktx2> [--input-format=ddtx|png|jpeg] "
-            "[--srgb] [--normal] [--wrap] [--flip-normal-y] [--max-resolution=N] "
+            "[--input-b=<path>:<fmt>] [--input-c=<path>:<fmt>] [--input-d=<path>:<fmt>] "
+            "[--pack=A.R,B.R,!C.G,=1.0] [--srgb] [--normal] [--wrap] [--max-resolution=N] "
             "[--pack-level=N] [--threads=N]\n",
             stderr);
         return 1;
     }
 
-    std::vector<uint8_t> fileBytes;
-
-    if (!ReadFileBytes(options.InputPath, fileBytes))
+    if (!ValidateWiring(options))
     {
+        return 1;
+    }
+
+    // Load, downsample, and retain only the used single-channel planes from one image at a time.
+    std::array<std::array<vy::cook::ChannelPlane, 4>, 4> extractedPlanes{};
+    std::array<std::array<const vy::cook::ChannelPlane*, 4>, 4> planePtrs{};
+
+    for (int32_t i = 0; i < vy::cook::k_BasisMaxInputs; ++i)
+    {
+        const size_t idx = static_cast<size_t>(i);
+
+        if (options.Inputs[idx].Path.empty())
+        {
+            continue;
+        }
+
+        const uint32_t usedMask = vy::cook::InputUsedChannelMask(options.Picks, i);
+        const uint32_t srgbMask = vy::cook::InputSrgbChannelMask(options.Picks, i, options.IsSrgb);
+        const int loadCode =
+            LoadInputToUsedPlanes(options.Inputs[idx], usedMask, srgbMask, options.MaxResolution, extractedPlanes[idx]);
+
+        if (loadCode != 0)
+        {
+            return loadCode;
+        }
+
+        for (size_t lane = 0u; lane < 4u; ++lane)
+        {
+            if ((usedMask & (1u << static_cast<uint32_t>(lane))) != 0u)
+            {
+                planePtrs[idx][lane] = &extractedPlanes[idx][lane];
+            }
+        }
+    }
+
+    int32_t packedW = 0;
+    int32_t packedH = 0;
+    std::vector<uint8_t> rgba;
+    const vy::cook::ChannelPackError packError =
+        vy::cook::PackChannelPlanes(options.Picks, planePtrs, packedW, packedH, rgba);
+
+    if (packError != vy::cook::ChannelPackError::Success)
+    {
+        const std::string_view errText = vy::cook::ToString(packError);
+        std::fprintf(stderr,
+                     "VerityBasisEncoder: channel pack failed (%.*s)\n",
+                     static_cast<int>(errText.size()),
+                     errText.data());
         return 2;
     }
 
-    uint32_t width = 0u;
-    uint32_t height = 0u;
-    std::vector<uint8_t> rgba;
+    // Release extracted planes before initializing Basis compressor buffers.
+    extractedPlanes = {};
+    planePtrs = {};
 
-    if (options.Format == InputFormat::Ddtx)
-    {
-        if (!LoadDdtxImage(fileBytes, width, height, rgba))
-        {
-            return 2;
-        }
-    }
-    else
-    {
-        const int decodeCode = LoadEncodedImage(fileBytes, width, height, rgba);
-
-        if (decodeCode != 0)
-        {
-            return decodeCode;
-        }
-    }
-
-    if (options.FlipNormalY)
-    {
-        FlipNormalGreenChannel(rgba);
-    }
-
-    while ((width > options.MaxResolution || height > options.MaxResolution) &&
-           width > k_MinDimension &&
-           height > k_MinDimension)
-    {
-        std::vector<uint8_t> nextRgba;
-        uint32_t nextW = 0u;
-        uint32_t nextH = 0u;
-        DownsampleRgbaHalfBox(rgba, width, height, options.IsSrgb, nextRgba, nextW, nextH);
-        rgba = std::move(nextRgba);
-        width = nextW;
-        height = nextH;
-    }
+    const uint32_t width = static_cast<uint32_t>(packedW);
+    const uint32_t height = static_cast<uint32_t>(packedH);
 
     if (width > k_MaxDimension || height > k_MaxDimension)
     {
@@ -238,35 +259,36 @@ bool ParseInputFormat(std::string_view text, InputFormat& out_format) noexcept
     return false;
 }
 
-bool ParseFlagArg(std::string_view arg, Options& out_options)
+bool ParseExtraInput(std::string_view value, InputSpec& out_spec)
 {
-    if (arg == "--srgb")
+    const size_t colon = value.rfind(':');
+
+    if (colon == std::string_view::npos || colon == 0u || (colon + 1u) >= value.size())
     {
-        out_options.IsSrgb = true;
-        return true;
+        return false;
     }
 
-    if (arg == "--normal")
+    const std::string_view path = value.substr(0u, colon);
+    const std::string_view formatText = value.substr(colon + 1u);
+    InputFormat format = InputFormat::Invalid;
+
+    if (!ParseInputFormat(formatText, format))
     {
-        out_options.IsNormal = true;
-        return true;
+        return false;
     }
 
-    if (arg == "--wrap")
-    {
-        out_options.WrapMips = true;
-        return true;
-    }
+    out_spec.Path = std::string{ path };
+    out_spec.Format = format;
+    return true;
+}
 
-    if (arg == "--flip-normal-y")
-    {
-        out_options.FlipNormalY = true;
-        return true;
-    }
+bool ParseInputOrPackFlag(std::string_view arg, Options& out_options, bool& out_matched)
+{
+    out_matched = true;
 
     if (arg.starts_with("--input-format="))
     {
-        if (!ParseInputFormat(arg.substr(15), out_options.Format))
+        if (!ParseInputFormat(arg.substr(15), out_options.Inputs[0].Format))
         {
             std::fputs("VerityBasisEncoder: --input-format must be ddtx, png, or jpeg\n", stderr);
             return false;
@@ -274,6 +296,63 @@ bool ParseFlagArg(std::string_view arg, Options& out_options)
 
         return true;
     }
+
+    if (arg.starts_with("--input-b="))
+    {
+        if (!ParseExtraInput(arg.substr(10), out_options.Inputs[1]))
+        {
+            std::fputs("VerityBasisEncoder: --input-b must be <path>:<ddtx|png|jpeg>\n", stderr);
+            return false;
+        }
+
+        return true;
+    }
+
+    if (arg.starts_with("--input-c="))
+    {
+        if (!ParseExtraInput(arg.substr(10), out_options.Inputs[2]))
+        {
+            std::fputs("VerityBasisEncoder: --input-c must be <path>:<ddtx|png|jpeg>\n", stderr);
+            return false;
+        }
+
+        return true;
+    }
+
+    if (arg.starts_with("--input-d="))
+    {
+        if (!ParseExtraInput(arg.substr(10), out_options.Inputs[3]))
+        {
+            std::fputs("VerityBasisEncoder: --input-d must be <path>:<ddtx|png|jpeg>\n", stderr);
+            return false;
+        }
+
+        return true;
+    }
+
+    if (arg.starts_with("--pack="))
+    {
+        std::string_view errorText;
+
+        if (!vy::cook::ParsePackSpec(arg.substr(7), out_options.Picks, errorText))
+        {
+            std::fprintf(stderr,
+                         "VerityBasisEncoder: %.*s\n",
+                         static_cast<int>(errorText.size()),
+                         errorText.data());
+            return false;
+        }
+
+        return true;
+    }
+
+    out_matched = false;
+    return true;
+}
+
+bool ParseNumericFlag(std::string_view arg, Options& out_options, bool& out_matched)
+{
+    out_matched = true;
 
     if (arg.starts_with("--max-resolution="))
     {
@@ -317,6 +396,45 @@ bool ParseFlagArg(std::string_view arg, Options& out_options)
         return true;
     }
 
+    out_matched = false;
+    return true;
+}
+
+bool ParseFlagArg(std::string_view arg, Options& out_options)
+{
+    if (arg == "--srgb")
+    {
+        out_options.IsSrgb = true;
+        return true;
+    }
+
+    if (arg == "--normal")
+    {
+        out_options.IsNormal = true;
+        return true;
+    }
+
+    if (arg == "--wrap")
+    {
+        out_options.WrapMips = true;
+        return true;
+    }
+
+    bool matched = false;
+    const bool inputOk = ParseInputOrPackFlag(arg, out_options, matched);
+
+    if (matched)
+    {
+        return inputOk;
+    }
+
+    const bool numericOk = ParseNumericFlag(arg, out_options, matched);
+
+    if (matched)
+    {
+        return numericOk;
+    }
+
     std::fprintf(stderr, "VerityBasisEncoder: unknown argument '%.*s'\n", static_cast<int>(arg.size()), arg.data());
     return false;
 }
@@ -328,7 +446,8 @@ bool ParseArgs(int argc, char** argv, Options& out_options)
         return false;
     }
 
-    out_options.InputPath = argv[1];
+    out_options.Inputs[0].Path = argv[1];
+    out_options.Inputs[0].Format = InputFormat::Ddtx;
     out_options.OutputPath = argv[2];
 
     for (int i = 3; i < argc; ++i)
@@ -340,6 +459,128 @@ bool ParseArgs(int argc, char** argv, Options& out_options)
     }
 
     return true;
+}
+
+bool ValidateWiring(const Options& options)
+{
+    for (const vy::cook::ChannelPick& pick : options.Picks)
+    {
+        const int32_t inputIdx = vy::cook::ChannelPickInputIndex(pick.Input);
+
+        if (inputIdx < 0)
+        {
+            continue;
+        }
+
+        if (options.Inputs[static_cast<size_t>(inputIdx)].Path.empty())
+        {
+            std::fprintf(stderr,
+                         "VerityBasisEncoder: --pack references input %c, which was not provided\n",
+                         k_InputLetters[static_cast<size_t>(inputIdx)]);
+            return false;
+        }
+    }
+
+    for (int32_t i = 0; i < vy::cook::k_BasisMaxInputs; ++i)
+    {
+        if (options.Inputs[static_cast<size_t>(i)].Path.empty())
+        {
+            continue;
+        }
+
+        if (!vy::cook::IsInputUsed(options.Picks, i))
+        {
+            std::fprintf(stderr,
+                         "VerityBasisEncoder: input %c is provided but not used by --pack\n",
+                         k_InputLetters[static_cast<size_t>(i)]);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+int LoadInputToUsedPlanes(const InputSpec& spec,
+                          uint32_t used_mask,
+                          uint32_t srgb_mask,
+                          uint32_t max_resolution,
+                          std::array<vy::cook::ChannelPlane, 4>& out_planes)
+{
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+
+    {
+        std::vector<uint8_t> fileBytes;
+
+        if (!ReadFileBytes(spec.Path, fileBytes))
+        {
+            return 2;
+        }
+
+        std::vector<uint8_t> rgba;
+
+        if (spec.Format == InputFormat::Ddtx)
+        {
+            if (!LoadDdtxImage(fileBytes, width, height, rgba))
+            {
+                return 2;
+            }
+        }
+        else
+        {
+            const int decodeCode = LoadEncodedImage(fileBytes, width, height, rgba);
+
+            if (decodeCode != 0)
+            {
+                return decodeCode;
+            }
+        }
+
+        fileBytes.clear();
+        fileBytes.shrink_to_fit();
+
+        vy::cook::ExtractUsedChannelsFromRgba(rgba,
+                                              static_cast<int32_t>(width),
+                                              static_cast<int32_t>(height),
+                                              used_mask,
+                                              out_planes);
+    }
+
+    const int32_t maxResSigned = static_cast<int32_t>(max_resolution);
+
+    for (size_t lane = 0u; lane < 4u; ++lane)
+    {
+        const uint32_t laneBit = 1u << static_cast<uint32_t>(lane);
+
+        if ((used_mask & laneBit) == 0u)
+        {
+            continue;
+        }
+
+        vy::cook::ChannelPlane& plane = out_planes[lane];
+        const bool isSrgb = (srgb_mask & laneBit) != 0u;
+
+        while ((plane.Width > maxResSigned || plane.Height > maxResSigned) &&
+               plane.Width > vy::cook::k_BasisMinDimension &&
+               plane.Height > vy::cook::k_BasisMinDimension)
+        {
+            std::vector<uint8_t> nextPixels;
+            int32_t nextW = 0;
+            int32_t nextH = 0;
+            vy::cook::DownsamplePlaneHalfBox(plane.Pixels,
+                                             plane.Width,
+                                             plane.Height,
+                                             isSrgb,
+                                             nextPixels,
+                                             nextW,
+                                             nextH);
+            plane.Pixels = std::move(nextPixels);
+            plane.Width = nextW;
+            plane.Height = nextH;
+        }
+    }
+
+    return 0;
 }
 
 int EncodeAndWriteKtx2(const Options& options,
@@ -581,112 +822,6 @@ int LoadEncodedImage(std::span<const uint8_t> bytes,
     return 0;
 }
 
-uint8_t QuantizeUnorm8(float value) noexcept
-{
-    const float clamped = std::clamp(value, 0.0f, 1.0f);
-    return static_cast<uint8_t>(std::lround(clamped * 255.0f));
-}
-
-float SrgbByteToLinear(uint8_t value) noexcept
-{
-    static const std::array<float, 256> lut = []() noexcept -> std::array<float, 256>
-    {
-        std::array<float, 256> table{};
-
-        for (size_t i = 0u; i < table.size(); ++i)
-        {
-            const float s = static_cast<float>(i) / 255.0f;
-
-            if (s <= 0.04045f)
-            {
-                table[i] = s / 12.92f;
-            }
-            else
-            {
-                table[i] = std::pow((s + 0.055f) / 1.055f, 2.4f);
-            }
-        }
-
-        return table;
-    }();
-    return lut[value];
-}
-
-uint8_t LinearToSrgbByte(float value) noexcept
-{
-    const float clamped = std::clamp(value, 0.0f, 1.0f);
-    const float encoded = (clamped <= 0.0031308f)
-                              ? (clamped * 12.92f)
-                              : ((1.055f * std::pow(clamped, 1.0f / 2.4f)) - 0.055f);
-    return QuantizeUnorm8(encoded);
-}
-
-void FlipNormalGreenChannel(std::span<uint8_t> rgba) noexcept
-{
-    for (size_t i = 1u; i < rgba.size(); i += 4u)
-    {
-        rgba[i] = static_cast<uint8_t>(255u - rgba[i]);
-    }
-}
-
-void DownsampleRgbaHalfBox(std::span<const uint8_t> src,
-                           uint32_t src_w,
-                           uint32_t src_h,
-                           bool is_srgb,
-                           std::vector<uint8_t>& out_dst,
-                           uint32_t& out_w,
-                           uint32_t& out_h)
-{
-    out_w = std::max(k_MinDimension, src_w / 2u);
-    out_h = std::max(k_MinDimension, src_h / 2u);
-    out_dst.resize(static_cast<size_t>(out_w) * static_cast<size_t>(out_h) * 4u);
-
-    for (uint32_t y = 0u; y < out_h; ++y)
-    {
-        const uint32_t sy0 = std::min(y * 2u, src_h - 1u);
-        const uint32_t sy1 = std::min((y * 2u) + 1u, src_h - 1u);
-
-        for (uint32_t x = 0u; x < out_w; ++x)
-        {
-            const uint32_t sx0 = std::min(x * 2u, src_w - 1u);
-            const uint32_t sx1 = std::min((x * 2u) + 1u, src_w - 1u);
-
-            const size_t i00 = (static_cast<size_t>((sy0 * src_w) + sx0)) * 4u;
-            const size_t i10 = (static_cast<size_t>((sy0 * src_w) + sx1)) * 4u;
-            const size_t i01 = (static_cast<size_t>((sy1 * src_w) + sx0)) * 4u;
-            const size_t i11 = (static_cast<size_t>((sy1 * src_w) + sx1)) * 4u;
-            const size_t dst = (static_cast<size_t>((y * out_w) + x)) * 4u;
-
-            for (size_t c = 0u; c < 3u; ++c)
-            {
-                if (is_srgb)
-                {
-                    const float avgLinear =
-                        0.25f * (SrgbByteToLinear(src[i00 + c]) +
-                                 SrgbByteToLinear(src[i10 + c]) +
-                                 SrgbByteToLinear(src[i01 + c]) +
-                                 SrgbByteToLinear(src[i11 + c]));
-                    out_dst[dst + c] = LinearToSrgbByte(avgLinear);
-                }
-                else
-                {
-                    const uint32_t sum = static_cast<uint32_t>(src[i00 + c]) +
-                                         static_cast<uint32_t>(src[i10 + c]) +
-                                         static_cast<uint32_t>(src[i01 + c]) +
-                                         static_cast<uint32_t>(src[i11 + c]) + 2u;
-                    out_dst[dst + c] = static_cast<uint8_t>(sum / 4u);
-                }
-            }
-
-            const uint32_t alphaSum = static_cast<uint32_t>(src[i00 + 3u]) +
-                                      static_cast<uint32_t>(src[i10 + 3u]) +
-                                      static_cast<uint32_t>(src[i01 + 3u]) +
-                                      static_cast<uint32_t>(src[i11 + 3u]) + 2u;
-            out_dst[dst + 3u] = static_cast<uint8_t>(alphaSum / 4u);
-        }
-    }
-}
-
 void EnforceNormalXxxy(basisu::image& img) noexcept
 {
     const uint32_t width = img.get_width();
@@ -767,8 +902,8 @@ basisu::vector<basisu::image> BuildNormalMipChain(const basisu::image& level0, b
                     ny = sumY * invLen;
                 }
 
-                const uint8_t encX = QuantizeUnorm8((nx * 0.5f) + 0.5f);
-                const uint8_t encY = QuantizeUnorm8((ny * 0.5f) + 0.5f);
+                const uint8_t encX = vy::cook::QuantizeConstantUnorm8((nx * 0.5f) + 0.5f);
+                const uint8_t encY = vy::cook::QuantizeConstantUnorm8((ny * 0.5f) + 0.5f);
                 dst(x, y) = basisu::color_rgba(encX, encX, encX, encY);
             }
         }

@@ -12,7 +12,7 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 | `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, `AssetIndex`, V1 concurrency (`Committer`, `Proposer`, `SnapshotStore`, `EpochReclaimer`), and V1 host persistence (`VerityHost`, `HostLock`, `SessionJournal`, `FileWriter`, `FileWatcher`, `IndexWriter`). |
 | `verity_assets` | Native only | `verity`, `asset_types`, `world_types`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers, validators, and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`, `asset.Texture2D`, `asset.Material`, `asset.StaticMesh`, `world.Frame`, `world.Level`, `world.PlacedItem`). |
 | `verity_cc` | Native only | `verity`, `asset_types`, `content_compiler`, `meshoptimizer`, `basisu_transcoder`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, Stage 2–3 core asset cook rules and kinds (`BasisEncodeKind`, `Ktx2ValidateKind`, `FbxMeshExtractKind`, `MegapackMeshImportKind`, `MeshOptimizeKind`, `MeshBuildLodsKind`, `MeshBuildMeshletsKind`, `MaterialPackKind`), `CanonicalMesh`, and pimpl'd `Ktx2Transcoder`. Verified zero-RHI via `bootstrap_assert_no_rhi`. |
-| `VerityBasisEncoder` | Native only | `basisu_encoder` (+ `stb_image`) | Standalone child-process texture decoder/encoder invoked by `BasisEncodeKind` for `DDTX`, `PNG`, and `JPEG` inputs. Performs linear-light sRGB downsampling, optional normal-Y flip, 16-bit PNG refusal (`use Ktx2R16`), `UASTC_LDR_4x4` KTX2 encoding, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
+| `VerityBasisEncoder` | Native only | `basisu_encoder` (+ `stb_image`) | Standalone child-process texture decoder/encoder invoked by `BasisEncodeKind` for up to four `DDTX`, `PNG`, and `JPEG` inputs. Streams one image at a time, retains only used channels, downsamples R/G/B in linear light when `--srgb` is set (keeping A linear), upscales smaller inputs bilinearly, packs channels via `--pack=`, refuses 16-bit PNGs (`use Ktx2R16`), encodes `UASTC_LDR_4x4` KTX2, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
 | `VerityMeshImporter` | Native only | `ufbx_lib`, `verity_cc`, `foundation` | Standalone child-process FBX extractor invoked by `FbxMeshExtractKind`. Extracts level-0 geometry into right-handed `+Y`-up metre `DDMC` (`Mesh/Canonical`) with `geom_to_world` tangents, per-slot `node->materials` fallback, and clean OOM exit handling. |
 | `verity_ui` | Native only | `verity`, `content_compiler`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh, `CookHealthPanel` for broken child-process kinds, and `VerityProposalSink` bridge. |
 | `verity_tools` | Native only | `verity`, `agent_tools`, `foundation` | Agent tool registration exposing live `VerityHost` read/propose/undo/query commands over `ToolServer`. |
@@ -97,9 +97,15 @@ dependencies:
   never aborts geometry cooking; `BuildMeshMaterialBindingTable` and `ResolveMeshPartMaterials` match cooked mesh parts
   by `SlotName` and assign a visible fallback with warnings when a material is missing or failed.
 - **Stage 2–3 cook kinds (all `StoreUse::Disk`, reflected `ParamsSchema`, pinned library versions, and `RamBytes()`):**
-  - `vy.BasisTextureEncode` (`BasisEncodeKind`, child process `VerityBasisEncoder`): decodes `DDTX`, `PNG`, or `JPEG`,
-    refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light sRGB downsampling and optional normal-Y flip, and encodes
-    `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
+  - `vy.BasisTextureEncode` (`BasisEncodeKind`, child process `VerityBasisEncoder`): accepts required `Source` (A) and
+    optional `SourceB`/`SourceC`/`SourceD` (B/C/D) inputs (`DDTX`, `PNG`, or `JPEG`), routes output channels through
+    `PackR`/`PackG`/`PackB`/`PackA` (`ChannelPick`: `Input` A/B/C/D/`Constant`, `Channel` R/G/B/A, `Invert`,
+    `Constant` in `[0, 1]`), refuses unwired picks and unused wired inputs before launching the tool, flips OpenGL
+    normal Y via `PackG.Invert = true`, refuses 16-bit PNGs, performs IEC 61966-2-1 linear-light downsampling for R/G/B
+    when `--srgb` is set (keeping A linear), and encodes `UASTC_LDR_4x4` KTX2 (`Texture/Ktx2`).
+    CLI flags: `--input-format=ddtx|png|jpeg`, `--input-b=<path>:<fmt>`, `--input-c=<path>:<fmt>`,
+    `--input-d=<path>:<fmt>`, and `--pack=<r>,<g>,<b>,<a>` (entries `[!]A.R` or `=<0..1>`, e.g.
+    `--pack=A.R,B.R,!C.G,=1.0`).
   - `vy.Ktx2Validate` (`Ktx2ValidateKind`): validates pre-encoded `Ktx2Uastc` / `Ktx2R16` / `Ktx2R16BytePlanes` headers, dimensions against
     `MaxResolution`, mip counts, and normal-Y policy (`IsNormal` derived from `Normal.X`/`Normal.Y` in
     `asset::TextureChannels`, refusing `OpenGlPositiveY` normal maps and accepting `DirectXNegativeY`), forwarding

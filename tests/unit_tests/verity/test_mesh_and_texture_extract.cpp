@@ -1,7 +1,10 @@
+#include "ArtifactTable.hpp"
 #include "AssetKind.hpp"
+#include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Executor.hpp"
 #include "ExecutorTypes.hpp"
+#include "GraphJson.hpp"
 #include "ImageDataFormats.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
@@ -18,6 +21,7 @@
 #include "math/MathStorage.hpp"
 #include "ufbx.h"
 #include "verity/cook/AssetCookRules.hpp"
+#include "verity/cook/BasisChannelPack.hpp"
 #include "verity/cook/BasisEncodeKind.hpp"
 #include "verity/cook/CanonicalMesh.hpp"
 #include "verity/cook/FbxMeshExtractKind.hpp"
@@ -41,6 +45,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #define STB_IMAGE_WRITE_STATIC
@@ -707,7 +712,6 @@ TEST(MeshAndTextureExtractTest, QuadUvAndNormalConventionAgreeAcrossFbxMegapackO
         .PackLevel = 2,
         .MaxResolution = 64,
         .WrapMips = false,
-        .FlipNormalY = false,
     };
     const std::vector<std::byte> colorKtx2 =
         RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encoderTool, colorPng, colorParams);
@@ -803,17 +807,16 @@ TEST(MeshAndTextureExtractTest, QuadUvAndNormalConventionAgreeAcrossFbxMegapackO
         .PackLevel = 2,
         .MaxResolution = 64,
         .WrapMips = false,
-        .FlipNormalY = false,
     };
-    const vy::cook::BasisEncodeParams glParams
+    vy::cook::BasisEncodeParams glParams
     {
         .Mode = vy::cook::BasisLayerMode::NormalBc5,
         .InputFormat = vy::cook::BasisInputFormat::Png,
         .PackLevel = 2,
         .MaxResolution = 64,
         .WrapMips = false,
-        .FlipNormalY = true,
     };
+    glParams.PackG.Invert = true;
 
     const std::vector<std::byte> dxKtx2 =
         RunBasisEncode(executor, scheduler, kinds, sources, temp.Path, recipes, *encoderTool, dxNormalPng, dxParams);
@@ -1727,3 +1730,454 @@ std::vector<std::byte> RunBasisEncode(cc::Executor& executor,
     return std::vector<std::byte>{ bytes.begin(), bytes.end() };
 }
 } // namespace
+
+TEST(MeshAndTextureExtractTest, ChannelPackParseAndFormatRoundTrip)
+{
+    std::array<vy::cook::ChannelPick, 4> picks{};
+    std::string_view err;
+    ASSERT_TRUE(vy::cook::ParsePackSpec("A.R,B.R,!C.G,=1", picks, err)) << err;
+    EXPECT_EQ(picks[0].Input, vy::cook::ChannelPickInput::A);
+    EXPECT_EQ(picks[0].Channel, vy::cook::ChannelPickLane::R);
+    EXPECT_FALSE(picks[0].Invert);
+    EXPECT_EQ(picks[1].Input, vy::cook::ChannelPickInput::B);
+    EXPECT_EQ(picks[1].Channel, vy::cook::ChannelPickLane::R);
+    EXPECT_EQ(picks[2].Input, vy::cook::ChannelPickInput::C);
+    EXPECT_EQ(picks[2].Channel, vy::cook::ChannelPickLane::G);
+    EXPECT_TRUE(picks[2].Invert);
+    EXPECT_EQ(picks[3].Input, vy::cook::ChannelPickInput::Constant);
+    EXPECT_FLOAT_EQ(picks[3].Constant, 1.0f);
+
+    const std::string formatted = vy::cook::FormatPackSpec(picks);
+    EXPECT_EQ(formatted, "A.R,B.R,!C.G,=1");
+
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,B.R,C.G", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,B.R,C.G,D.A,A.R", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,B.X,C.G,D.A", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("E.R,B.R,C.G,D.A", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,B.R,C.G,=1.5", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,B.R,C.G,!=0.5", picks, err));
+    EXPECT_FALSE(vy::cook::ParsePackSpec("A.R,,C.G,=1", picks, err));
+}
+
+TEST(MeshAndTextureExtractTest, ChannelPackFourInputsExactLevel0Bytes)
+{
+    constexpr int32_t k_Large = 8;
+    constexpr int32_t k_Small = 4;
+
+    const auto makeSolidRgba = [](int32_t w, int32_t h, std::array<uint8_t, 4> px) -> std::vector<uint8_t>
+    {
+        const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
+        std::vector<uint8_t> data(count * 4u);
+
+        for (size_t i = 0u; i < count; ++i)
+        {
+            const size_t base = i * 4u;
+            data[base] = px[0];
+            data[base + 1u] = px[1];
+            data[base + 2u] = px[2];
+            data[base + 3u] = px[3];
+        }
+
+        return data;
+    };
+
+    const std::vector<uint8_t> rgbaA = makeSolidRgba(k_Large, k_Large, { 17u, 201u, 33u, 44u });
+    const std::vector<uint8_t> rgbaB = makeSolidRgba(k_Large, k_Large, { 55u, 66u, 77u, 88u });
+    const std::vector<uint8_t> rgbaC = makeSolidRgba(k_Large, k_Large, { 99u, 100u, 111u, 122u });
+    const std::vector<uint8_t> rgbaD = makeSolidRgba(k_Small, k_Small, { 133u, 144u, 155u, 166u });
+
+    const std::array<vy::cook::ChannelPick, 4> picks
+    {
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::R, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::B, vy::cook::ChannelPickLane::G, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::C, vy::cook::ChannelPickLane::B, true, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::D, vy::cook::ChannelPickLane::A, false, 1.0f },
+    };
+
+    std::array<std::array<vy::cook::ChannelPlane, 4>, 4> planes{};
+    std::array<std::array<const vy::cook::ChannelPlane*, 4>, 4> ptrs{};
+    const std::array<std::pair<const std::vector<uint8_t>*, int32_t>, 4> inputs
+    {
+        std::pair{ &rgbaA, k_Large },
+        std::pair{ &rgbaB, k_Large },
+        std::pair{ &rgbaC, k_Large },
+        std::pair{ &rgbaD, k_Small },
+    };
+
+    for (int32_t i = 0; i < 4; ++i)
+    {
+        const size_t idx = static_cast<size_t>(i);
+        const uint32_t used = vy::cook::InputUsedChannelMask(picks, i);
+        vy::cook::ExtractUsedChannelsFromRgba(*inputs[idx].first,
+                                              inputs[idx].second,
+                                              inputs[idx].second,
+                                              used,
+                                              planes[idx]);
+
+        for (size_t c = 0u; c < 4u; ++c)
+        {
+            if ((used & (1u << static_cast<uint32_t>(c))) != 0u)
+            {
+                ptrs[idx][c] = &planes[idx][c];
+            }
+            else
+            {
+                EXPECT_TRUE(planes[idx][c].Pixels.empty());
+            }
+        }
+    }
+
+    int32_t outW = 0;
+    int32_t outH = 0;
+    std::vector<uint8_t> packed;
+    ASSERT_EQ(vy::cook::PackChannelPlanes(picks, ptrs, outW, outH, packed),
+              vy::cook::ChannelPackError::Success);
+    ASSERT_EQ(outW, k_Large);
+    ASSERT_EQ(outH, k_Large);
+    const size_t largePixels = static_cast<size_t>(k_Large) * static_cast<size_t>(k_Large);
+    ASSERT_EQ(packed.size(), largePixels * 4u);
+
+    for (size_t p = 0u; p < largePixels; ++p)
+    {
+        const size_t off = p * 4u;
+        EXPECT_EQ(packed[off], 17u);
+        EXPECT_EQ(packed[off + 1u], 66u);
+        EXPECT_EQ(packed[off + 2u], static_cast<uint8_t>(255u - 111u));
+        EXPECT_EQ(packed[off + 3u], 166u);
+    }
+
+    // Verify bilinear upscale on a horizontal gradient from 4x4 to 8x8.
+    vy::cook::ChannelPlane gradPlane{ .Width = 4, .Height = 4, .Pixels = std::vector<uint8_t>(16u, 0u) };
+
+    for (int32_t y = 0; y < 4; ++y)
+    {
+        for (int32_t x = 0; x < 4; ++x)
+        {
+            gradPlane.Pixels[(static_cast<size_t>(y) * 4u) + static_cast<size_t>(x)] =
+                static_cast<uint8_t>(x * 80);
+        }
+    }
+
+    std::array<std::array<const vy::cook::ChannelPlane*, 4>, 4> gradPtrs{};
+    gradPtrs[0][0] = planes[0].data();
+    gradPtrs[1][0] = &gradPlane;
+    const std::array<vy::cook::ChannelPick, 4> gradPicks
+    {
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::R, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::B, vy::cook::ChannelPickLane::R, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::Constant, vy::cook::ChannelPickLane::Invalid, false, 0.5f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::Constant, vy::cook::ChannelPickLane::Invalid, false, 1.0f },
+    };
+    ASSERT_EQ(vy::cook::PackChannelPlanes(gradPicks, gradPtrs, outW, outH, packed),
+              vy::cook::ChannelPackError::Success);
+    EXPECT_EQ(packed[1u], 0u);
+    EXPECT_EQ(packed[(1u * 4u) + 1u], 20u);
+    EXPECT_EQ(packed[(2u * 4u) + 1u], 60u);
+    EXPECT_EQ(packed[(3u * 4u) + 1u], 100u);
+    EXPECT_EQ(packed[(7u * 4u) + 1u], 240u);
+    EXPECT_EQ(packed[2u], 128u);
+    EXPECT_EQ(packed[3u], 255u);
+
+    // Verify aspect ratio mismatch is refused.
+    vy::cook::ChannelPlane widePlane{ .Width = 8, .Height = 4, .Pixels = std::vector<uint8_t>(32u, 0u) };
+    std::array<std::array<const vy::cook::ChannelPlane*, 4>, 4> badPtrs{};
+    badPtrs[0][0] = planes[0].data();
+    badPtrs[1][0] = &widePlane;
+    EXPECT_EQ(vy::cook::PackChannelPlanes(gradPicks, badPtrs, outW, outH, packed),
+              vy::cook::ChannelPackError::AspectRatioMismatch);
+}
+
+TEST(MeshAndTextureExtractTest, ChannelPackSrgbMaskKeepsAlphaLinear)
+{
+    const std::array<vy::cook::ChannelPick, 4> picks
+    {
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::R, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::G, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::B, false, 1.0f },
+        vy::cook::ChannelPick{ vy::cook::ChannelPickInput::B, vy::cook::ChannelPickLane::R, false, 1.0f },
+    };
+
+    EXPECT_EQ(vy::cook::InputSrgbChannelMask(picks, 0, true), 0x7u);
+    EXPECT_EQ(vy::cook::InputSrgbChannelMask(picks, 1, true), 0x0u);
+    EXPECT_EQ(vy::cook::InputSrgbChannelMask(picks, 0, false), 0x0u);
+    EXPECT_EQ(vy::cook::InputSrgbChannelMask(picks, 1, false), 0x0u);
+}
+
+TEST(MeshAndTextureExtractTest, ChannelPackRejectsUnwiredPickAndUnusedWireBeforeToolStarts)
+{
+    TempDirGuard temp{ "channel_pack_validate" };
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::BasisEncodeKind>().has_value());
+    kinds.Freeze();
+
+    cc::ToolTable tools;
+    const auto crashTool = tools.Add(MakeToolDesc(std::filesystem::path{ VERITY_CRASH_TOOL_PATH }));
+    ASSERT_TRUE(crashTool.has_value());
+
+    std::vector<uint8_t> rgba(16ull * 16ull * 4ull, 128u);
+    const std::vector<std::byte> ddtx = vy::cook::MakeRawRgbaImageBytes(16, 16, rgba);
+    ASSERT_FALSE(ddtx.empty());
+    const std::filesystem::path ddtxPath = temp.Path / "in.ddtx";
+    {
+        std::ofstream f{ ddtxPath, std::ios::binary | std::ios::trunc };
+        ASSERT_TRUE(f.is_open());
+        f.write(reinterpret_cast<const char*>(ddtx.data()), static_cast<std::streamsize>(ddtx.size()));
+    }
+
+    cc::SourceTable sources;
+    const auto srcKey = sources.Add(ddtxPath);
+    ASSERT_TRUE(srcKey.has_value());
+
+    cc::RecipeTable recipes;
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    // Case 1: PackG references input B with no SourceB wire.
+    {
+        vy::cook::BasisEncodeParams params{};
+        params.InputFormat = vy::cook::BasisInputFormat::Ddtx;
+        params.PackG.Input = vy::cook::ChannelPickInput::B;
+
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::MakeToolNode(*crashTool));
+        graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
+                                  .Params = cc::ParamsBox::Make(params),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 2u, "Encoder" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 2u, "Source" });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[2], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Failed);
+        ASSERT_NE(root.View().Error.Code, cc::ContentErrorCode::Invalid);
+        const std::span<const cc::Diagnostic> diags = executor.FailureDiagnostics(root.View().Error.Failure);
+        ASSERT_FALSE(diags.empty());
+        EXPECT_EQ(diags[0].Code, cc::DiagnosticCode::InvalidParams);
+        EXPECT_NE(diags[0].FieldPath.find("PackG"), std::string::npos);
+        EXPECT_TRUE(executor.BrokenKinds().empty());
+    }
+
+    // Case 2: SourceB is wired, but no channel pick uses B.
+    {
+        vy::cook::BasisEncodeParams params{};
+        params.InputFormat = vy::cook::BasisInputFormat::Ddtx;
+        params.InputFormatB = vy::cook::BasisInputFormat::Ddtx;
+
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::MakeToolNode(*crashTool));
+        graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        graph.Nodes.push_back(cc::MakeSourceNode(*srcKey));
+        graph.Nodes.push_back(cc::AuthoredNode
+                              {
+                                  .KindName = std::string{ vy::cook::BasisEncodeKind::Name },
+                                  .Params = cc::ParamsBox::Make(params),
+                              });
+        graph.Edges.push_back(cc::AuthoredEdge{ 0u, "Tool", 3u, "Encoder" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 1u, "Contents", 3u, "Source" });
+        graph.Edges.push_back(cc::AuthoredEdge{ 2u, "Contents", 3u, "SourceB" });
+
+        const auto ingested = cc::Ingest(graph, kinds, recipes);
+        ASSERT_TRUE(ingested.has_value());
+
+        cc::Root root{ executor };
+        root.Retarget(ingested->NodeRecipes[3], cc::Transience::Committed);
+        PumpRootUntilSettled(root, scheduler);
+        EXPECT_EQ(root.View().State, cc::TargetState::Failed);
+        ASSERT_NE(root.View().Error.Code, cc::ContentErrorCode::Invalid);
+        const std::span<const cc::Diagnostic> diags = executor.FailureDiagnostics(root.View().Error.Failure);
+        ASSERT_FALSE(diags.empty());
+        EXPECT_EQ(diags[0].Code, cc::DiagnosticCode::InvalidParams);
+        EXPECT_NE(diags[0].FieldPath.find("SourceB"), std::string::npos);
+        EXPECT_TRUE(executor.BrokenKinds().empty());
+    }
+}
+
+TEST(MeshAndTextureExtractTest, ChannelPackReadGraphJsonPacksThreeGrayscalePngs)
+{
+    TempDirGuard temp{ "channel_pack_json" };
+    constexpr int32_t k_Size = 16;
+
+    const auto writeGrayPng = [&](const std::string& file_name, uint8_t value)
+    {
+        const size_t pixels = static_cast<size_t>(k_Size) * static_cast<size_t>(k_Size);
+        std::vector<uint8_t> rgba(pixels * 4u);
+
+        for (size_t p = 0u; p < pixels; ++p)
+        {
+            rgba[p * 4u] = value;
+            rgba[(p * 4u) + 1u] = value;
+            rgba[(p * 4u) + 2u] = value;
+            rgba[(p * 4u) + 3u] = 255u;
+        }
+
+        const std::vector<std::byte> png = EncodePngRgba(k_Size, k_Size, rgba);
+        ASSERT_FALSE(png.empty());
+        std::ofstream out{ temp.Path / file_name, std::ios::binary | std::ios::trunc };
+        ASSERT_TRUE(out.is_open());
+        out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    };
+
+    writeGrayPng("r.png", 220u);
+    writeGrayPng("g.png", 128u);
+    writeGrayPng("b.png", 32u);
+
+    constexpr std::string_view k_GraphJson = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "srcR", "kind": "cc.Source", "file": "r.png" },
+      { "name": "srcG", "kind": "cc.Source", "file": "g.png" },
+      { "name": "srcB", "kind": "cc.Source", "file": "b.png" },
+      {
+        "name": "pack",
+        "kind": "vy.BasisTextureEncode",
+        "params": {
+          "Mode": "LinearData",
+          "InputFormat": "Png",
+          "InputFormatB": "Png",
+          "InputFormatC": "Png",
+          "PackLevel": 1,
+          "MaxResolution": 64,
+          "WrapMips": false,
+          "PackR": { "Input": "A", "Channel": "R", "Invert": false, "Constant": 1.0 },
+          "PackG": { "Input": "B", "Channel": "R", "Invert": false, "Constant": 1.0 },
+          "PackB": { "Input": "C", "Channel": "R", "Invert": false, "Constant": 1.0 },
+          "PackA": { "Input": "Constant", "Channel": "Invalid", "Invert": false, "Constant": 1.0 }
+        }
+      }
+    ],
+    "edges": [
+      { "from": "srcR", "output": "Contents", "to": "pack", "slot": "Source" },
+      { "from": "srcG", "output": "Contents", "to": "pack", "slot": "SourceB" },
+      { "from": "srcB", "output": "Contents", "to": "pack", "slot": "SourceC" }
+    ]
+  }
+}
+)json";
+
+    cc::KindRegistry kinds;
+    ASSERT_TRUE(kinds.Register<cc::ToolKind>().has_value());
+    ASSERT_TRUE(kinds.Register<cc::SourceKind>().has_value());
+    ASSERT_TRUE(kinds.Register<vy::cook::BasisEncodeKind>().has_value());
+    kinds.Freeze();
+
+    cc::SourceTable sources;
+    auto graphFile = cc::ReadGraphJson(k_GraphJson, kinds, temp.Path, sources);
+    ASSERT_TRUE(graphFile.has_value());
+
+    cc::ToolTable tools;
+    const auto encoderTool = tools.Add(MakeToolDesc(std::filesystem::path{ VERITY_BASIS_ENCODER_PATH }));
+    ASSERT_TRUE(encoderTool.has_value());
+
+    const uint32_t toolNodeIdx = static_cast<uint32_t>(graphFile->Graph.Nodes.size());
+    graphFile->Graph.Nodes.push_back(cc::MakeToolNode(*encoderTool));
+    graphFile->Graph.Edges.push_back(cc::AuthoredEdge{ toolNodeIdx, "Tool", 3u, "Encoder" });
+
+    cc::RecipeTable recipes;
+    const auto ingested = cc::Ingest(graphFile->Graph, kinds, recipes);
+    ASSERT_TRUE(ingested.has_value());
+
+    foundation::Scheduler scheduler;
+    foundation::WorkerThreads workers{ scheduler, 2 };
+    auto scratch = cc::ScratchFolder::Open(temp.Path / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+    cc::Executor executor{ scheduler, kinds, recipes };
+    executor.UseSources(sources);
+    executor.UseWorkers(workers);
+    executor.UseTools(tools, **scratch);
+
+    cc::Root root{ executor };
+    root.Retarget(ingested->NodeRecipes[3], cc::Transience::Committed);
+    PumpRootUntilSettled(root, scheduler);
+    ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
+
+    const auto taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    ASSERT_FALSE(taken->Outputs.empty());
+
+    const auto decoded = vy::cook::TranscodeKtx2ToGpuBlocks(taken->Outputs[0].ReadBytes(),
+                                                           vy::cook::TranscodeTargetFormat::Rgba8Unorm);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->Width, k_Size);
+    ASSERT_EQ(decoded->Height, k_Size);
+
+    const uint8_t r = static_cast<uint8_t>(decoded->Mips[0].Bytes[0]);
+    const uint8_t g = static_cast<uint8_t>(decoded->Mips[0].Bytes[1]);
+    const uint8_t b = static_cast<uint8_t>(decoded->Mips[0].Bytes[2]);
+    const uint8_t a = static_cast<uint8_t>(decoded->Mips[0].Bytes[3]);
+    EXPECT_NEAR(r, 220, 6);
+    EXPECT_NEAR(g, 128, 6);
+    EXPECT_NEAR(b, 32, 6);
+    EXPECT_NEAR(a, 255, 2);
+}
+
+TEST(MeshAndTextureExtractTest, ChannelPackFour4096RamBytesBudget)
+{
+    constexpr uint64_t k_Edge = 4096ull;
+    constexpr uint64_t k_Pixels = k_Edge * k_Edge;
+    constexpr uint64_t k_StreamingSingleDecode = k_Pixels * 4ull;
+    constexpr uint64_t k_FourSingleChannelPlanes = 4ull * k_Pixels;
+    constexpr uint64_t k_PackedOutputRgba = k_Pixels * 4ull;
+    constexpr uint64_t k_PeakStreamingPixelBytes =
+        std::max(k_StreamingSingleDecode + (3ull * k_Pixels),
+                 k_FourSingleChannelPlanes + k_PackedOutputRgba);
+
+    // 112 MiB during decode (64 MiB RGBA + 3x16 MiB planes), 128 MiB during pack (4x16 MiB + 64 MiB output).
+    EXPECT_EQ(k_PeakStreamingPixelBytes, 128ull * 1024ull * 1024ull);
+
+    vy::cook::BasisEncodeParams params{};
+    params.InputFormat = vy::cook::BasisInputFormat::Png;
+    params.InputFormatB = vy::cook::BasisInputFormat::Png;
+    params.InputFormatC = vy::cook::BasisInputFormat::Png;
+    params.InputFormatD = vy::cook::BasisInputFormat::Png;
+    params.MaxResolution = 4096;
+    params.PackR = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::A, vy::cook::ChannelPickLane::R, false, 1.0f };
+    params.PackG = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::B, vy::cook::ChannelPickLane::R, false, 1.0f };
+    params.PackB = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::C, vy::cook::ChannelPickLane::R, false, 1.0f };
+    params.PackA = vy::cook::ChannelPick{ vy::cook::ChannelPickInput::D, vy::cook::ChannelPickLane::R, false, 1.0f };
+
+    const std::array<std::byte, 4> dummyBytes{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 }, std::byte{ 4 } };
+    cc::ArtifactTable table;
+    std::array<cc::ArtifactRef, 5> refs{};
+
+    for (size_t i = 0u; i < 5u; ++i)
+    {
+        cc::Artifact artifact{};
+        artifact.Kind = cc::ArtifactKind::CpuBytes;
+        artifact.Bytes = std::vector<std::byte>{ dummyBytes.begin(), dummyBytes.end() };
+        refs[i] = table.Add(std::move(artifact));
+    }
+
+    const std::array<cc::ArtifactRef, 5> oneRefs{ refs[0], refs[1], {}, {}, {} };
+    const cc::Inputs oneInput{ table, oneRefs };
+    const cc::Inputs fourInputs{ table, refs };
+
+    const uint64_t ramOne = vy::cook::BasisEncodeKind::RamBytes(params, oneInput);
+    const uint64_t ramFour = vy::cook::BasisEncodeKind::RamBytes(params, fourInputs);
+    EXPECT_GT(ramFour, ramOne);
+    EXPECT_GE(ramFour, k_PeakStreamingPixelBytes);
+    // 4 inputs add 3 extra 16 MiB planes (+ encoded bytes) over 1 input.
+    EXPECT_EQ(ramFour - ramOne, (3ull * k_Pixels) + (3ull * dummyBytes.size()));
+
+    for (const cc::ArtifactRef& ref : refs)
+    {
+        table.Release(ref);
+    }
+}

@@ -1,5 +1,6 @@
 set(VERITY_CC_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/AssetCookRules.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/BasisChannelPack.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/BasisEncodeKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/CanonicalMesh.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/cook/FbxMeshExtractKind.hpp"
@@ -12,6 +13,7 @@ set(VERITY_CC_HEADERS
 
 set(VERITY_CC_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetCookRules.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/BasisChannelPack.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/BasisEncodeKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CanonicalMesh.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/FbxMeshExtractKind.cpp"
@@ -139,6 +141,7 @@ endif()
 
 add_executable(VerityBasisEncoder
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/VerityBasisEncoder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/BasisChannelPack.cpp"
 )
 
 target_link_libraries(VerityBasisEncoder PRIVATE
@@ -146,6 +149,7 @@ target_link_libraries(VerityBasisEncoder PRIVATE
 )
 
 target_include_directories(VerityBasisEncoder PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${PROJECT_SOURCE_DIR}/third_party/basis_universal"
     "${PROJECT_SOURCE_DIR}/third_party/stb"
 )

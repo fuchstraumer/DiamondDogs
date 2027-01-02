@@ -1237,8 +1237,11 @@ vy::cook::LowerAssetResult CookTexture2DRule(vy::cook::SnapshotCookBuilder& buil
     encodeParams.PackLevel = tools->BasisPackLevel;
     encodeParams.MaxResolution = texture.MaxResolution;
     encodeParams.WrapMips = (texture.AddressMode == asset::TextureAddressMode::Wrap);
-    encodeParams.FlipNormalY = (isNormal &&
-                                texture.NormalY == asset::NormalYConvention::OpenGlPositiveY);
+
+    if (isNormal && texture.NormalY == asset::NormalYConvention::OpenGlPositiveY)
+    {
+        encodeParams.PackG.Invert = true;
+    }
 
     const uint32_t toolNode = builder.AddToolKey(tools->BasisEncoderTool);
     const uint32_t encodeNode = builder.AddNode(cc::AuthoredNode

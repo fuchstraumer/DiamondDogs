@@ -6,6 +6,7 @@
 #include "async/Task.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
+#include "verity/cook/BasisChannelPack.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -54,20 +55,76 @@ enum class BasisInputFormat : uint8_t
     Jpeg = 3,
 };
 
-/** @brief Parameters controlling child-process decode, resize, and Basis Universal KTX2 encoding. */
+/** @brief Parameters controlling child-process decode, channel packing, resize, and Basis Universal KTX2 encoding. */
 struct BasisEncodeParams
 {
     BasisLayerMode Mode{ BasisLayerMode::LinearData };
     BasisInputFormat InputFormat{ BasisInputFormat::Ddtx };
+    BasisInputFormat InputFormatB{ BasisInputFormat::Invalid };
+    BasisInputFormat InputFormatC{ BasisInputFormat::Invalid };
+    BasisInputFormat InputFormatD{ BasisInputFormat::Invalid };
     uint8_t PackLevel{ 1 };
     int32_t MaxResolution{ 4096 };
     bool WrapMips{ true };
-    bool FlipNormalY{ false };
+    ChannelPick PackR{ ChannelPickInput::A, ChannelPickLane::R, false, 1.0f };
+    ChannelPick PackG{ ChannelPickInput::A, ChannelPickLane::G, false, 1.0f };
+    ChannelPick PackB{ ChannelPickInput::A, ChannelPickLane::B, false, 1.0f };
+    ChannelPick PackA{ ChannelPickInput::A, ChannelPickLane::A, false, 1.0f };
 };
 } // namespace vy::cook
 
 namespace foundation::reflect
 {
+template<>
+struct Describe<vy::cook::ChannelPickInput>
+{
+    using T = vy::cook::ChannelPickInput;
+
+    static constexpr std::string_view Name = "vy.cook.ChannelPickInput";
+    static constexpr std::array Cases
+    {
+        EnumCase<T>{ "Invalid", T::Invalid },
+        EnumCase<T>{ "A", T::A },
+        EnumCase<T>{ "B", T::B },
+        EnumCase<T>{ "C", T::C },
+        EnumCase<T>{ "D", T::D },
+        EnumCase<T>{ "Constant", T::Constant },
+    };
+};
+
+template<>
+struct Describe<vy::cook::ChannelPickLane>
+{
+    using T = vy::cook::ChannelPickLane;
+
+    static constexpr std::string_view Name = "vy.cook.ChannelPickLane";
+    static constexpr std::array Cases
+    {
+        EnumCase<T>{ "Invalid", T::Invalid },
+        EnumCase<T>{ "R", T::R },
+        EnumCase<T>{ "G", T::G },
+        EnumCase<T>{ "B", T::B },
+        EnumCase<T>{ "A", T::A },
+    };
+};
+
+template<>
+struct Describe<vy::cook::ChannelPick>
+{
+    using T = vy::cook::ChannelPick;
+
+    static constexpr std::string_view Name = "vy.cook.ChannelPick";
+    static constexpr std::tuple Fields
+    {
+        Field<T, vy::cook::ChannelPickInput>{ "Input", &T::Input },
+        Field<T, vy::cook::ChannelPickLane>{ "Channel", &T::Channel },
+        Field<T, bool>{ "Invert", &T::Invert },
+        Field<T, float>{ "Constant",
+                         &T::Constant,
+                         FieldMetadata{ .Range = FieldRange{ 0.0, 1.0 } } },
+    };
+};
+
 template<>
 struct Describe<vy::cook::BasisLayerMode>
 {
@@ -108,6 +165,9 @@ struct Describe<vy::cook::BasisEncodeParams>
     {
         Field<T, vy::cook::BasisLayerMode>{ "Mode", &T::Mode },
         Field<T, vy::cook::BasisInputFormat>{ "InputFormat", &T::InputFormat },
+        Field<T, vy::cook::BasisInputFormat>{ "InputFormatB", &T::InputFormatB },
+        Field<T, vy::cook::BasisInputFormat>{ "InputFormatC", &T::InputFormatC },
+        Field<T, vy::cook::BasisInputFormat>{ "InputFormatD", &T::InputFormatD },
         Field<T, uint8_t>{ "PackLevel",
                            &T::PackLevel,
                            FieldMetadata{ .Range = FieldRange{ 0.0, 4.0 } } },
@@ -115,18 +175,21 @@ struct Describe<vy::cook::BasisEncodeParams>
                            &T::MaxResolution,
                            FieldMetadata{ .Range = FieldRange{ 16.0, 4096.0 } } },
         Field<T, bool>{ "WrapMips", &T::WrapMips },
-        Field<T, bool>{ "FlipNormalY", &T::FlipNormalY },
+        Field<T, vy::cook::ChannelPick>{ "PackR", &T::PackR },
+        Field<T, vy::cook::ChannelPick>{ "PackG", &T::PackG },
+        Field<T, vy::cook::ChannelPick>{ "PackB", &T::PackB },
+        Field<T, vy::cook::ChannelPick>{ "PackA", &T::PackA },
     };
 };
 } // namespace foundation::reflect
 
 namespace vy::cook
 {
-/** @brief Invokes VerityBasisEncoder as a child process to decode and encode DDTX/PNG/JPEG into KTX2 UASTC. */
+/** @brief Invokes VerityBasisEncoder as a child process to decode, pack, and encode DDTX/PNG/JPEG into KTX2 UASTC. */
 struct BasisEncodeKind
 {
     static constexpr std::string_view Name{ "vy.BasisTextureEncode" };
-    static constexpr uint32_t Version{ (k_BasisEncoderLibVersionPin * 100u) + 3u };
+    static constexpr uint32_t Version{ (k_BasisEncoderLibVersionPin * 100u) + 4u };
     static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
     static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<BasisEncodeParams>() };
     static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };
@@ -141,6 +204,9 @@ struct BasisEncodeKind
     {
         cc::Slot{ "Encoder", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, cc::k_ToolPayload },
         cc::Slot{ "Source", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "" },
+        cc::Slot{ "SourceB", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
+        cc::Slot{ "SourceC", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
+        cc::Slot{ "SourceD", cc::SlotUse::Optional, cc::ArtifactKind::CpuBytes, "" },
     };
     static constexpr std::array Outputs
     {
