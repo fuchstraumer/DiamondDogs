@@ -46,6 +46,19 @@ static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildL
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MeshBuildMeshletsParams>().empty());
 static_assert(foundation::reflect::FirstDefaultOutsideRange<vy::cook::MaterialPackParams>().empty());
 
+static_assert(foundation::reflect::RangeFits<&asset::Texture2D::MaxResolution,
+                                             &vy::cook::BasisEncodeParams::MaxResolution>);
+static_assert(foundation::reflect::RangeFits<&asset::Texture2D::MaxResolution,
+                                             &vy::cook::Ktx2ValidateParams::MaxResolution>);
+static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::MaxClusterTriangles,
+                                             &vy::cook::MeshBuildMeshletsParams::MaxTriangles>);
+static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::UnitScaleMeters,
+                                             &vy::cook::FbxMeshExtractParams::UnitScaleMeters>);
+static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::UnitScaleMeters,
+                                             &vy::cook::MegapackMeshImportParams::UnitScaleMeters>);
+static_assert(foundation::reflect::RangeFits<&asset::StaticMesh::DebrisRelativeSize,
+                                             &vy::cook::MeshOptimizeParams::DebrisRelativeSize>);
+
 namespace
 {
 // Non-Ref scalar projection of asset::Material so cc::DecodeAsset enforces NotABuildInput.

@@ -361,6 +361,45 @@ namespace foundation::reflect
             return offending;
         }
 
+        template<typename Ptr>
+        struct MemberPointerTraits;
+
+        template<typename Owner, typename Member>
+        struct MemberPointerTraits<Member Owner::*>
+        {
+            using OwnerType = Owner;
+            using MemberType = Member;
+        };
+
+        template<auto MemberPtr, typename Owner, size_t... Indices>
+        consteval FieldMetadata MetaOfImpl(std::index_sequence<Indices...>) noexcept
+        {
+            FieldMetadata result{};
+            bool found{ false };
+
+            auto matchField = [&result, &found](const auto& field) noexcept
+            {
+                if (found)
+                {
+                    return;
+                }
+
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(field.Pointer)>,
+                                             std::remove_cvref_t<decltype(MemberPtr)>>)
+                {
+                    if (field.Pointer == MemberPtr)
+                    {
+                        result = field.Metadata;
+                        found = true;
+                    }
+                }
+            };
+
+            (matchField(std::get<Indices>(Describe<Owner>::Fields)), ...);
+
+            return result;
+        }
+
         template<typename E, size_t... Indices>
         consteval bool EnumCaseNamesAreUnique(std::index_sequence<Indices...>)
         {
@@ -409,6 +448,25 @@ namespace foundation::reflect
     {
         return FirstDefaultOutsideRange<T>(T{});
     }
+
+    /** @brief Returns the FieldMetadata of the described struct member identified by MemberPtr. */
+    template<auto MemberPtr>
+    consteval FieldMetadata MetaOf() noexcept
+    {
+        using Owner = typename detail::MemberPointerTraits<std::remove_cvref_t<decltype(MemberPtr)>>::OwnerType;
+
+        return detail::MetaOfImpl<MemberPtr, Owner>(std::make_index_sequence<k_FieldCount<Owner>>{});
+    }
+
+    /** @brief True when both fields declare ordered ranges and the asset range fits inside the kind range. */
+    template<auto AssetMemberPtr, auto KindMemberPtr>
+    concept RangeFits =
+        MetaOf<AssetMemberPtr>().Range.has_value() &&
+        MetaOf<KindMemberPtr>().Range.has_value() &&
+        detail::RangeIsOrdered(MetaOf<AssetMemberPtr>().Range) &&
+        detail::RangeIsOrdered(MetaOf<KindMemberPtr>().Range) &&
+        MetaOf<AssetMemberPtr>().Range->Min >= MetaOf<KindMemberPtr>().Range->Min &&
+        MetaOf<AssetMemberPtr>().Range->Max <= MetaOf<KindMemberPtr>().Range->Max;
 
     /** @brief Returns true when no two cases of the descriptor have the same name. */
     template<DescribedEnum E>

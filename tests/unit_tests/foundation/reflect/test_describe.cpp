@@ -91,6 +91,26 @@ namespace desctest
         {
             float Value{ std::numeric_limits<float>::quiet_NaN() };
         };
+
+        struct NarrowAssetRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct WideAssetRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct KindParamRange
+        {
+            int32_t Size{ 64 };
+        };
+
+        struct UnrangedField
+        {
+            int32_t Size{ 64 };
+        };
     }
 
     struct Forgot
@@ -403,6 +423,54 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<desctest::NarrowAssetRange>
+    {
+        using T = desctest::NarrowAssetRange;
+
+        static constexpr std::string_view Name = "desctest.NarrowAssetRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 32.0, 128.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::WideAssetRange>
+    {
+        using T = desctest::WideAssetRange;
+
+        static constexpr std::string_view Name = "desctest.WideAssetRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 8.0, 512.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::KindParamRange>
+    {
+        using T = desctest::KindParamRange;
+
+        static constexpr std::string_view Name = "desctest.KindParamRange";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size, { .Range = FieldRange{ 16.0, 256.0 } } },
+        };
+    };
+
+    template<>
+    struct Describe<desctest::UnrangedField>
+    {
+        using T = desctest::UnrangedField;
+
+        static constexpr std::string_view Name = "desctest.UnrangedField";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Size", &T::Size },
+        };
+    };
+
+    template<>
     struct Describe<desctest::Forgot>
     {
         using T = desctest::Forgot;
@@ -504,6 +572,15 @@ namespace
     static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::BadDef>() == "N");
     static_assert(foundation::reflect::FirstDefaultOutsideRange(desctest::BadDef{ .N = 64 }).empty());
     static_assert(foundation::reflect::FirstDefaultOutsideRange<desctest::NaNDef>() == "Value");
+
+    static_assert(foundation::reflect::RangeFits<&desctest::NarrowAssetRange::Size,
+                                                 &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::WideAssetRange::Size,
+                                                  &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::UnrangedField::Size,
+                                                  &desctest::KindParamRange::Size>);
+    static_assert(!foundation::reflect::RangeFits<&desctest::NarrowAssetRange::Size,
+                                                  &desctest::UnrangedField::Size>);
 
     static_assert(foundation::reflect::EnumCaseNamesAreUnique<desctest::UniqueCases>());
     static_assert(!foundation::reflect::EnumCaseNamesAreUnique<desctest::DuplicateCases>());
